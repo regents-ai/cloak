@@ -1215,7 +1215,26 @@ mod enabled {
                     parse_antseed_topup_usd(req.amount_usdc.as_deref().unwrap_or(""))?;
                 format!("Pay {amount} USDC on Base from {payer} for Antseed")
             } else {
-                format!("Confirm Antseed action: {act}")
+                match act {
+                    "colony_start_paid" | "colony_start" => {
+                        "Start Antseed Colony serving on this Mac".into()
+                    }
+                    "colony_resume" => "Resume Antseed Colony serving".into(),
+                    "colony_link_payout" => "Sign Antseed Colony payout wallet link".into(),
+                    "buyer_start" => "Start local Antseed buyer".into(),
+                    "seller_start" => "Start Antseed direct P2P seller".into(),
+                    "seller_register" => "Register Antseed direct P2P seller".into(),
+                    "gateway_bootstrap" => "Enable Antseed x402 Gateway".into(),
+                    "gateway_key_setup" => "Configure Antseed Gateway top-up key".into(),
+                    "authorize_self" => "Allow Base USDC withdrawals on Antseed".into(),
+                    "buyer_withdraw" => "Withdraw Base USDC from Antseed buyer".into(),
+                    "stake" => "Stake ANTS on Base".into(),
+                    "claim_rewards" => "Claim ANTS rewards on Base".into(),
+                    "extend" => "Extend ANTS lock on Base".into(),
+                    "max_lock" => "Set maximum ANTS lock on Base".into(),
+                    "withdraw" => "Withdraw unlocked ANTS on Base".into(),
+                    _ => format!("Confirm Antseed action: {}", act.replace('_', " ")),
+                }
             };
             let (binding, exp_gen, exp_meta_epoch) = self.authorize_antseed_effect(
                 &format!("antseed.{act}"),

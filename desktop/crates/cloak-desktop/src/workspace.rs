@@ -1758,19 +1758,32 @@ impl WorkspaceWindow {
         let dark = cx.theme().is_dark();
         let green = NoticeTone::LiveGreen.border_hex(dark);
         let (icon, label, dot_hex, up_on, down_on) = sigil_posture(sess, door, dark);
-        let suffix = if door.running {
-            ""
+        let (status_badge, status_tip) = if door.running {
+            (None, format!("Local gateway running on localhost:{port}"))
         } else if door.suspended {
-            " · locked"
+            (
+                Some("Locked"),
+                format!("Locked — local gateway on localhost:{port} is suspended"),
+            )
         } else if door.paused {
-            " · paused"
-        } else if door.last_error.is_some() {
-            " · can’t start"
+            (
+                Some("Paused"),
+                format!("Paused — local gateway on localhost:{port}"),
+            )
+        } else if let Some(err) = door.last_error.as_deref() {
+            (
+                Some("Error"),
+                format!(
+                    "Local gateway on localhost:{port} could not start: {err}. Click to inspect or restart."
+                ),
+            )
         } else {
-            " · off"
+            (
+                Some("Off"),
+                format!("Local gateway on localhost:{port} is off. Click to inspect."),
+            )
         };
-        let port_text = format!("localhost:{port}{suffix}");
-        let port_col = if door.last_error.is_some() {
+        let status_col = if door.last_error.is_some() {
             cx.theme().danger
         } else {
             cx.theme().muted_foreground
@@ -1786,12 +1799,14 @@ impl WorkspaceWindow {
                     cx.theme().muted_foreground.opacity(0.35)
                 })
         };
+        let tip = format!("{label} · {status_tip}");
         let b = Button::new("topbar-network-traffic-sigil")
             .xsmall()
             .disabled(self.session.read(cx).locked)
             .rounded(px(999.))
             .accessibility_id("topbar-network-traffic-sigil")
-            .accessibility_label(format!("Network posture: {label}, {port_text}"))
+            .accessibility_label(tip.clone())
+            .tooltip(tip)
             .child(
                 h_flex()
                     .gap_1p5()
@@ -1814,13 +1829,15 @@ impl WorkspaceWindow {
                                 .child(sigil_bar(down_on, 9., 4., green))
                                 .child(sigil_bar(up_on, 7., 3., dot_hex)),
                         )
-                        .child(
-                            div()
-                                .text_size(px(10.))
-                                .font_features(ThemeTokens::tabular_nums())
-                                .text_color(port_col)
-                                .child(port_text),
-                        )
+                        .when_some(status_badge, |el, txt| {
+                            el.child(
+                                div()
+                                    .text_size(px(10.))
+                                    .font_medium()
+                                    .text_color(status_col)
+                                    .child(format!("· {txt}")),
+                            )
+                        })
                     }),
             );
         if self.traffic_inspector_open {

@@ -25,6 +25,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 DEV_LABEL="${CLOAK_DEV_LABEL:-}"
+DEV_TOPIC="${CLOAK_DEV_TOPIC:-}"
 CLI_LABEL_SET=0
 CHANNEL="dev"
 SHORT_VERSION_OVERRIDE="${CLOAK_SHORT_VERSION:-}"
@@ -47,7 +48,8 @@ Options:
   --release            Build optimized release binaries (default)
   --debug              Build unoptimized debug binaries for fast iteration (dev channel only)
   --channel dev|prod   Bundle channel: dev (default, requires <A-Z>) or prod (Cloak.app, requires --no-install --out-bundle)
-  --version <ver>      Override CFBundleShortVersionString (default: 0.12.0-dev for dev, 0.12.0-beta.2 for prod)
+  --version <ver>      Override CFBundleShortVersionString (default: 0.12.0-dev[-<topic>] for dev, 0.12.0-beta.2 for prod)
+  --topic <slug>       Short branch/feature tag recorded in Info.plist CloakDevMeta & dev version (default: inferred from git branch)
   --out-bundle <path>  Copy verified signed .app bundle to <path> before cleaning staging dir (with --no-install)
   --no-install         Stage, sign, and verify without writing to /Applications
   --no-helpers         Skip building/staging bundled helpers
@@ -74,6 +76,11 @@ while [ "$#" -gt 0 ]; do
       shift
       [ "$#" -gt 0 ] || { echo "error: --version requires a version string" >&2; exit 2; }
       SHORT_VERSION_OVERRIDE="$1"
+      ;;
+    --topic)
+      shift
+      [ "$#" -gt 0 ] || { echo "error: --topic requires a short topic slug" >&2; exit 2; }
+      DEV_TOPIC="$1"
       ;;
     --out-bundle)
       shift
@@ -183,6 +190,18 @@ else
     echo "error: refusing unsafe install target '$INSTALL_APP'" >&2
     exit 2
   fi
+fi
+
+# Prevent Spotlight/Launchpad pollution: refuse exporting throwaway bundles into indexed user folders
+# unless placed inside a *.noindex parent directory.
+if [ -n "$OUT_BUNDLE" ]; then
+  case "$OUT_BUNDLE" in
+    *.noindex/*|*.noindex) ;;
+    "$HOME/Documents/"*|"$HOME/Desktop/"*|"$HOME/Downloads/"*|"$HOME/Applications/"*)
+      echo "error: refusing --out-bundle in Spotlight-indexed folder '$OUT_BUNDLE'; use a *.noindex dir under /tmp" >&2
+      exit 2
+      ;;
+  esac
 fi
 
 if [ -n "${CLOAK_DICTATION_BIN:-}" ] && [ ! -f "$CLOAK_DICTATION_BIN" ]; then
@@ -296,10 +315,17 @@ source_snapshot() {
 }
 SOURCE_BEFORE="$(source_snapshot 2>/dev/null)"
 BUILD_NUMBER="$(git -C "$ROOT" rev-list --count "${SOURCE_BEFORE%% *}" 2>/dev/null || echo 1)"
+GIT_BRANCH="$(git -C "$ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)"
+if [ "$CHANNEL" = "dev" ] && [ -z "$DEV_TOPIC" ] && [ "$GIT_BRANCH" != "detached" ]; then
+  DEV_TOPIC="${GIT_BRANCH##*/}"
+fi
+DEV_TOPIC="$(printf '%s' "$DEV_TOPIC" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//' | cut -c1-16)"
 if [ -n "$SHORT_VERSION_OVERRIDE" ]; then
   SHORT_VERSION="$SHORT_VERSION_OVERRIDE"
 elif [ "$CHANNEL" = "prod" ]; then
   SHORT_VERSION="0.12.0-beta.2"
+elif [ -n "$DEV_TOPIC" ]; then
+  SHORT_VERSION="0.12.0-dev-${DEV_TOPIC}"
 else
   SHORT_VERSION="0.12.0-dev"
 fi
@@ -350,18 +376,28 @@ for req in "$ICON_SRC" "$PLIST_TEMPLATE" "$ENTITLEMENTS" "$PROD_ENTITLEMENTS"; d
   fi
 done
 
-STAGE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/cloak-gpui-stage.XXXXXX")"
+STAGE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/cloak-gpui-stage.XXXXXX.noindex")"
 TMP_INSTALL=""
 OLD_INSTALL=""
+LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+unregister_bundle() {
+  local p="${1:-}"
+  if [ -n "$p" ] && [ -e "$p" ] && [ -x "$LSREG" ]; then
+    "$LSREG" -u "$p" >/dev/null 2>&1 || true
+  fi
+}
 cleanup() {
+  unregister_bundle "${STAGE_APP:-}"
   rm -rf "$STAGE_ROOT"
   if [ -n "$TMP_INSTALL" ] && [ -e "$TMP_INSTALL" ]; then
+    unregister_bundle "$TMP_INSTALL"
     rm -rf "$TMP_INSTALL"
   fi
   if [ -n "$OLD_INSTALL" ] && [ -e "$OLD_INSTALL" ]; then
     if [ ! -e "$INSTALL_APP" ]; then
       mv "$OLD_INSTALL" "$INSTALL_APP" 2>/dev/null || true
     else
+      unregister_bundle "$OLD_INSTALL"
       rm -rf "$OLD_INSTALL"
     fi
   fi
@@ -968,14 +1004,15 @@ SPARKLE_PUBKEY="$(plutil -extract update_key raw "$ROOT/app/release.json" 2>/dev
 
 python3 - "$PLIST_TEMPLATE" "$STAGE_APP/Contents/Info.plist" \
   "$DISPLAY_NAME" "$BUNDLE_ID" "$SHORT_VERSION" "$BUILD_NUMBER" "$URL_SCHEME" "$CHANNEL" "$DEV_LABEL_LOWER" \
-  "$SPARKLE_PUBKEY" "$SOURCE_BEFORE" "$SOURCE_AFTER" "$BUILD_PROFILE" <<'PY'
+  "$SPARKLE_PUBKEY" "$SOURCE_BEFORE" "$SOURCE_AFTER" "$BUILD_PROFILE" "$GIT_BRANCH" "$DEV_TOPIC" <<'PY'
 import os, plistlib, sys
 from pathlib import Path
 
 (
     tpl_path, out_path, display_name, bundle_id, short_ver, build_num,
     url_scheme, channel, label_lower, sparkle_pubkey, before, after, profile,
-) = sys.argv[1:14]
+    git_branch, dev_topic,
+) = sys.argv[1:16]
 expected_scheme = "cloak" if channel == "prod" else f"cloak-dev-{label_lower}"
 if url_scheme != expected_scheme:
     raise SystemExit(f"refusing URL scheme '{url_scheme}' for channel={channel} (expected '{expected_scheme}')")
@@ -1003,6 +1040,8 @@ parsed["CloakBuildIdentity"] = {
 }
 if channel == "prod":
     parsed["SUPublicEDKey"] = sparkle_pubkey
+else:
+    parsed["CloakDevMeta"] = {"branch": git_branch, "topic": dev_topic or label_lower}
 Path(out_path).write_bytes(plistlib.dumps(parsed, sort_keys=False))
 if parsed.get("CFBundleDisplayName") != display_name:
     raise SystemExit(f"CFBundleDisplayName mismatch: {parsed.get('CFBundleDisplayName')!r}")
@@ -1295,11 +1334,13 @@ if [ "$DO_INSTALL" -eq 1 ]; then
   mv "$TMP_INSTALL" "$INSTALL_APP"
   TMP_INSTALL=""
   if [ -e "$OLD_INSTALL" ]; then
+    unregister_bundle "$OLD_INSTALL"
     rm -rf "$OLD_INSTALL"
   fi
   OLD_INSTALL=""
 
-  # Remove staged copy immediately so Spotlight indexes only /Applications/Cloak Dev <Letter>.app.
+  # Unregister and remove staged copy immediately so Spotlight/LaunchServices only tracks /Applications/Cloak Dev <Letter>.app.
+  unregister_bundle "$STAGE_APP"
   rm -rf "$STAGE_ROOT"
 
   codesign --verify --deep --strict --verbose=2 "$INSTALL_APP"
@@ -1312,6 +1353,9 @@ if [ "$DO_INSTALL" -eq 1 ]; then
   fi
   echo "==> Installed and verified: ${INSTALL_APP} (${ACTUAL_ID}, scheme=${ACTUAL_SCHEMES})"
   du -sh "$INSTALL_APP" "$INSTALL_APP/Contents/MacOS/cloak-desktop"
+  if [ -x "$HOME/.local/bin/cloak-app-gc" ]; then
+    "$HOME/.local/bin/cloak-app-gc" --prune-merged || true
+  fi
 elif [ -n "$OUT_BUNDLE" ]; then
   echo "==> Exporting verified signed bundle to ${OUT_BUNDLE}"
   mkdir -p "$(dirname "$OUT_BUNDLE")"

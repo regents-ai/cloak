@@ -494,18 +494,21 @@ impl WorkWorkbenchView {
         let raw_amt = inp.read(cx).value().to_string();
         let trimmed = raw_amt.trim();
         let parsed = parse_antseed_topup_usd(if trimmed.is_empty() { "5" } else { trimmed });
-        let tabs = UiSurface::row_wrap().children(
+        let vcx: &Cx = cx;
+        let tabs = UiSurface::segmented_bar(vcx).children(
             [
                 (0u8, "Cloak x402 (Instant)"),
                 (1, "Base USDC QR"),
                 (2, "Card Checkout"),
             ]
             .map(|(m, lbl)| {
-                Btn::choice(
+                Btn::segment(
                     format!("antseed-fund-tab-{m}"),
                     lbl,
                     snap.method == m,
-                    cx.listener(move |t, _, _, cx| t.set_antseed_funding_method(m, cx)),
+                    false,
+                    vcx.listener(move |t, _, _, cx| t.set_antseed_funding_method(m, cx)),
+                    vcx,
                 )
             }),
         );
@@ -523,20 +526,23 @@ impl WorkWorkbenchView {
                 .child(tabs),
         );
         if snap.method != 2 {
-            let presets = ["2", "5", "10", "25"].map(|usd| {
-                let active = trimmed == usd || (trimmed.is_empty() && usd == "5");
-                let ic = inp.clone();
-                Btn::toggle(
-                    SharedString::from(format!("antseed-x402-preset-{usd}")),
-                    format!("${usd}"),
-                    active,
-                    cx.listener(move |t, _, w, cx| {
-                        ic.update(cx, |s, cx| s.set_value(usd.to_owned(), w, cx));
-                        t.sync_antseed_dynamic_qr(cx);
-                        cx.notify();
-                    }),
-                )
-            });
+            let presets =
+                UiSurface::segmented_bar(vcx).children(["2", "5", "10", "25"].map(|usd| {
+                    let active = trimmed == usd || (trimmed.is_empty() && usd == "5");
+                    let ic = inp.clone();
+                    Btn::segment(
+                        SharedString::from(format!("antseed-x402-preset-{usd}")),
+                        format!("${usd}"),
+                        active,
+                        snap.locked || snap.busy,
+                        vcx.listener(move |t, _, w, cx| {
+                            ic.update(cx, |s, cx| s.set_value(usd.to_owned(), w, cx));
+                            t.sync_antseed_dynamic_qr(cx);
+                            cx.notify();
+                        }),
+                        vcx,
+                    )
+                }));
             let note = match &parsed {
                 Ok((m, _)) => format!(
                     "{} sent · -$0.05 seller relay fee → {} credits · Top-ups never raise spend limits.",
@@ -561,7 +567,7 @@ impl WorkWorkbenchView {
                             inp,
                             snap.locked || snap.busy,
                         ))
-                        .children(presets),
+                        .child(presets),
                 )
                 .child(UiSurface::quiet(note, cx));
         }
@@ -625,7 +631,8 @@ impl WorkWorkbenchView {
                     cx,
                 ))
         } else {
-            let chips = snap.evm_wallets.iter().map(|w| {
+            let vcx: &Cx = cx;
+            let chips = UiSurface::segmented_bar(vcx).children(snap.evm_wallets.iter().map(|w| {
                 let active = snap.sel_wallet.as_deref() == Some(w.kind.as_str());
                 let bal = w
                     .usdc_micro
@@ -633,7 +640,7 @@ impl WorkWorkbenchView {
                     .map(|b| format!(" · {b}"))
                     .unwrap_or_default();
                 let k = w.kind.clone();
-                Btn::toggle(
+                Btn::segment(
                     SharedString::from(format!("antseed-x402-wallet-{}", w.kind)),
                     format!(
                         "{} · {}{bal}",
@@ -641,17 +648,19 @@ impl WorkWorkbenchView {
                         Format::middle_truncate(&w.address, 12)
                     ),
                     active,
-                    cx.listener(move |t, _, w, cx| {
+                    snap.locked || snap.busy,
+                    vcx.listener(move |t, _, w, cx| {
                         t.exec_ant_cmd(AntCmd::SelectX402Wallet(k.clone()), w, cx)
                     }),
+                    vcx,
                 )
-            });
+            }));
             UiSurface::row_wrap()
                 .child(UiSurface::quiet(
                     pick(sel.is_none(), "Choose an account", "Pay from"),
                     cx,
                 ))
-                .children(chips)
+                .child(chips)
                 .when(insufficient, |r| {
                     r.child(StatusPill::label(
                         "Insufficient Base USDC",
@@ -723,20 +732,38 @@ impl WorkWorkbenchView {
             _ if snap.busy => "Settling…".into(),
             _ => "Top Up via x402…".into(),
         };
-        let blocked = snap.disabled
-            || !gw_ready
-            || snap.pending.is_some()
-            || sel.is_none()
-            || parsed.is_err()
-            || insufficient;
+        let blocked_why = if snap.locked {
+            Some("Unlock Cloak first")
+        } else if snap.busy {
+            Some("Wait for the current action to finish")
+        } else if snap.disabled {
+            Some("Turn on Cloud in Settings first")
+        } else if !gw_ready {
+            Some("Enable Antseed x402 Gateway above first")
+        } else if snap.pending.is_some() {
+            Some("Resolve the pending top-up above first")
+        } else if sel.is_none() {
+            Some("Choose a Base funding account above")
+        } else if parsed.is_err() {
+            Some("Enter a valid USD amount ($1 or more)")
+        } else if insufficient {
+            Some("Selected account does not have enough Base USDC")
+        } else {
+            None
+        };
+        let blocked = blocked_why.is_some();
         card.child(
             UiSurface::row_wrap()
-                .child(Btn::of(
-                    "antseed-x402-topup-pay",
-                    pay_lbl,
-                    Primary,
+                .child(Btn::with_disabled_reason(
+                    Btn::of(
+                        "antseed-x402-topup-pay",
+                        pay_lbl,
+                        Primary,
+                        blocked,
+                        cx.listener(|t, _, _, cx| t.run_antseed_x402_topup(cx)),
+                    ),
                     blocked,
-                    cx.listener(|t, _, _, cx| t.run_antseed_x402_topup(cx)),
+                    blocked_why,
                 ))
                 .when_some(snap.tx_url.clone(), |r, u| {
                     r.child(ext_btn(

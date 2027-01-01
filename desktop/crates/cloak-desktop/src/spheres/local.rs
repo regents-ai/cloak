@@ -303,6 +303,7 @@ impl WorkspaceWindow {
             .min_w_0()
             .child(
                 bar("local-pillar-bar", 8., cx)
+                    .bg(cx.theme().secondary.opacity(0.55))
                     .child(sections)
                     .when(!has_subpages, |bar| {
                         bar.children(guide().map(|b| b.ml_auto()))
@@ -315,6 +316,7 @@ impl WorkspaceWindow {
                 });
                 el.child(
                     bar("local-subpage-bar", 7., cx)
+                        .bg(cx.theme().background)
                         .gap_2()
                         .child(SectionTabs::segmented(
                             pages,

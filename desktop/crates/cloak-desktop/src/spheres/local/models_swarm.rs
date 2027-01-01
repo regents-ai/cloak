@@ -56,9 +56,9 @@ use cloak_desktop_service::{
 };
 use cloak_platform::chrome::{CloakDestination, LocalSubRoute, WorkSubRoute};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, ConfirmSheet, CopySecretButton, EmptyState, Format, MeterCard, NoticeTone,
-    PageHeader, PostureBanner, PrivacyBadgeTone, Row, SectionTabs, StatusPill, TransferRingCard,
-    UiSurface,
+    BreakUiMode, Btn, ConfirmSheet, CopySecretButton, EmptyState, Format, LucideIcon, MeterCard,
+    NoticeTone, PageHeader, PageTour, PageTourStep, PostureBanner, PrivacyBadgeTone, Row,
+    SectionTabs, StatusPill, TransferRingCard, UiSurface,
 };
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, input::InputState, v_flex};
@@ -699,6 +699,7 @@ impl WorkspaceWindow {
         let break_mode = self.break_ui_mode(cx);
         let ui = ui_ent.read(cx);
         let active_cat = ui.model_category;
+        let tour_step = ui.models_tour_step;
         let active_dl = ui.active_download.as_ref().map(ActiveModelDownload::view);
         let active_dl_name = ui.active_download.as_ref().map(|a| a.display_name.clone());
         let active_dl_url = ui
@@ -777,66 +778,7 @@ impl WorkspaceWindow {
         } else {
             format!("{mode_label} · Downloads paused")
         };
-        let header = PageHeader::new("Local Models")
-            .subtitle(format!(
-                "{} · {} GB RAM · {} · {} installed",
-                hw.gpu_backend,
-                ram,
-                hw.os_label,
-                Format::plural(installed_count, "model", "models"),
-            ))
-            .posture(posture_label, posture_tone)
-            .right(Btn::v_win(
-                "models-import-from-disk",
-                "Import…",
-                Btn::active_kind(!online_ok || installed_count == 0),
-                sess.locked
-                    || break_mode != BreakUiMode::Normal
-                    || ui.studio_inspecting
-                    || ui.studio_importing,
-                |this, w, cx| {
-                    let mlx = local_ui_entity(&this.window_id, cx)
-                        .read(cx)
-                        .studio_format_mlx;
-                    this.navigate_local_page(LocalPage::Studio, cx);
-                    this.select_models_studio_tab(StudioToolTab::StudioInspector, cx);
-                    this.prompt_and_inspect_local_model(mlx, w, cx);
-                },
-                cx,
-            ))
-            .render(cx);
-        let reveal_btn = Btn::of(
-            "models-reveal-overrides",
-            "Show Model Overrides",
-            Btn::Ghost,
-            sess.locked || break_mode != BreakUiMode::Normal,
-            cx.listener(move |this, _, _, cx| {
-                this.spawn_model_job(
-                    |s| &mut s.override_gen,
-                    |s| s.override_notice = None,
-                    move |svc| reveal_overrides(svc, fixture),
-                    |s, text| s.override_notice = Some(text),
-                    cx,
-                );
-            }),
-        );
-        let cat_tabs = UiSurface::bar()
-            .id("local-models-category-tabs")
-            .gap_1p5()
-            .children(ModelCategoryTab::ALL.iter().copied().map(|cat| {
-                let n = all_models
-                    .iter()
-                    .filter(|m| model_matches_category(m, cat))
-                    .count();
-                Btn::choice(
-                    cat.id(),
-                    format!("{} ({})", cat.label(), Format::thousands(n as u64)),
-                    cat == active_cat,
-                    cx.listener(move |t, _, _, cx| {
-                        t.update_local_ui(cx, |s| s.model_category = cat)
-                    }),
-                )
-            }));
+        let studio_busy = ui.studio_inspecting || ui.studio_importing;
         let return_bar = ui
             .return_deep_link
             .map(|(lbl, url)| render_models_return_bar(lbl, url, cx));
@@ -849,6 +791,32 @@ impl WorkspaceWindow {
         let blocked_label = ui.blocked_download_label.clone();
         let observed_models = ui.observed_model_statuses.clone();
         let models_scroll = ui.models_scroll.clone();
+        let hero_zone = self.render_models_hero_zone(
+            model_row::ModelsHeroSpec {
+                hw: &hw,
+                installed_count,
+                free,
+                models_dir: &models_dir,
+                online_ok,
+                posture_label,
+                posture_tone,
+                locked: sess.locked,
+                break_mode,
+                studio_busy,
+                fixture,
+                tour_step,
+            },
+            cx,
+        );
+        let tour_banner = self.render_models_tour_banner(tour_step, sess.locked, cx);
+        let fit_count = cat_models.iter().filter(|m| m.min_ram_gib <= ram).count();
+        let cat_zone = self.render_models_category_zone(
+            &all_models,
+            active_cat,
+            (cat_models.len(), fit_count, ram),
+            tour_step,
+            cx,
+        );
         let mode_bar = (!online_ok && !sess.locked).then(|| {
             render_inline_mode_switch_bar(
                 "models-top-mode-switch-bar",
@@ -907,7 +875,11 @@ impl WorkspaceWindow {
             .render(cx)
             .into_any_element()
         } else {
+            let first_id = cat_models.first().map(|m| m.id.clone());
             let render_card = move |model: &LocalModelEntry, cx: &mut Context<Self>| {
+                let spotlight = tour_step == Some(2)
+                    && (model.recommended_for_host
+                        || first_id.as_deref() == Some(model.id.as_str()));
                 Self::render_model_row_card(
                     model,
                     (
@@ -915,6 +887,7 @@ impl WorkspaceWindow {
                         free,
                         is_best_fit(model),
                         is_model_selected(model, selected_model.as_deref()),
+                        spotlight,
                     ),
                     active_dl.as_ref(),
                     policy,
@@ -948,7 +921,8 @@ impl WorkspaceWindow {
 
         if result.is_some() {
             return UiSurface::scroll_pane("local-model-result")
-                .child(header)
+                .child(hero_zone)
+                .children(tour_banner)
                 .child(Btn::v_ghost(
                     "model-result-all",
                     "All models",
@@ -960,8 +934,8 @@ impl WorkspaceWindow {
                 .child(cat_body);
         }
         UiSurface::scroll_pane("local-models-page")
-            .child(header)
-            .child(reveal_btn)
+            .child(hero_zone)
+            .children(tour_banner)
             .children(override_el)
             .children(return_bar)
             .children(mode_bar)
@@ -978,11 +952,7 @@ impl WorkspaceWindow {
                     })
                     .flatten(),
             )
-            .child(
-                UiSurface::col()
-                    .child(cat_tabs)
-                    .child(UiSurface::quiet(active_cat.subtitle(), cx)),
-            )
+            .child(cat_zone)
             .children(cross_card)
             .child(cat_body)
     }
@@ -3706,7 +3676,7 @@ fn render_model_source_row(
     if show_inline_url {
         return render_wrapped_url_row(id, &label, &m.download_url, cx);
     }
-    let (mut details, url) = (label.clone(), m.download_url.clone());
+    let (mut details, url) = (label, m.download_url.clone());
     if m.pinned_files.is_empty() {
         details.push_str(&format!("\n{url}"));
     }
@@ -3715,6 +3685,14 @@ fn render_model_source_row(
         let (p, sz, sha) = (&f.path, Format::bytes(f.size), &f.sha256);
         details.push_str(&format!("\n\n{p} ({sz})\n{f_url}\nsha256: {sha}"));
     }
+    let repo_chip = UiSurface::hover_chip(
+        format!("{id}-repo-chip"),
+        format!("{} · {}", Format::middle_truncate(&m.repo, 26), m.license),
+        Some(LucideIcon::GitBranch),
+        NoticeTone::Neutral,
+        Some(model_row::model_provenance_tooltip(m)),
+        cx,
+    );
     let copy = CopySecretButton::labeled(format!("copy-url-{id}"), "Copy URL", url, false);
     let src_lbl = Format::pick(m.pinned_files.is_empty(), "Source", "Source & SHA-256");
     let pop = Popover::new(format!("{id}-src"))
@@ -3724,6 +3702,7 @@ fn render_model_source_row(
                 .xsmall()
                 .ghost()
                 .label(src_lbl)
+                .tooltip("Inspect pinned source URLs and SHA-256 checksums")
                 .accessibility_label(format!("Source and hashes for {}", m.display_name)),
         )
         .content(move |_, w, cx| {
@@ -3732,9 +3711,9 @@ fn render_model_source_row(
                 .w((w.viewport_size().width - px(32.)).min(px(360.)))
                 .child(text)
         });
-    UiSurface::bar()
-        .justify_between()
-        .child(UiSurface::quiet(label, cx).flex_1().min_w(px(140.)))
+    UiSurface::row_wrap()
+        .gap_1p5()
+        .child(repo_chip)
         .child(Btn::pair(pop, copy))
 }
 
@@ -3980,10 +3959,20 @@ fn model_download_button(
     } else {
         None
     };
+    let btn_kind = if !disabled
+        && is_pinned
+        && (recommended || m.recommended_for_host || m.has_partials || active.is_some())
+    {
+        Btn::Primary
+    } else if !disabled && is_pinned {
+        Btn::Secondary
+    } else {
+        Btn::Ghost
+    };
     Btn::of(
         id,
         label,
-        Btn::active_kind(!disabled && is_pinned),
+        btn_kind,
         disabled,
         cx.listener(move |this, _, _, cx| {
             this.handle_model_download_click(&model_id, &display_name, cx);

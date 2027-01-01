@@ -289,7 +289,7 @@ pub(crate) use cloak_pack_sdk::json_util::{jf, vs};
 mod view_model_render {
     use super::*;
     use cloak_pack_sdk::view_model::{
-        ViewAction, ViewBlock, ViewBtn, ViewControl, ViewRow, ViewTone,
+        ViewAction, ViewBanner, ViewBlock, ViewBtn, ViewConfirm, ViewControl, ViewRow, ViewTone,
     };
 
     pub(crate) const fn map_tone(tone: ViewTone) -> NoticeTone {
@@ -307,6 +307,7 @@ mod view_model_render {
             ViewBtn::Primary => cloak_ui_kit::Btn::Primary,
             ViewBtn::Ghost => cloak_ui_kit::Btn::Ghost,
             ViewBtn::Danger => cloak_ui_kit::Btn::Danger,
+            ViewBtn::Segment(active) => cloak_ui_kit::Btn::active_kind(active),
         }
     }
 
@@ -316,14 +317,21 @@ mod view_model_render {
         cx: &mut Context<V>,
     ) -> AnyElement {
         let cmd = act.cmd;
-        let btn = cloak_ui_kit::Btn::of(
-            act.id,
-            act.label,
-            map_btn(act.style),
-            act.disabled,
-            cx.listener(move |this, _, w, cx| dispatch(this, cmd.clone(), w, cx)),
-        );
-        match act.tooltip {
+        let on_click = cx.listener(move |this, _, w, cx| dispatch(this, cmd.clone(), w, cx));
+        let btn = match act.style {
+            ViewBtn::Segment(active) => {
+                cloak_ui_kit::Btn::segment(act.id, act.label, active, act.disabled, on_click, cx)
+            }
+            other => {
+                cloak_ui_kit::Btn::of(act.id, act.label, map_btn(other), act.disabled, on_click)
+            }
+        };
+        let tip = if act.disabled {
+            act.disabled_reason.or(act.tooltip)
+        } else {
+            act.tooltip
+        };
+        match tip {
             Some(tip) => btn.tooltip(tip).into_any_element(),
             None => btn.into_any_element(),
         }
@@ -379,16 +387,13 @@ mod view_model_render {
     }
 
     fn render_ban<V: 'static, C: Clone + 'static>(
-        id: Option<String>,
-        tone: ViewTone,
-        title: String,
-        body: Option<String>,
-        actions: Vec<ViewAction<C>>,
+        b: ViewBanner<C>,
         dispatch: fn(&mut V, C, &mut Window, &mut Context<V>),
         cx: &mut Context<V>,
     ) -> AnyElement {
-        let act_el = (!actions.is_empty()).then(|| {
-            let els: Vec<AnyElement> = actions
+        let act_el = (!b.actions.is_empty()).then(|| {
+            let els: Vec<AnyElement> = b
+                .actions
                 .into_iter()
                 .map(|a| render_act(a, dispatch, cx))
                 .collect();
@@ -396,46 +401,154 @@ mod view_model_render {
                 .children(els)
                 .into_any_element()
         });
-        let banner = PostureBanner::new(map_tone(tone), title)
-            .maybe_body(body.map(Into::into))
+        let banner = PostureBanner::new(map_tone(b.tone), b.title)
+            .maybe_body(b.body.map(Into::into))
             .maybe_action(act_el)
             .render(cx);
-        match id {
+        match b.id {
             Some(id) => banner.id(id).into_any_element(),
             None => banner.into_any_element(),
         }
     }
 
     fn render_confirm<V: 'static, C: Clone + 'static>(
-        header: (String, ViewTone, String, Option<String>),
-        cancel: (String, String, C),
-        confirm: (String, String, ViewBtn, bool, C),
+        c: ViewConfirm<C>,
         dispatch: fn(&mut V, C, &mut Window, &mut Context<V>),
         cx: &mut Context<V>,
     ) -> AnyElement {
-        let (id, tone, title, body) = header;
-        let (cancel_id, cancel_label, cancel_cmd) = cancel;
-        let (confirm_id, confirm_label, confirm_style, confirm_disabled, confirm_cmd) = confirm;
+        let (cancel_cmd, confirm_cmd) = (c.cancel_cmd, c.confirm_cmd);
         cloak_ui_kit::ConfirmSheet::inline(
-            id,
-            map_tone(tone),
-            title,
-            body.map(Into::into),
+            c.id,
+            map_tone(c.tone),
+            c.title,
+            c.body.map(Into::into),
             (
-                cancel_id,
-                cancel_label,
+                c.cancel_id,
+                c.cancel_label,
                 cx.listener(move |this, _, w, cx| dispatch(this, cancel_cmd.clone(), w, cx)),
             ),
             (
-                confirm_id,
-                confirm_label,
-                map_btn(confirm_style),
-                confirm_disabled,
+                c.confirm_id,
+                c.confirm_label,
+                map_btn(c.confirm_style),
+                c.confirm_disabled,
                 cx.listener(move |this, _, w, cx| dispatch(this, confirm_cmd.clone(), w, cx)),
             ),
             cx,
         )
         .into_any_element()
+    }
+
+    fn row_el(
+        title: impl Into<SharedString>,
+        detail: String,
+        help: Option<String>,
+        trailing: impl IntoElement,
+        cx: &App,
+    ) -> AnyElement {
+        cloak_ui_kit::Row::new(title)
+            .subtitle(detail)
+            .maybe_help(help.map(Into::into))
+            .trailing(trailing)
+            .render(cx)
+            .into_any_element()
+    }
+
+    fn render_view_rows<V: 'static, C: Clone + 'static>(
+        rows: Vec<ViewRow<C>>,
+        dispatch: fn(&mut V, C, &mut Window, &mut Context<V>),
+        slot: &mut impl FnMut(u8, &mut Context<V>) -> Option<AnyElement>,
+        cx: &mut Context<V>,
+    ) -> Vec<AnyElement> {
+        let mut rendered_rows: Vec<AnyElement> = Vec::with_capacity(rows.len());
+        for row in rows {
+            let r = match row {
+                ViewRow::Kv {
+                    title,
+                    detail,
+                    value,
+                    help,
+                } => Some(
+                    cloak_ui_kit::Row::new(title)
+                        .subtitle(detail)
+                        .maybe_help(help.map(Into::into))
+                        .value(value, cx)
+                        .render(cx)
+                        .into_any_element(),
+                ),
+                ViewRow::Controls {
+                    title,
+                    detail,
+                    controls,
+                    help,
+                } => Some(row_el(
+                    title,
+                    detail,
+                    help,
+                    render_ctrls(controls, dispatch, cx),
+                    cx,
+                )),
+                ViewRow::Switch {
+                    id,
+                    title,
+                    detail,
+                    checked,
+                    disabled,
+                    disabled_reason,
+                    help,
+                    on_toggle,
+                } => {
+                    let title_ss: SharedString = title.into();
+                    let sw = cloak_ui_kit::UiSurface::switch_with_tip(
+                        (id, checked, disabled),
+                        title_ss.clone(),
+                        disabled_reason.map(Into::into),
+                        cx.listener(move |this, _: &bool, w, cx| {
+                            dispatch(this, on_toggle.clone(), w, cx);
+                        }),
+                    );
+                    Some(row_el(title_ss, detail, help, sw, cx))
+                }
+                ViewRow::Meter {
+                    id,
+                    label,
+                    percent,
+                    detail,
+                    tone,
+                } => Some(
+                    cloak_ui_kit::MeterCard::linear(
+                        id,
+                        label,
+                        percent,
+                        detail,
+                        None,
+                        map_tone(tone),
+                        cx,
+                    )
+                    .into_any_element(),
+                ),
+                ViewRow::Banner(b) => Some(render_ban(b, dispatch, cx)),
+                ViewRow::Mono { id, text } => {
+                    Some(cloak_ui_kit::UiSurface::selectable_mono(id, text, cx).into_any_element())
+                }
+                ViewRow::Steps { id, steps } => {
+                    let refs: Vec<(&str, u8)> =
+                        steps.iter().map(|(l, s)| (l.as_str(), *s)).collect();
+                    Some(
+                        cloak_ui_kit::UiSurface::padded(cloak_ui_kit::UiSurface::step_progress(
+                            id, &refs, cx,
+                        ))
+                        .into_any_element(),
+                    )
+                }
+                ViewRow::Confirm(c) => Some(render_confirm(*c, dispatch, cx)),
+                ViewRow::Slot(slot_id) => slot(slot_id, cx),
+            };
+            if let Some(el) = r {
+                rendered_rows.push(el);
+            }
+        }
+        rendered_rows
     }
 
     pub(crate) fn render_view_blocks_with_slots<V: 'static, C: Clone + 'static>(
@@ -447,124 +560,14 @@ mod view_model_render {
         let mut col = cloak_ui_kit::UiSurface::col();
         for block in blocks {
             let el: Option<AnyElement> = match block {
-                ViewBlock::Banner {
-                    id,
-                    tone,
-                    title,
-                    body,
-                    actions,
-                } => Some(render_ban(id, tone, title, body, actions, dispatch, cx)),
+                ViewBlock::Banner(b) => Some(render_ban(b, dispatch, cx)),
                 ViewBlock::Section {
                     id,
                     title,
                     subtitle,
                     rows,
                 } => {
-                    let mut rendered_rows: Vec<AnyElement> = Vec::with_capacity(rows.len());
-                    for row in rows {
-                        let r = match row {
-                            ViewRow::Kv {
-                                title,
-                                detail,
-                                value,
-                            } => Some(cloak_ui_kit::Row::kv_sub(title, detail, value, cx)),
-                            ViewRow::Controls {
-                                title,
-                                detail,
-                                controls,
-                            } => Some(cloak_ui_kit::Row::sub(
-                                title,
-                                detail,
-                                render_ctrls(controls, dispatch, cx),
-                                cx,
-                            )),
-                            ViewRow::Switch {
-                                id,
-                                title,
-                                detail,
-                                checked,
-                                disabled,
-                                on_toggle,
-                            } => Some(cloak_ui_kit::Row::switch(
-                                title,
-                                detail,
-                                (id, checked, disabled),
-                                cx.listener(move |this, _: &bool, w, cx| {
-                                    dispatch(this, on_toggle.clone(), w, cx);
-                                }),
-                                cx,
-                            )),
-                            ViewRow::Meter {
-                                id,
-                                label,
-                                percent,
-                                detail,
-                                tone,
-                            } => Some(
-                                cloak_ui_kit::MeterCard::linear(
-                                    id,
-                                    label,
-                                    percent,
-                                    detail,
-                                    None,
-                                    map_tone(tone),
-                                    cx,
-                                )
-                                .into_any_element(),
-                            ),
-                            ViewRow::Banner {
-                                id,
-                                tone,
-                                title,
-                                body,
-                                actions,
-                            } => Some(render_ban(id, tone, title, body, actions, dispatch, cx)),
-                            ViewRow::Mono { id, text } => Some(
-                                cloak_ui_kit::UiSurface::selectable_mono(id, text, cx)
-                                    .into_any_element(),
-                            ),
-                            ViewRow::Steps { id, steps } => {
-                                let refs: Vec<(&str, u8)> =
-                                    steps.iter().map(|(l, s)| (l.as_str(), *s)).collect();
-                                Some(
-                                    cloak_ui_kit::UiSurface::padded(
-                                        cloak_ui_kit::UiSurface::step_progress(id, &refs, cx),
-                                    )
-                                    .into_any_element(),
-                                )
-                            }
-                            ViewRow::Confirm {
-                                id,
-                                tone,
-                                title,
-                                body,
-                                cancel_id,
-                                cancel_label,
-                                cancel_cmd,
-                                confirm_id,
-                                confirm_label,
-                                confirm_style,
-                                confirm_disabled,
-                                confirm_cmd,
-                            } => Some(render_confirm(
-                                (id, tone, title, body),
-                                (cancel_id, cancel_label, cancel_cmd),
-                                (
-                                    confirm_id,
-                                    confirm_label,
-                                    confirm_style,
-                                    confirm_disabled,
-                                    confirm_cmd,
-                                ),
-                                dispatch,
-                                cx,
-                            )),
-                            ViewRow::Slot(slot_id) => slot(slot_id, cx),
-                        };
-                        if let Some(el) = r {
-                            rendered_rows.push(el);
-                        }
-                    }
+                    let rendered_rows = render_view_rows(rows, dispatch, &mut slot, cx);
                     let group = cloak_ui_kit::UiSurface::group_rows(id, rendered_rows, cx);
                     Some(match title {
                         Some(t) => cloak_ui_kit::UiSurface::col()
@@ -578,6 +581,29 @@ mod view_model_render {
                         None => group.into_any_element(),
                     })
                 }
+                ViewBlock::Disclosure {
+                    id,
+                    title,
+                    detail,
+                    open,
+                    toggle_cmd,
+                    rows,
+                } => {
+                    let mut items = vec![cloak_ui_kit::UiSurface::disclosure_row(
+                        format!("{id}-toggle"),
+                        title,
+                        detail.map(Into::into),
+                        open,
+                        cx.listener(move |this, _, w, cx| {
+                            dispatch(this, toggle_cmd.clone(), w, cx);
+                        }),
+                        cx,
+                    )];
+                    if open {
+                        items.extend(render_view_rows(rows, dispatch, &mut slot, cx));
+                    }
+                    Some(cloak_ui_kit::UiSurface::group_rows(id, items, cx).into_any_element())
+                }
                 ViewBlock::Metrics {
                     id,
                     title,
@@ -587,7 +613,9 @@ mod view_model_render {
                     let m_items: Vec<cloak_ui_kit::MetricItem> = items
                         .into_iter()
                         .map(|m| {
-                            cloak_ui_kit::MetricItem::new(m.label, m.value).subtitle(m.subtitle)
+                            cloak_ui_kit::MetricItem::new(m.label, m.value)
+                                .subtitle(m.subtitle)
+                                .maybe_help(m.help.map(Into::into))
                         })
                         .collect();
                     let mut wrap = cloak_ui_kit::UiSurface::col();
@@ -621,51 +649,37 @@ mod view_model_render {
                         .into_iter()
                         .enumerate()
                         .map(|(ix, (lbl, active, cmd))| {
-                            cloak_ui_kit::Btn::choice(
+                            cloak_ui_kit::Btn::segment(
                                 format!("{id}-{ix}"),
                                 lbl,
                                 active,
+                                false,
                                 cx.listener(move |this, _, w, cx| {
-                                    dispatch(this, cmd.clone(), w, cx)
+                                    if !active {
+                                        dispatch(this, cmd.clone(), w, cx);
+                                    }
                                 }),
+                                cx,
                             )
                             .into_any_element()
                         })
                         .collect();
-                    let mut row = cloak_ui_kit::UiSurface::row_wrap().children(btns);
+                    let seg = cloak_ui_kit::UiSurface::segmented_bar(cx).children(btns);
                     if id == "imd-section"
                         && let Some(card) = WorkTabId::Imd.value_card()
                     {
-                        row = row.w_full().child(card.guide(cx).ml_auto());
+                        Some(
+                            cloak_ui_kit::UiSurface::row_wrap()
+                                .w_full()
+                                .child(seg)
+                                .child(card.guide(cx).ml_auto())
+                                .into_any_element(),
+                        )
+                    } else {
+                        Some(seg.into_any_element())
                     }
-                    Some(row.into_any_element())
                 }
-                ViewBlock::Confirm {
-                    id,
-                    tone,
-                    title,
-                    body,
-                    cancel_id,
-                    cancel_label,
-                    cancel_cmd,
-                    confirm_id,
-                    confirm_label,
-                    confirm_style,
-                    confirm_disabled,
-                    confirm_cmd,
-                } => Some(render_confirm(
-                    (id, tone, title, body),
-                    (cancel_id, cancel_label, cancel_cmd),
-                    (
-                        confirm_id,
-                        confirm_label,
-                        confirm_style,
-                        confirm_disabled,
-                        confirm_cmd,
-                    ),
-                    dispatch,
-                    cx,
-                )),
+                ViewBlock::Confirm(c) => Some(render_confirm(*c, dispatch, cx)),
                 ViewBlock::Empty { id, title, body } => Some(
                     cloak_ui_kit::EmptyState::new(id, title, body)
                         .render(cx)

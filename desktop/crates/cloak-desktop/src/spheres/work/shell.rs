@@ -149,6 +149,13 @@ impl Render for WorkWorkbenchView {
         let show_empty_list = !live
             || self.active_tab == WorkTabId::Taskmarket
             || (has_row_list && total > 0 && has_filter);
+        let r_tip = if busy {
+            "Refreshing status…"
+        } else if dis {
+            "Unavailable while locked or offline"
+        } else {
+            "Refresh status"
+        };
         let r_btn = Btn::view(
             "work-refresh-btn",
             Format::pick(busy, "Refreshing...", "Refresh"),
@@ -156,7 +163,8 @@ impl Render for WorkWorkbenchView {
             dis,
             Self::trigger_refresh,
             cx,
-        );
+        )
+        .tooltip(r_tip);
         let agent = if live
             && pack_on
             && !sess.locked
@@ -713,12 +721,14 @@ impl WorkWorkbenchView {
                     .when(compact, |r| r.w_full())
                     .children(spec.facets_pipe.split('|').map(|f| {
                         let owned = f.to_owned();
-                        let cb = cx.listener(move |this, _, _, cx| {
-                            this.active_facet = owned.clone();
-                            this.reset_scroll();
-                            cx.notify();
-                        });
                         let active = self.active_facet == f;
+                        let cb = cx.listener(move |this, _, _, cx| {
+                            if !active {
+                                this.active_facet = owned.clone();
+                                this.reset_scroll();
+                                cx.notify();
+                            }
+                        });
                         SectionTabs::tab(
                             Btn::choice(format!("work-facet-{}-{f}", spec.slug), f, active, cb),
                             active,
@@ -865,11 +875,7 @@ impl WorkWorkbenchView {
         }
         if row.proposal_operation_id.is_some() {
             let cb = cx.listener(move |t, _, _, cx| t.open_proposal_for_row(&rr, cx));
-            bar = bar.child(Btn::ghost(
-                "detail-open-proposal",
-                "Open ApprovalBindingV3 Review",
-                cb,
-            ));
+            bar = bar.child(Btn::ghost("detail-open-proposal", "Review Action", cb));
         }
         let mut items = vec![
             Row::kv(
@@ -894,35 +900,73 @@ impl WorkWorkbenchView {
         sess: &AppSession,
         cx: &mut Cx,
     ) -> impl IntoElement {
-        let ok = self.proposal_block_reason(d, sess).is_none();
+        let block_reason = self.proposal_block_reason(d, sess);
+        let ok = block_reason.is_none();
         let summary = if d.operation_id.starts_with("arkhai.erc7730_") {
             d.summary.clone()
         } else {
-            Format::end_truncate(&d.summary, 64)
+            Format::end_truncate(&d.summary, 80)
         };
-        let sub = format!(
-            "Proposal {} · {summary}",
-            Format::middle_truncate(&d.proposal_id, 28)
-        );
-        let op_l = format!(
-            "Op: {} · Epoch {} · Gen {} · Rev {} · Effect {}",
-            d.operation_id,
-            d.posture.policy_epoch,
-            d.posture.service_generation,
-            d.bound_revision,
-            Format::middle_truncate(&d.effect_digest_sha256, 24)
-        );
-        let pos_l = format!("Posture: {}", Format::middle_truncate(&d.posture_hash, 36));
+        let mut proof_rows = vec![UiSurface::disclosure_row(
+            "work-proposal-proof-toggle",
+            "Cryptographic proof",
+            Some(
+                format!(
+                    "Proposal {} · Epoch {} · Verified binding",
+                    Format::middle_truncate(&d.proposal_id, 22),
+                    d.posture.policy_epoch,
+                )
+                .into(),
+            ),
+            d.show_proof,
+            cx.listener(|t, _, _, cx| {
+                if let Some(dr) = t.proposal_drawer.as_mut() {
+                    dr.show_proof = !dr.show_proof;
+                    cx.notify();
+                }
+            }),
+            cx,
+        )];
+        if d.show_proof {
+            let op_l = format!(
+                "Op: {} · Epoch {} · Gen {} · Rev {} · Effect {}",
+                d.operation_id,
+                d.posture.policy_epoch,
+                d.posture.service_generation,
+                d.bound_revision,
+                Format::middle_truncate(&d.effect_digest_sha256, 24)
+            );
+            let pos_l = format!("Posture: {}", Format::middle_truncate(&d.posture_hash, 36));
+            proof_rows.push(
+                UiSurface::padded(
+                    UiSurface::col()
+                        .child(UiSurface::quiet(op_l, cx))
+                        .child(UiSurface::quiet(pos_l, cx)),
+                )
+                .into_any_element(),
+            );
+        }
         let app_lbl = match d.operation_id.as_str() {
             "poidh.review_prepared_tx.v3" if self.break_ui_mode(cx) == BreakUiMode::Normal => {
-                "Approve & Sign (V3)"
+                "Approve & Sign"
             }
             "arkhai.erc7730_lock.v3" => "Confirm & Lock",
             "arkhai.erc7730_reclaim.v3" => "Confirm & Reclaim",
             "arkhai.erc7730_arbitrate.v3" => "Confirm & Release",
             "arkhai.approve_agent_proposal.v3" => "Approve & Stage",
-            _ => "Stage Preview (V3)",
+            _ => "Confirm & Stage",
         };
+        let approve_btn = Btn::with_disabled_reason(
+            Btn::v_primary(
+                "work-proposal-approve",
+                app_lbl,
+                !ok,
+                Self::approve_staged_proposal,
+                cx,
+            ),
+            !ok,
+            block_reason,
+        );
         let mut sheet = ConfirmSheet::clear_sign(
             "work-proposal-drawer",
             d.title.clone(),
@@ -932,14 +976,13 @@ impl WorkWorkbenchView {
                 cx.notify();
             }),
         )
-        .subtitle(sub)
+        .subtitle(summary)
         .fields(
             d.clear_sign_lines
                 .iter()
                 .map(|(k, v)| (k.clone(), Format::end_truncate(v, 44))),
         )
-        .extra(UiSurface::quiet(op_l, cx))
-        .extra(UiSurface::quiet(pos_l, cx))
+        .extra(UiSurface::group_rows("work-proposal-proof", proof_rows, cx))
         .check(
             Checkbox::new("work-proposal-ack")
                 .checked(d.ack_checked)
@@ -959,13 +1002,7 @@ impl WorkWorkbenchView {
                     Self::decline_staged_proposal,
                     cx,
                 ))
-                .primary(Btn::v_primary(
-                    "work-proposal-approve",
-                    app_lbl,
-                    !ok,
-                    Self::approve_staged_proposal,
-                    cx,
-                )),
+                .primary(approve_btn),
             cx,
         );
         if let Some(r) = d.stale_reason.clone() {

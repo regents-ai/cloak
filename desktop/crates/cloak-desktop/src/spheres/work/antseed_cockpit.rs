@@ -39,7 +39,7 @@ use cloak_desktop_service::{
 };
 #[cfg(feature = "pack-p2p-serving")]
 pub(crate) use cloak_pack_p2p_serving::antseed::{
-    AntseedBuyerProbeOutcome, OVERVIEW_HEATMAP_DAYS, day_tip, empty_heatmap_28,
+    AntseedBuyerProbeOutcome, AntseedSubTab, OVERVIEW_HEATMAP_DAYS, day_tip, empty_heatmap_28,
     probe_antseed_buyer_http, read_colony_join_file,
 };
 #[cfg(all(test, feature = "pack-p2p-serving"))]
@@ -51,9 +51,8 @@ pub(crate) use cloak_pack_p2p_serving::antseed::{
 use cloak_pack_p2p_serving::antseed_view::{
     AntCmd, AntseedRuntimeView, AntseedViewInput, AntseedWalletView, SLOT_ANTS_AMOUNT_BAR,
     SLOT_COLONY_JOIN_INPUT, SLOT_COLONY_PAYOUT_INPUT, SLOT_HANDOFFS, SLOT_TRY_ASK_INPUT,
-    SLOT_X402_TOPUP_BAR, antseed_overview_summary, build_antseed_cockpit_blocks,
+    SLOT_X402_TOPUP_BAR, antseed_overview_summary, build_antseed_cockpit_blocks, colony_hero_state,
 };
-#[cfg(feature = "pack-p2p-serving")]
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination, CloudSubRoute, PrivateFundsSubRoute, WorkSubRoute,
@@ -64,13 +63,13 @@ use cloak_ui_kit::Btn::{self, Ghost, Primary};
 use cloak_ui_kit::NoticeTone::LiveGreen;
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_ui_kit::{
-    BreakUiMode, Format, InputCap, NoticeTone, PageHeader, QrCard, QrMatrix, StatusPill, UiSurface,
+    BreakUiMode, Format, InputCap, NoticeTone, PageHeader, QrCard, QrMatrix, Row, StatusPill,
+    UiSurface,
 };
 #[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::base::StyledExt as _;
 #[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::component::input::{InputEvent, InputState};
-#[cfg(feature = "pack-p2p-serving")]
 #[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 #[cfg(feature = "pack-p2p-serving")]
@@ -123,6 +122,8 @@ pub(crate) struct AntseedCockpitState {
     pub last_console_url: Option<String>,
     pub last_x402_tx_url: Option<String>,
     pub show_diagnostics: bool,
+    pub colony_setup_expanded: bool,
+    pub use_advanced_open: bool,
 }
 
 #[cfg(feature = "pack-p2p-serving")]
@@ -148,6 +149,8 @@ impl AntseedCockpitState {
         (self.try_ask_outcome, self.action_note) = (None, None);
         if locked {
             self.show_diagnostics = false;
+            self.colony_setup_expanded = false;
+            self.use_advanced_open = false;
             self.funding_method = 0;
             self.deposit_qr_matrix = None;
             self.deposit_qr_uri_cached = None;
@@ -702,6 +705,16 @@ impl WorkWorkbenchView {
             AntCmd::SetFreeQuota(r) => self.update_colony_plan_quick(|p| p.free_per_hour = r, cx),
             AntCmd::ProvisionColonyWorker => self.prompt_colony_worker_backup(w, cx, None),
             AntCmd::OpenColonyRecovery => self.open_worker_recovery(w, cx),
+            AntCmd::ToggleColonySetup => {
+                self.local.antseed_cockpit.colony_setup_expanded =
+                    !self.local.antseed_cockpit.colony_setup_expanded;
+                cx.notify();
+            }
+            AntCmd::ToggleUseAdvanced => {
+                self.local.antseed_cockpit.use_advanced_open =
+                    !self.local.antseed_cockpit.use_advanced_open;
+                cx.notify();
+            }
             AntCmd::PlainAct(a @ ("colony_start_paid" | "colony_start")) => self
                 .ensure_colony_worker_then_run(
                     AntseedActionRequest {
@@ -735,7 +748,6 @@ impl WorkWorkbenchView {
                 },
                 cx,
             ),
-            AntCmd::Propose(act, title) => self.stage_antseed_owner_proposal(act, &title, cx),
             AntCmd::CopyPayout(code) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(code));
                 self.local.antseed_cockpit.action_note =
@@ -969,6 +981,7 @@ impl WorkWorkbenchView {
     fn render_handoffs(&self, view: &AntseedViewInput<'_>, wpos: usize, cx: &Cx) -> AnyElement {
         let (status, tone, chips) = antseed_overview_summary(view);
         let tone = map_tone(tone);
+        let hero = colony_hero_state(view);
         let lbl = |b: &str, n: usize, s: &str| {
             if n > 0 {
                 format!("{b} ({n}{s})")
@@ -984,7 +997,7 @@ impl WorkWorkbenchView {
         let navs = [
             (
                 "antseed-handoff-agent",
-                lbl("Quill · Agents", pend, " pending"),
+                lbl("Agents", pend, " pending"),
                 CloakDestination::Apps {
                     sub: AppsSubRoute::AgentHome,
                 },
@@ -995,11 +1008,6 @@ impl WorkWorkbenchView {
                 CloakDestination::PrivateFunds {
                     sub: PrivateFundsSubRoute::Overview,
                 },
-            ),
-            (
-                "antseed-handoff-chat",
-                "Chat".into(),
-                CloakDestination::Chat { item_id: None },
             ),
         ]
         .map(|(id, txt, dst)| {
@@ -1032,17 +1040,63 @@ impl WorkWorkbenchView {
                 )
                 .tooltip("Show runtime health, privacy boundary, and MCP tools"),
             );
-        UiSurface::card("antseed-desktop-handoffs", cx)
+        let toggle_act = hero.toggle_action;
+        let switch_el = Row::new("Active Colony Serving")
+            .subtitle(hero.subtitle)
+            .help(hero.help)
+            .trailing(UiSurface::switch_with_tip(
+                ("antseed-colony-active-switch", hero.checked, hero.disabled),
+                "Active Colony Serving",
+                hero.disabled_reason.map(Into::into),
+                cx.listener(move |t, _: &bool, w, cx| {
+                    t.exec_ant_cmd(AntCmd::PlainAct(toggle_act), w, cx)
+                }),
+            ))
+            .render(cx);
+        let mut top_left = UiSurface::row_wrap()
+            .items_center()
+            .child(StatusPill::label(status, tone, cx));
+        if hero.running {
+            let (id, txt, act) = if hero.paused {
+                ("antseed-colony-resume", "Resume", "colony_resume")
+            } else {
+                ("antseed-colony-pause", "Pause", "colony_pause")
+            };
+            top_left = top_left.child(Btn::with_disabled_reason(
+                Btn::of(
+                    id,
+                    txt,
+                    pick(hero.paused, Primary, Ghost),
+                    hero.pause_disabled,
+                    cx.listener(move |t, _, w, cx| t.exec_ant_cmd(AntCmd::PlainAct(act), w, cx)),
+                ),
+                hero.pause_disabled,
+                hero.pause_disabled_reason,
+            ));
+        }
+        let show_hero_switch = view.nav.active_sub_tab == AntseedSubTab::Colony || hero.running;
+        let mut card = UiSurface::card("antseed-desktop-handoffs", cx)
             .role(Role::Region)
             .aria_label("Antseed Overview")
             .child(
                 UiSurface::bar()
                     .id("antseed-handoffs-bar")
                     .justify_between()
-                    .child(StatusPill::label(status, tone, cx))
+                    .child(top_left)
                     .child(actions),
-            )
-            .child(UiSurface::kv_inline_chips(chips, cx))
+            );
+        if show_hero_switch {
+            card = card.child(
+                div()
+                    .w_full()
+                    .rounded(px(8.))
+                    .bg(cx.theme().background)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(switch_el),
+            );
+        }
+        card.child(UiSurface::kv_inline_chips_tips(chips, cx))
             .test_support()
             .into_any_element()
     }
@@ -1082,6 +1136,8 @@ impl WorkWorkbenchView {
                 && s.security_profile != SecurityProfile::LocalOnly,
             os_name: self.service.platform_capabilities().os,
             show_diagnostics: ck.show_diagnostics,
+            colony_setup_expanded: ck.colony_setup_expanded,
+            use_advanced_open: ck.use_advanced_open,
             funding_method: ck.funding_method,
             selected_x402_wallet: ck.selected_x402_wallet.as_deref(),
             via_tor: self.antseed_via_tor(s),
@@ -1176,7 +1232,7 @@ impl WorkWorkbenchView {
                 SLOT_COLONY_JOIN_INPUT => join_inp.as_ref().map(|inp| {
                     let b = Btn::view(
                         "antseed-colony-apply-join",
-                        "Apply Join Flags",
+                        "Apply",
                         Ghost,
                         dis || busy,
                         Self::apply_colony_join_input,

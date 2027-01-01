@@ -212,6 +212,23 @@ impl Btn {
         .aria_selected(active)
     }
 
+    pub fn segment(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        active: bool,
+        disabled: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Button {
+        SectionTabs::tab(
+            Self::interactive(id, on_click)
+                .label(label)
+                .disabled(disabled),
+            active,
+            cx,
+        )
+    }
+
     pub fn of(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
@@ -222,6 +239,18 @@ impl Btn {
         Self::build(id, kind, on_click)
             .label(label)
             .disabled(disabled)
+    }
+
+    pub fn with_disabled_reason(
+        btn: Button,
+        disabled: bool,
+        reason: Option<impl Into<SharedString>>,
+    ) -> Button {
+        if disabled && let Some(tip) = reason {
+            btn.tooltip(tip)
+        } else {
+            btn
+        }
     }
 
     pub fn choice(
@@ -320,14 +349,112 @@ impl UiSurface {
         let text = text.into();
         move |window, cx| {
             Tooltip::new(text.clone())
-                .max_w(rems(15.))
+                .max_w(rems(18.))
                 .text_xs()
-                .line_height(relative(1.3))
+                .line_height(relative(1.35))
                 .px(px(8.))
-                .py(px(4.))
+                .py(px(5.))
                 .rounded(px(6.))
                 .shadow_sm()
                 .build(window, cx)
+        }
+    }
+
+    /// Quiet inline `?` help indicator with hover/focus tooltip so rows stay scannable.
+    pub fn help_tip(
+        id: impl Into<ElementId>,
+        tip: impl Into<SharedString>,
+        cx: &App,
+    ) -> AnyElement {
+        let tip: SharedString = tip.into();
+        div()
+            .id(id)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .size(px(16.))
+            .rounded_full()
+            .text_color(cx.theme().muted_foreground)
+            .hover(|s| s.text_color(cx.theme().foreground))
+            .role(Role::Button)
+            .aria_label(tip.clone())
+            .tooltip(Self::hint(tip))
+            .child(BrandMark::icon(LucideIcon::CircleQuestionMark, 12.5))
+            .into_any_element()
+    }
+
+    /// Recessed macOS segmented-control track for neutral tabs and choices.
+    pub fn segmented_bar(cx: &App) -> Div {
+        SectionTabs::track(cx).flex_wrap()
+    }
+
+    /// Full-row clickable disclosure header (`ChevronDown` / `ChevronRight`) for progressive disclosure.
+    pub fn disclosure_row(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        open: bool,
+        on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> AnyElement {
+        let el_id: ElementId = id.into();
+        let a11y_id = a11y_id_from_element_id(&el_id);
+        let title: SharedString = title.into();
+        let chevron = if open {
+            LucideIcon::ChevronDown
+        } else {
+            LucideIcon::ChevronRight
+        };
+        let hover_bg = ThemeTokens::of(cx).fg.opacity(0.04);
+        let label_el = Self::labeled_stack(
+            div()
+                .wrap_safe()
+                .text_sm()
+                .font_medium()
+                .text_color(cx.theme().foreground)
+                .child(title.clone()),
+            detail,
+            cx,
+        )
+        .flex_grow_min(120.);
+        div()
+            .id(el_id)
+            .w_full()
+            .px_3()
+            .py_2()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .role(Role::Button)
+            .aria_expanded(open)
+            .aria_label(title)
+            .when_some(a11y_id, |el, aid| el.accessibility_id(aid))
+            .on_click(on_toggle)
+            .child(h_between(8.).child(label_el).child(
+                shrink0(BrandMark::icon(chevron, 14.)).text_color(cx.theme().muted_foreground),
+            ))
+            .into_any_element()
+    }
+
+    /// Native switch control with an optional hover tooltip explaining why it is disabled.
+    pub fn switch_with_tip(
+        spec: (impl Into<ElementId>, bool, bool),
+        a11y: impl Into<SharedString>,
+        disabled_reason: Option<SharedString>,
+        on_click: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let el_id: ElementId = spec.0.into();
+        let dis = spec.2;
+        let sw = make_switch((el_id.clone(), spec.1, dis), a11y.into(), on_click);
+        if dis && let Some(tip) = disabled_reason {
+            div()
+                .id(format!("{el_id}-tip"))
+                .flex_shrink_0()
+                .tooltip(Self::hint(tip))
+                .child(sw)
+                .into_any_element()
+        } else {
+            sw.into_any_element()
         }
     }
 
@@ -619,11 +746,27 @@ impl UiSurface {
         pairs: impl IntoIterator<Item = (K, V)>,
         cx: &App,
     ) -> Div {
+        Self::kv_inline_chips_tips(
+            pairs.into_iter().map(|(k, v)| (k, v, None::<SharedString>)),
+            cx,
+        )
+    }
+
+    pub fn kv_inline_chips_tips<
+        K: Into<SharedString>,
+        V: Into<SharedString>,
+        T: Into<SharedString>,
+    >(
+        items: impl IntoIterator<Item = (K, V, Option<T>)>,
+        cx: &App,
+    ) -> Div {
         let t = ThemeTokens::of(cx);
         Self::row_wrap()
             .gap_1()
-            .children(pairs.into_iter().map(|(k, v)| {
-                h_flex()
+            .children(items.into_iter().enumerate().map(|(ix, (k, v, tip))| {
+                let k_str: SharedString = k.into();
+                let chip = h_flex()
+                    .id(format!("kv-chip-{ix}-{k_str}"))
                     .max_w_full()
                     .min_w_0()
                     .px_2()
@@ -631,15 +774,96 @@ impl UiSurface {
                     .gap_1()
                     .items_center()
                     .card_chrome(ThemeTokens::RADIUS_INPUT, t.card_surface, t.border_subtle)
-                    .child(Self::quiet_trunc(k, cx))
+                    .child(Self::quiet_trunc(k_str, cx))
                     .child(
                         trunc(v)
                             .text_xs()
                             .font_medium()
                             .font_features(ThemeTokens::tabular_nums())
                             .text_color(t.fg),
-                    )
+                    );
+                match tip {
+                    Some(text) => {
+                        let tip_text: SharedString = text.into();
+                        chip.tooltip(Self::hint(tip_text))
+                    }
+                    None => chip,
+                }
             }))
+    }
+
+    /// Compact metadata or capability chip with optional icon, semantic tint, and hover tooltip.
+    pub fn hover_chip(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        icon: Option<LucideIcon>,
+        tone: NoticeTone,
+        tip: Option<SharedString>,
+        cx: &App,
+    ) -> AnyElement {
+        let t = ThemeTokens::of(cx);
+        let accent = Hsla::from(tone.border_color(cx));
+        let (bg, fg) = if tone == NoticeTone::Neutral {
+            (t.control_surface, t.muted_fg)
+        } else {
+            (accent.opacity(if t.dark { 0.14 } else { 0.10 }), accent)
+        };
+        let label: SharedString = label.into();
+        let chip = h_flex()
+            .id(id)
+            .max_w_full()
+            .min_w_0()
+            .px_2()
+            .py_0p5()
+            .gap_1()
+            .items_center()
+            .card_chrome(ThemeTokens::RADIUS_INPUT, bg, tone.subtle_border(cx))
+            .text_color(fg)
+            .hover(move |s| s.text_color(t.fg))
+            .when_some(icon, |el, ic| el.child(shrink0(BrandMark::icon(ic, 11.5))))
+            .child(
+                trunc(label)
+                    .text_xs()
+                    .font_medium()
+                    .font_features(ThemeTokens::tabular_nums()),
+            );
+        match tip {
+            Some(text) => chip
+                .aria_label(text.clone())
+                .tooltip(Self::hint(text))
+                .into_any_element(),
+            None => chip.into_any_element(),
+        }
+    }
+
+    /// Distinct area container with optional semantic tint/border and Tour spotlight ring.
+    pub fn zone_card(
+        id: impl Into<ElementId>,
+        accent: Option<NoticeTone>,
+        spotlight: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let t = ThemeTokens::of(cx);
+        let info = Hsla::from(NoticeTone::InfoBlue.border_color(cx));
+        let border = if spotlight {
+            info
+        } else {
+            accent.map_or(t.border_subtle, |a| a.subtle_border(cx))
+        };
+        let bg = if spotlight {
+            t.card_surface
+                .blend(info.opacity(if t.dark { 0.08 } else { 0.05 }))
+        } else if let Some(a) = accent.filter(|a| *a != NoticeTone::Neutral) {
+            t.card_surface
+                .blend(Hsla::from(a.border_color(cx)).opacity(if t.dark { 0.05 } else { 0.03 }))
+        } else {
+            t.card_surface
+        };
+        v_col(8.)
+            .id(id)
+            .p_3()
+            .card_chrome(ThemeTokens::RADIUS_CARD, bg, border)
+            .when(spotlight, |d| d.shadow_sm())
     }
 
     /// Reusable multi-stage progress strip (`0=pending`, `1=active`, `2=done`, `3=error`).
@@ -683,6 +907,7 @@ builder_struct! {
     /// Unified declarative Row builder replacing narrow static row wrappers.
     pub struct Row(title: impl Into<SharedString> => title: SharedString = title.into()) {
         opt_into subtitle, maybe_subtitle: SharedString;
+        opt_into help, maybe_help: SharedString;
         priv body: Option<AnyElement> = None;
         opt_el trailing;
         val stacked: bool = false;
@@ -728,13 +953,27 @@ impl Row {
         let has_body = self.body.is_some();
         // Give descriptions a readable measure before trailing controls wrap underneath.
         let min_width = if self.subtitle.is_some() { 192. } else { 120. };
-        let title_el = div()
+        let title_str = self.title.clone();
+        let title_text = div()
             .wrap_safe()
             .text_sm()
             .line_height(relative(1.35))
             .font_medium()
             .text_color(cx.theme().foreground)
             .child(self.title);
+        let title_el = match self.help {
+            Some(tip) => h_flex()
+                .min_w_0()
+                .gap_1()
+                .items_center()
+                .child(title_text)
+                .child(UiSurface::help_tip(
+                    format!("row-help-{title_str}"),
+                    tip,
+                    cx,
+                )),
+            None => title_text,
+        };
         let left = match self.body {
             Some(body) => v_flex().gap_0p5().child(title_el).child(body),
             None => UiSurface::labeled_stack(title_el, self.subtitle, cx),
@@ -1070,6 +1309,7 @@ pub struct MetricItem {
     pub label: SharedString,
     pub value: SharedString,
     pub sub: Option<SharedString>,
+    pub help: Option<SharedString>,
     pub primary: bool,
     pub icon: Option<LucideIcon>,
 }
@@ -1080,6 +1320,7 @@ impl MetricItem {
             label: label.into(),
             value: value.into(),
             sub: None,
+            help: None,
             primary: false,
             icon: None,
         }
@@ -1092,6 +1333,16 @@ impl MetricItem {
 
     pub fn subtitle(mut self, sub: impl Into<SharedString>) -> Self {
         self.sub = Some(sub.into());
+        self
+    }
+
+    pub fn help(mut self, tip: impl Into<SharedString>) -> Self {
+        self.help = Some(tip.into());
+        self
+    }
+
+    pub fn maybe_help(mut self, tip: Option<SharedString>) -> Self {
+        self.help = tip;
         self
     }
 
@@ -1109,11 +1360,18 @@ impl MetricStrip {
         let t = ThemeTokens::of(cx);
         let items = items.into_iter();
         let pairs = items.size_hint() == (4, Some(4));
-        let tiles = items.map(|item| {
+        let tiles = items.enumerate().map(|(ix, item)| {
             let label = h_row(6.)
                 .text_color(t.muted_fg)
                 .when_some(item.icon, |r, icon| r.child(BrandMark::icon(icon, 13.)))
-                .child(UiSurface::quiet(item.label, cx).font_medium());
+                .child(UiSurface::quiet(item.label.clone(), cx).font_medium())
+                .when_some(item.help.clone(), |r, tip| {
+                    r.child(UiSurface::help_tip(
+                        format!("metric-help-{ix}-{}", item.label),
+                        tip,
+                        cx,
+                    ))
+                });
             let value = div()
                 .wrap_safe()
                 .text_size(rems(if item.primary { 1.4 } else { 1.12 }))
@@ -1122,7 +1380,8 @@ impl MetricStrip {
                 .font_features(ThemeTokens::tabular_nums())
                 .text_color(t.fg)
                 .child(item.value);
-            v_flex()
+            let card = v_flex()
+                .id(format!("metric-card-{ix}-{}", item.label))
                 .flex_grow_min(if pairs { 134. } else { 156. })
                 .p_3()
                 .gap_1()
@@ -1130,7 +1389,11 @@ impl MetricStrip {
                 .when(item.primary, |d| d.shadow_sm())
                 .child(label)
                 .child(value)
-                .children(item.sub.map(|s| UiSurface::quiet(s, cx).mt_auto()))
+                .children(item.sub.map(|s| UiSurface::quiet(s, cx).mt_auto()));
+            match item.help {
+                Some(tip) => card.tooltip(UiSurface::hint(tip)),
+                None => card,
+            }
         });
         let strip = UiSurface::bar().items_stretch();
         if !pairs {
@@ -2436,5 +2699,121 @@ impl WaterfallTierList {
             }
         }
         stack.children(self.footer)
+    }
+}
+
+/// One step in an inline [`PageTour`] walkthrough.
+#[derive(Debug, Clone, Copy)]
+pub struct PageTourStep {
+    pub tag: &'static str,
+    pub title: &'static str,
+    pub body: &'static str,
+}
+
+/// Reusable inline guided tour button and spotlight walkthrough strip.
+pub struct PageTour;
+
+impl PageTour {
+    pub fn button(
+        id: impl Into<ElementId>,
+        active: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Button {
+        let label = if active { "Tour · On" } else { "Tour" };
+        let inner = h_flex()
+            .min_w_0()
+            .items_center()
+            .gap_1()
+            .child(shrink0(BrandMark::icon(LucideIcon::Compass, 13.0)))
+            .child(trunc(label).text_xs().font_medium());
+        let btn = Btn::interactive(id, on_click)
+            .xsmall()
+            .min_h(px(24.))
+            .px(px(8.))
+            .rounded(px(ThemeTokens::RADIUS_INPUT))
+            .accessibility_label("Guided tour")
+            .tooltip("Take a quick guided tour of this screen")
+            .toggled(active)
+            .child(inner);
+        if active {
+            SectionTabs::tab(btn, true, cx)
+        } else {
+            btn.outline()
+        }
+    }
+
+    pub fn strip<V: 'static>(
+        id: impl Into<ElementId>,
+        steps: &[PageTourStep],
+        step_idx: usize,
+        set_step: fn(&mut V, usize, &mut Context<V>),
+        close: fn(&mut V, &mut Context<V>),
+        extra: Option<AnyElement>,
+        cx: &Context<V>,
+    ) -> Stateful<Div> {
+        let el_id: ElementId = id.into();
+        let id_str = format!("{el_id}");
+        let total = steps.len().max(1);
+        let ix = step_idx.min(total - 1);
+        let cur = steps[ix];
+        let is_last = ix + 1 >= total;
+        let badge = StatusPill::label(
+            format!("Tour {}/{} · {}", ix + 1, total, cur.tag),
+            NoticeTone::InfoBlue,
+            cx,
+        )
+        .font_features(ThemeTokens::tabular_nums());
+        let step_bar =
+            UiSurface::segmented_bar(cx).children(steps.iter().enumerate().map(|(i, s)| {
+                Btn::segment(
+                    format!("{id_str}-step-{i}"),
+                    format!("{}. {}", i + 1, s.tag),
+                    i == ix,
+                    false,
+                    cx.listener(move |v, _, _, cx| set_step(v, i, cx)),
+                    cx,
+                )
+            }));
+        let controls = UiSurface::row_wrap()
+            .gap_1()
+            .children(extra)
+            .when(ix > 0, |row| {
+                let prev = ix - 1;
+                row.child(Btn::act(
+                    format!("{id_str}-prev"),
+                    "Back",
+                    Btn::Ghost,
+                    cx.listener(move |v, _, _, cx| set_step(v, prev, cx)),
+                ))
+            })
+            .when(!is_last, |row| {
+                let next = ix + 1;
+                row.child(Btn::act(
+                    format!("{id_str}-next"),
+                    "Next",
+                    Btn::Primary,
+                    cx.listener(move |v, _, _, cx| set_step(v, next, cx)),
+                ))
+            })
+            .child(Btn::act(
+                format!("{id_str}-done"),
+                if is_last { "Done" } else { "Close" },
+                if is_last { Btn::Primary } else { Btn::Ghost },
+                cx.listener(move |v, _, _, cx| close(v, cx)),
+            ));
+        UiSurface::zone_card(el_id, Some(NoticeTone::InfoBlue), true, cx)
+            .child(
+                UiSurface::bar()
+                    .justify_between()
+                    .child(UiSurface::row_wrap().gap_2().child(badge).child(step_bar))
+                    .child(controls),
+            )
+            .child(UiSurface::divider(cx))
+            .child(UiSurface::labeled_stack(
+                UiSurface::heading_sm(cur.title),
+                Some(cur.body.into()),
+                cx,
+            ))
     }
 }

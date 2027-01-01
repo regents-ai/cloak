@@ -10,7 +10,7 @@ use cloak_core::diagnostics::redact_diagnostic_text;
 use cloak_pack_sdk::json_util::{arr, jb, jf, js, ju, obj, text_or, vs, vu};
 use cloak_pack_sdk::path_safety::{end_truncate, format_usd_micros, middle_truncate, plural};
 use cloak_pack_sdk::view_model::{
-    ViewAction, ViewBlock, ViewBtn, ViewControl, ViewMetric, ViewRow, ViewTone,
+    ViewAction, ViewBlock, ViewBtn, ViewControl, ViewMetric, ViewPage, ViewRow, ViewRows, ViewTone,
 };
 use serde_json::{Value, json};
 
@@ -158,19 +158,23 @@ impl DbCmd {
                 },
             ),
             Self::Tab(i, _) => return (format!("darkbloom-open-hw-{i}"), "Open Hardware".into()),
-            Self::Settings(i) => {
-                return (
-                    format!("darkbloom-open-settings-{i}"),
-                    "Open Settings".into(),
-                );
+            Self::Settings(i)
+            | Self::LocalModels(i)
+            | Self::InstallVerified(i)
+            | Self::EnsureDaemon(i)
+            | Self::LinkAccount(i)
+            | Self::AccountSignIn(i) => {
+                let (pfx, lbl) = match self {
+                    Self::Settings(_) => ("open-settings", "Open Settings"),
+                    Self::LocalModels(_) => ("open-local", "Open Local Models"),
+                    Self::InstallVerified(_) => ("install-verified", "Install Verified Darkbloom"),
+                    Self::EnsureDaemon(_) => ("ensure-daemon", "Start & Connect Darkbloom"),
+                    Self::LinkAccount(_) => ("link-account", "Link Account"),
+                    _ => ("account-signin", "Sign In to Dashboard"),
+                };
+                return (format!("darkbloom-{pfx}-{i}"), lbl.into());
             }
             Self::LocalServers => ("open-servers", "Open Local Servers"),
-            Self::LocalModels(i) => {
-                return (
-                    format!("darkbloom-open-local-{i}"),
-                    "Open Local Models".into(),
-                );
-            }
             Self::Funds => ("nonhost-open-private-funds", "Open Private Funds"),
             Self::OpenAntseed => ("open-antseed", "Open Antseed"),
             Self::OpenTaskmarket => ("nonhost-open-taskmarket", "Open Taskmarket"),
@@ -204,36 +208,17 @@ impl DbCmd {
                     .into(),
                 );
             }
-            Self::Switch(i, _, _) => {
-                return (format!("darkbloom-switch-model-{i}"), "Switch Model".into());
-            }
-            Self::DownloadModel(i, _) => {
-                return (format!("darkbloom-download-model-{i}"), "Download".into());
-            }
-            Self::RemoveModel(i, _, _) => {
-                return (format!("darkbloom-remove-model-{i}"), "Remove".into());
-            }
-            Self::CancelOp(i, _) => return (format!("darkbloom-cancel-op-{i}"), "Cancel".into()),
-            Self::InstallVerified(t) => {
-                return (
-                    format!("darkbloom-install-verified-{t}"),
-                    "Install Verified Darkbloom".into(),
-                );
-            }
-            Self::EnsureDaemon(t) => {
-                return (
-                    format!("darkbloom-ensure-daemon-{t}"),
-                    "Start & Connect Darkbloom".into(),
-                );
-            }
-            Self::LinkAccount(t) => {
-                return (format!("darkbloom-link-account-{t}"), "Link Account".into());
-            }
-            Self::AccountSignIn(t) => {
-                return (
-                    format!("darkbloom-account-signin-{t}"),
-                    "Sign In to Dashboard".into(),
-                );
+            Self::Switch(i, _, _)
+            | Self::DownloadModel(i, _)
+            | Self::RemoveModel(i, _, _)
+            | Self::CancelOp(i, _) => {
+                let (pfx, lbl) = match self {
+                    Self::Switch(..) => ("switch-model", "Switch Model"),
+                    Self::DownloadModel(..) => ("download-model", "Download"),
+                    Self::RemoveModel(..) => ("remove-model", "Remove"),
+                    _ => ("cancel-op", "Cancel"),
+                };
+                return (format!("darkbloom-{pfx}-{i}"), lbl.into());
             }
             Self::EnableAutopilot => ("ap-enable-live", "Enable Autopilot"),
             Self::OpenDynamicUrl(t, _) => {
@@ -314,7 +299,72 @@ fn act_g(c: DbCmd) -> ViewAction<DbCmd> {
     act(c, ViewBtn::Ghost, false)
 }
 fn act_s(c: DbCmd, on: bool, dis: bool) -> ViewAction<DbCmd> {
-    act(c, if on { ViewBtn::Primary } else { ViewBtn::Ghost }, dis)
+    act(c, ViewBtn::Segment(on), dis)
+}
+fn ca(c: DbCmd, st: ViewBtn, dis: bool) -> ViewControl<DbCmd> {
+    ViewControl::Action(act(c, st, dis))
+}
+fn cp(c: DbCmd, dis: bool) -> ViewControl<DbCmd> {
+    ViewControl::Action(act_p(c, dis))
+}
+fn cb(c: DbCmd, dis: bool) -> ViewControl<DbCmd> {
+    ViewControl::Action(act_b(c, dis))
+}
+fn cs(c: DbCmd, on: bool, dis: bool) -> ViewControl<DbCmd> {
+    ViewControl::Action(act_s(c, on, dis))
+}
+fn pill(label: &str, tone: ViewTone) -> ViewControl<DbCmd> {
+    ViewControl::Pill {
+        label: label.into(),
+        tone,
+    }
+}
+fn pnote(
+    p: &mut ViewPage<DbCmd>,
+    tone: ViewTone,
+    title: impl Into<String>,
+    body: impl Into<String>,
+) {
+    p.banner(None, tone, title, Some(body.into()), Vec::new());
+}
+fn kv_box(
+    p: &mut ViewPage<DbCmd>,
+    id: &str,
+    t: impl Into<String>,
+    d: impl Into<String>,
+    v: impl Into<String>,
+) {
+    p.rows(id, |r| {
+        r.kv(t, d, v);
+    });
+}
+fn act_box(
+    p: &mut ViewPage<DbCmd>,
+    id: &str,
+    t: impl Into<String>,
+    d: impl Into<String>,
+    a: ViewAction<DbCmd>,
+) {
+    p.rows(id, |r| {
+        r.act(t, d, a);
+    });
+}
+fn seg_row<T: Copy + PartialEq>(
+    r: &mut ViewRows<DbCmd>,
+    title: &str,
+    sub: &str,
+    prefix: &str,
+    opts: &[(T, &str)],
+    cur: T,
+    dis: bool,
+    cmd: impl Fn(T) -> DbCmd,
+) {
+    let acts = opts
+        .iter()
+        .enumerate()
+        .map(|(ix, &(v, l))| ViewAction::active(format!("{prefix}-{ix}"), l, cur == v, dis, cmd(v)))
+        .collect();
+    r.acts(title, sub, acts);
 }
 
 pub fn pause_copy(locked: bool, offline: bool, local_only: bool) -> (&'static str, &'static str) {
@@ -392,23 +442,28 @@ impl DarkbloomViewInput<'_> {
     fn refresh_blocked(&self) -> bool {
         self.locked || self.probe_busy || !self.is_normal
     }
-    fn pause_banner(&self) -> ViewBlock<DbCmd> {
+
+    fn push_pause_banner(&self, p: &mut ViewPage<DbCmd>) {
         let (t, b) = pause_copy(self.locked, self.offline, self.local_only);
         let acts = (!self.locked)
             .then(|| act_p(DbCmd::Settings(0), false))
             .into_iter()
             .collect();
-        ViewBlock::banner(
+        p.banner(
             Some("darkbloom-privacy-pause"),
             ViewTone::SecurityOrange,
             t,
             Some(b.into()),
             acts,
-        )
+        );
     }
-    fn confirm_banner(&self) -> Option<ViewBlock<DbCmd>> {
+
+    fn push_confirm_banner(&self, p: &mut ViewPage<DbCmd>) {
+        let Some(confirm) = self.pending_confirm else {
+            return;
+        };
         let mut acts = Vec::new();
-        let (id, tone, title, detail, ok) = match self.pending_confirm? {
+        let (id, tone, title, detail, ok) = match confirm {
             DarkbloomConfirm::EarnMode => (
                 "darkbloom-serving-confirm",
                 ViewTone::SecurityOrange,
@@ -472,13 +527,14 @@ impl DarkbloomViewInput<'_> {
         };
         acts.push(ok);
         acts.push(act_g(DbCmd::Cancel));
-        Some(ViewBlock::banner(Some(id), tone, title, Some(detail), acts))
+        p.banner(Some(id), tone, title, Some(detail), acts);
     }
-    fn draft_banner(&self) -> Option<ViewBlock<DbCmd>> {
+
+    fn push_draft_banner(&self, p: &mut ViewPage<DbCmd>) {
         if self.is_normal
             && let Some(conflict) = self.conflict
         {
-            return Some(ViewBlock::banner(
+            p.banner(
                 Some("darkbloom-settings-conflict"),
                 ViewTone::SecurityOrange,
                 "Settings Revision Conflict",
@@ -487,10 +543,11 @@ impl DarkbloomViewInput<'_> {
                     act_b(DbCmd::Refresh(5, false), self.locked || self.probe_busy),
                     act_p(DbCmd::DiscardDraft(2), self.locked || self.control_busy),
                 ],
-            ));
+            );
+            return;
         }
         if !self.has_unsaved {
-            return None;
+            return;
         }
         let fields = self.dirty_fields.join(", ");
         let conn = self.is_normal && self.is_live_connected;
@@ -527,27 +584,25 @@ impl DarkbloomViewInput<'_> {
             DbCmd::SaveToDaemon(0, self.control_busy),
             !(self.is_normal && !self.locked && !self.control_busy && !self.probe_busy && conn),
         ));
-        Some(ViewBlock::banner(
+        p.banner(
             Some("darkbloom-unsaved-changes"),
             ViewTone::InfoBlue,
             "Unsaved changes",
             Some(detail),
             acts,
-        ))
+        );
     }
-    fn active_ops_block(&self) -> Option<ViewBlock<DbCmd>> {
+
+    fn push_active_ops(&self, p: &mut ViewPage<DbCmd>) {
         if !self.is_normal || self.active_operations.is_empty() {
-            return None;
+            return;
         }
         let dis = self.locked || self.control_busy;
-        let rows = self
-            .active_operations
-            .iter()
-            .enumerate()
-            .map(|(ix, op)| {
+        p.rows("darkbloom-active-operations", |r| {
+            for (ix, op) in self.active_operations.iter().enumerate() {
                 let mut desc = Vec::new();
                 desc.extend(op.model.clone());
-                desc.extend(op.progress.map(|p| format!("{}%", pct(p))));
+                desc.extend(op.progress.map(|v| format!("{}%", pct(v))));
                 desc.extend(op.user_code.as_ref().map(|c| format!("Code: {c}")));
                 desc.extend(op.message.clone());
                 let mut acts = Vec::new();
@@ -563,7 +618,7 @@ impl DarkbloomViewInput<'_> {
                     ViewBtn::Danger,
                     dis,
                 ));
-                ViewRow::actions(
+                r.acts(
                     format!("Active {} · {}", op.action, op.state),
                     if desc.is_empty() {
                         format!("Action {}", end_truncate(&op.id, 18))
@@ -571,12 +626,12 @@ impl DarkbloomViewInput<'_> {
                         desc.join(" · ")
                     },
                     acts,
-                )
-            })
-            .collect();
-        Some(ViewBlock::rows("darkbloom-active-operations", rows))
+                );
+            }
+        });
     }
-    fn hw_strip_block(&self, hw: &Value) -> ViewBlock<DbCmd> {
+
+    fn push_hw_strip(&self, p: &mut ViewPage<DbCmd>, hw: &Value) {
         let (topo, samp) = (obj(hw, "topology"), obj(hw, "sample"));
         let (sg, sm, sc, sa) = (
             obj(samp, "gpu"),
@@ -646,9 +701,10 @@ impl DarkbloomViewInput<'_> {
             text_or(obj(samp, "thermal"), "state", "unknown"),
             text_or(sm, "pressure", "unknown")
         ));
-        ViewBlock::metrics(
+        let chip = end_truncate(&text_or(topo, "chip", "Apple Silicon"), 56);
+        p.metrics(
             Some("darkbloom-hw-strip"),
-            Some(end_truncate(&text_or(topo, "chip", "Apple Silicon"), 56)),
+            Some(&chip),
             Some(specs.join(" · ")),
             vec![
                 ViewMetric::new(
@@ -672,33 +728,35 @@ impl DarkbloomViewInput<'_> {
                     format!("{} cores · {ane}", loads.len()),
                 ),
             ],
-        )
+        );
     }
-    fn networks_block(&self, dk: &'static str) -> ViewBlock<DbCmd> {
-        ViewBlock::section(
+
+    fn push_networks(&self, p: &mut ViewPage<DbCmd>, dk: &'static str) {
+        p.sec(
             "darkbloom-networks-group",
             Some("Serving Networks"),
             Some("Read-only catalog.".into()),
-            vec![
-                ViewRow::kv(
+            |r| {
+                r.kv(
                     "Darkbloom · console.darkbloom.dev",
                     "Apple Silicon idle serving.",
                     dk,
-                ),
-                ViewRow::action(
+                )
+                .act(
                     "Antseed · USDC on Base · ANTS",
                     "Serve local inference with Colony across macOS, Windows, Linux.",
                     act_g(DbCmd::OpenAntseed),
-                ),
-                ViewRow::kv(
+                )
+                .kv(
                     "Gonka · Network rewards (DePIN)",
                     "Shared AI compute network (early).",
                     "Researching",
-                ),
-            ],
-        )
+                );
+            },
+        );
     }
-    fn serve_blocks(&self) -> Vec<ViewBlock<DbCmd>> {
+
+    fn push_serve(&self, p: &mut ViewPage<DbCmd>) {
         let (st, cfg, dis) = (
             self.tel.status.as_ref(),
             self.settings,
@@ -821,23 +879,17 @@ impl DarkbloomViewInput<'_> {
                 act_p(cmd, d)
             })
             .collect();
-        let mut out = vec![ViewBlock::banner(
+        p.banner(
             Some("darkbloom-action-guide"),
             tone,
             title,
             Some(detail),
             cta,
-        )];
+        );
         if let Some(reason) = self.active_qos_pause {
-            out.push(ViewBlock::banner(
-                None,
-                ViewTone::SecurityOrange,
-                "QoS Auto-Pause Active",
-                Some(reason.into()),
-                vec![],
-            ));
+            pnote(p, ViewTone::SecurityOrange, "QoS Auto-Pause Active", reason);
         }
-        out.extend(self.active_ops_block());
+        self.push_active_ops(p);
         let mode_acts = DarkbloomServingMode::ALL
             .iter()
             .map(|&m| {
@@ -853,46 +905,42 @@ impl DarkbloomViewInput<'_> {
         } else {
             "Include Darkbloom when Cloak scans for local inference servers."
         };
-        let mut ctrl = vec![
-            ViewRow::actions(
-                "Serving Mode",
-                "Off stops serving, Local pauses network earning, Earn enables/resumes Autopilot.",
-                mode_acts,
-            ),
-            ViewRow::switch(
-                "darkbloom-instant-handoff-switch",
-                "Instant Handoff",
-                handoff_detail,
-                cfg.darkbloom_local_handoff,
-                self.locked,
-                DbCmd::ToggleBool(0),
-            ),
-            ViewRow::action(
-                "Local Inference Servers",
-                "Check which servers are responding on this computer.",
-                act_g(DbCmd::LocalServers),
-            ),
-        ];
-        if self.is_normal
-            && let Some((ok, h, d)) = self.last_control_note
-        {
-            ctrl.push(ViewRow::kv(h, d, if *ok { "Last action" } else { "Error" }));
-        }
-        out.push(ViewBlock::section(
+        let serve_sub =
+            "Controls Darkbloom serving state over 127.0.0.1 and local server discovery in Cloak.";
+        p.sec(
             "darkbloom-serve-controls",
             Some("Serving Mode & Instant Handoff"),
-            Some(
-                "Controls Darkbloom serving state over 127.0.0.1 and local server discovery in Cloak."
-                    .into(),
-            ),
-            ctrl,
-        ));
+            Some(serve_sub.into()),
+            |r| {
+                r.acts(
+                    "Serving Mode",
+                    "Off stops serving, Local pauses network earning, Earn enables/resumes Autopilot.",
+                    mode_acts,
+                )
+                .sw(
+                    "darkbloom-instant-handoff-switch",
+                    "Instant Handoff",
+                    handoff_detail,
+                    cfg.darkbloom_local_handoff,
+                    self.locked,
+                    DbCmd::ToggleBool(0),
+                )
+                .act(
+                    "Local Inference Servers",
+                    "Check which servers are responding on this computer.",
+                    act_g(DbCmd::LocalServers),
+                );
+                if self.is_normal && let Some((ok, h, d)) = self.last_control_note {
+                    r.kv(h, d, if *ok { "Last action" } else { "Error" });
+                }
+            },
+        );
         if let Some(hw) = self.tel.hardware.as_ref() {
-            out.push(self.hw_strip_block(hw));
+            self.push_hw_strip(p, hw);
         }
         let (d_sum, ap_sub, ap_val) = if let Some(status) = running {
             let d = obj(status, "daemon");
-            let pid = ju(d, "pid").map_or("PID ?".into(), |p| format!("PID {p}"));
+            let pid = ju(d, "pid").map_or("PID ?".into(), |v| format!("PID {v}"));
             let acct = if jb(d, "linked") {
                 js(d, "providerName")
                     .or_else(|| js(obj(d, "machine"), "name"))
@@ -967,33 +1015,33 @@ impl DarkbloomViewInput<'_> {
             ),
             _ => (self.lease.detail.clone(), self.lease.badge),
         };
-        out.push(ViewBlock::section(
+        p.sec(
             "darkbloom-serve-monitor",
             Some("Live Monitor (Read-Only Telemetry)"),
             Some("Observed from MemoryGovernor and loopback 127.0.0.1.".into()),
-            vec![
-                ViewRow::kv("MemoryGovernor Lease", lease_detail, lease_badge),
-                ViewRow::kv("Darkbloom Service", d_sum, mv),
-                ViewRow::kv("Active Model & Autopilot", ap_sub, ap_val),
-                ViewRow::action(
-                    "Schedule and unload preferences",
-                    format!(
-                        "Idle unload {} · Schedule {}",
-                        cfg.unload_label(),
-                        if cfg.schedule_enabled { "on" } else { "off" }
-                    ),
-                    act_g(DbCmd::Tab(1, 3)),
-                ),
-                ViewRow::actions(
-                    "Quick Navigation",
-                    "Jump to Models, Hardware, or Settings.",
-                    [DbCmd::Tab(0, 1), DbCmd::Tab(0, 3), DbCmd::Settings(1)]
-                        .into_iter()
-                        .map(act_g)
-                        .collect(),
-                ),
-            ],
-        ));
+            |r| {
+                r.kv("MemoryGovernor Lease", lease_detail, lease_badge)
+                    .kv("Darkbloom Service", d_sum, mv)
+                    .kv("Active Model & Autopilot", ap_sub, ap_val)
+                    .act(
+                        "Schedule and unload preferences",
+                        format!(
+                            "Idle unload {} · Schedule {}",
+                            cfg.unload_label(),
+                            if cfg.schedule_enabled { "on" } else { "off" }
+                        ),
+                        act_g(DbCmd::Tab(1, 3)),
+                    )
+                    .acts(
+                        "Quick Navigation",
+                        "Jump to Models, Hardware, or Settings.",
+                        [DbCmd::Tab(0, 1), DbCmd::Tab(0, 3), DbCmd::Settings(1)]
+                            .into_iter()
+                            .map(act_g)
+                            .collect(),
+                    );
+            },
+        );
         if running.is_none() {
             let (sb, status_note) = match self.lease.kind {
                 LeaseKind::Stale => (
@@ -1031,30 +1079,31 @@ impl DarkbloomViewInput<'_> {
             }
             setup_actions.push(act_b(DbCmd::Refresh(1, false), self.refresh_blocked()));
             setup_actions.push(act_b(DbCmd::Docs(false), !self.links_ok));
-            out.push(ViewBlock::section(
+            p.sec(
                 "darkbloom-setup-group",
                 Some("Runtime & Verification"),
                 None,
-                vec![
-                    ViewRow::kv("Local Runtime Status", status_note, sb),
-                    ViewRow::actions(
+                |r| {
+                    r.kv("Local Runtime Status", status_note, sb).acts(
                         "Signature Verification & Diagnostics",
                         "Cloak verifies the signed release and SHA-256 digest before installing. \
-                         Inspect signing details in Hardware or before confirming install.",
+                     Inspect signing details in Hardware or before confirming install.",
                         setup_actions,
-                    ),
-                ],
-            ));
+                    );
+                },
+            );
         }
-        out.push(self.networks_block(if running.is_some() {
-            "Connected"
-        } else {
-            "Available"
-        }));
-        out
+        self.push_networks(
+            p,
+            if running.is_some() {
+                "Connected"
+            } else {
+                "Available"
+            },
+        );
     }
 
-    fn models_blocks(&self) -> Vec<ViewBlock<DbCmd>> {
+    fn push_models(&self, p: &mut ViewPage<DbCmd>) {
         let (st, dis) = (self.tel.status.as_ref(), self.locked || self.control_busy);
         let ap_row = if let Some(s) = st.filter(|v| st_run(v)) {
             if let Some(pair) = st_pair(s) {
@@ -1126,27 +1175,28 @@ impl DarkbloomViewInput<'_> {
                 "Offline",
             )
         };
-        let mut out = vec![ViewBlock::section(
+        p.sec(
             "darkbloom-models-autopilot",
             Some("Controls · Model Autopilot"),
             Some("Enroll, Resume, and Sync Pool require Cloud allowed.".into()),
-            vec![ap_row],
-        )];
-        out.extend(self.active_ops_block());
+            |r| {
+                r.push(ap_row);
+            },
+        );
+        self.push_active_ops(p);
         if self.is_normal
             && let Some((ok, t, d)) = self.last_control_note
         {
-            out.push(ViewBlock::banner(
-                None,
+            pnote(
+                p,
                 if *ok {
                     ViewTone::InfoBlue
                 } else {
                     ViewTone::ErrorRed
                 },
                 t,
-                Some(d.clone()),
-                vec![],
-            ));
+                d.clone(),
+            );
         }
         let cap = self
             .tel
@@ -1155,43 +1205,41 @@ impl DarkbloomViewInput<'_> {
             .map_or("RAM fit reported by Darkbloom".into(), |g| {
                 format!("Pin budget: {g:.0} GB")
             });
-        out.push(ViewBlock::ChoiceStrip {
-            id: "darkbloom-model-filter".into(),
-            choices: [(0, "Recommended"), (1, "All Network"), (2, "On This Mac")]
+        p.tabs(
+            "darkbloom-model-filter",
+            [(0, "Recommended"), (1, "All Network"), (2, "On This Mac")]
                 .into_iter()
                 .map(|(v, l)| (l.into(), self.model_filter == v, DbCmd::ModelFilter(v)))
                 .collect(),
-        });
-        out.push(ViewBlock::Quiet(format!(
+        )
+        .quiet(format!(
             "{cap} · {}",
             if self.net_ok {
                 "Per-chip earnings on"
             } else {
                 "Local fit only"
             }
-        )));
+        ));
         if !st.is_some_and(st_run) {
-            out.push(ViewBlock::rows(
+            act_box(
+                p,
                 "darkbloom-models-offline",
-                vec![ViewRow::action(
-                    "Model Catalog Unavailable (Offline)",
-                    "Start Darkbloom or open Local → Models.",
-                    act_g(DbCmd::LocalModels(1)),
-                )],
-            ));
-            return out;
+                "Model Catalog Unavailable (Offline)",
+                "Start Darkbloom or open Local → Models.",
+                act_g(DbCmd::LocalModels(1)),
+            );
+            return;
         }
         if self.is_normal
             && let Some(err) = &self.tel.models_error
         {
-            out.push(ViewBlock::banner(
-                None,
+            pnote(
+                p,
                 ViewTone::SecurityOrange,
                 "Model catalog error",
-                Some(err.clone()),
-                vec![],
-            ));
-            return out;
+                err.clone(),
+            );
+            return;
         }
         let mut flt: Vec<&DarkbloomModelEntry> = self
             .tel
@@ -1232,74 +1280,63 @@ impl DarkbloomViewInput<'_> {
                     }
                     .into()
                 });
-            out.push(ViewBlock::rows(
+            act_box(
+                p,
                 "darkbloom-models-empty",
-                vec![ViewRow::action(
-                    "No Models In Filter",
-                    msg,
-                    act_b(DbCmd::Refresh(8, false), self.refresh_blocked()),
-                )],
-            ));
-            return out;
+                "No Models In Filter",
+                msg,
+                act_b(DbCmd::Refresh(8, false), self.refresh_blocked()),
+            );
+            return;
         }
         let ap_on = st.is_some_and(|v| {
             jb(obj(obj(v, "daemon"), "autopilot"), "enabled") && st_pair(v).is_none()
         });
-        let rows = flt
-            .iter()
-            .enumerate()
-            .map(|(ix, m)| {
+        p.rows("darkbloom-models-list", |r| {
+            for (ix, m) in flt.iter().enumerate() {
                 let mut ctrls = Vec::new();
                 if ap_on && (m.pinned || m.downloaded || (self.net_ok && m.in_autopilot_pool)) {
-                    ctrls.push(ViewControl::Action(act_b(
+                    ctrls.push(cb(
                         DbCmd::Pin(ix, m.id.clone(), m.pinned),
                         dis || (!m.pinned && !m.downloaded && !self.net_ok),
-                    )));
+                    ));
                 }
                 if m.serving {
-                    ctrls.push(ViewControl::Pill {
-                        label: "Serving".into(),
-                        tone: ViewTone::LiveGreen,
-                    });
+                    ctrls.push(pill("Serving", ViewTone::LiveGreen));
                 } else if m.downloaded {
                     let vb = self.control_busy && self.active_validate_id == Some(m.id.as_str());
-                    ctrls.push(ViewControl::Action(act_b(
-                        DbCmd::Validate(ix, m.id.clone(), vb),
-                        dis,
-                    )));
-                    ctrls.push(ViewControl::Action(act(
+                    ctrls.push(cb(DbCmd::Validate(ix, m.id.clone(), vb), dis));
+                    ctrls.push(ca(
                         DbCmd::RemoveModel(ix, m.id.clone(), m.display_name.clone()),
                         ViewBtn::Danger,
                         dis,
-                    )));
-                    ctrls.push(ViewControl::Action(act_s(
+                    ));
+                    ctrls.push(cs(
                         DbCmd::Switch(ix, m.id.clone(), m.display_name.clone()),
                         m.eligible,
                         dis || !m.eligible,
-                    )));
+                    ));
                 } else if m.eligible {
-                    ctrls.push(ViewControl::Action(act_p(
+                    ctrls.push(cp(
                         DbCmd::DownloadModel(ix, m.id.clone()),
                         dis || !self.net_ok,
-                    )));
+                    ));
                 } else {
                     ctrls.push(ViewControl::Quiet("Too large".into()));
                 }
-                ViewRow::controls(
+                r.ctrls(
                     end_truncate(&m.display_name, 52),
                     end_truncate(&m.sub(self.net_ok, true), 92),
                     ctrls,
-                )
-            })
-            .collect();
-        out.push(ViewBlock::rows("darkbloom-models-list", rows));
-        out
+                );
+            }
+        });
     }
 
-    fn live_monitor_block(&self, st: &Value) -> ViewBlock<DbCmd> {
+    fn push_live_monitor(&self, p: &mut ViewPage<DbCmd>, st: &Value) {
         let d = obj(st, "daemon");
-        let (act, met) = (obj(d, "activity"), obj(d, "metrics"));
-        let am = arr(act, "models");
+        let (act_v, met) = (obj(d, "activity"), obj(d, "metrics"));
+        let am = arr(act_v, "models");
         let sm = |k: &str| {
             (!am.is_empty()).then(|| {
                 am.iter()
@@ -1311,97 +1348,100 @@ impl DarkbloomViewInput<'_> {
             text_or(d, "state", "stopped"),
             text_or(d, "providerStatus", "local"),
         );
-        let mut rows = vec![ViewRow::kv(
-            "Daemon Health",
-            format!("State: {ds} · Provider: {ps}"),
-            if ds == "running" { "Healthy" } else { &ds },
-        )];
-        if let Some(r) = jf(met, "tokensPerSecond").or_else(|| jf(met, "tps")) {
-            rows.push(ViewRow::kv(
-                "Throughput",
-                "Observed inference rate",
-                format!("{r:.1} tok/s"),
-            ));
-        }
-        if let Some(sv) = vu(met, &["requestsServed", "totalRequests"])
-            .or_else(|| vu(act, &["requests", "countedRequests"]))
-        {
-            let ac = sm("running")
-                .or_else(|| vu(met, &["activeRequests", "inFlight"]))
-                .unwrap_or(0);
-            rows.push(ViewRow::kv(
-                "Session Requests",
-                format!("{ac} active · {} waiting", sm("waiting").unwrap_or(0)),
-                sv.to_string(),
-            ));
-        }
-        if let Some(tok) = vu(act, &["processedOutputTokens", "processedTokens", "tokens"]) {
-            rows.push(ViewRow::kv(
-                "Session Output Tokens",
-                format!(
-                    "Cached: {}",
-                    fmt_tok(ju(act, "cachedInputTokens").unwrap_or(0))
-                ),
-                fmt_tok(tok),
-            ));
-        }
-        if let Some(a) = ju(act, "earningsMicroUsd").filter(|a| *a > 0) {
-            rows.push(ViewRow::kv(
-                "Session Settled",
-                "Settled this session",
-                format_usd_micros(a),
-            ));
-        }
-        if let Some(u) = jf(met, "uptimeSeconds").filter(|u| *u >= 1.0 && *u < 1e11) {
-            let m: u64 = format!("{:.0}", (u / 60.0).floor()).parse().unwrap_or(0);
-            rows.push(ViewRow::kv(
-                "Session Uptime",
-                "Active daemon uptime",
-                if m >= 60 {
-                    format!("{}h {}m", m / 60, m % 60)
-                } else {
-                    format!("{m}m")
-                },
-            ));
-        }
-        ViewBlock::section(
+        p.sec(
             "darkbloom-live-monitor",
             Some("Live Session Monitor"),
             None,
-            rows,
-        )
+            |r| {
+                r.kv(
+                    "Daemon Health",
+                    format!("State: {ds} · Provider: {ps}"),
+                    if ds == "running" { "Healthy" } else { &ds },
+                );
+                if let Some(v) = jf(met, "tokensPerSecond").or_else(|| jf(met, "tps")) {
+                    r.kv(
+                        "Throughput",
+                        "Observed inference rate",
+                        format!("{v:.1} tok/s"),
+                    );
+                }
+                if let Some(sv) = vu(met, &["requestsServed", "totalRequests"])
+                    .or_else(|| vu(act_v, &["requests", "countedRequests"]))
+                {
+                    let ac = sm("running")
+                        .or_else(|| vu(met, &["activeRequests", "inFlight"]))
+                        .unwrap_or(0);
+                    r.kv(
+                        "Session Requests",
+                        format!("{ac} active · {} waiting", sm("waiting").unwrap_or(0)),
+                        sv.to_string(),
+                    );
+                }
+                if let Some(tok) = vu(
+                    act_v,
+                    &["processedOutputTokens", "processedTokens", "tokens"],
+                ) {
+                    r.kv(
+                        "Session Output Tokens",
+                        format!(
+                            "Cached: {}",
+                            fmt_tok(ju(act_v, "cachedInputTokens").unwrap_or(0))
+                        ),
+                        fmt_tok(tok),
+                    );
+                }
+                if let Some(a) = ju(act_v, "earningsMicroUsd").filter(|a| *a > 0) {
+                    r.kv(
+                        "Session Settled",
+                        "Settled this session",
+                        format_usd_micros(a),
+                    );
+                }
+                if let Some(u) = jf(met, "uptimeSeconds").filter(|u| *u >= 1.0 && *u < 1e11) {
+                    let m: u64 = format!("{:.0}", (u / 60.0).floor()).parse().unwrap_or(0);
+                    r.kv(
+                        "Session Uptime",
+                        "Active daemon uptime",
+                        if m >= 60 {
+                            format!("{}h {}m", m / 60, m % 60)
+                        } else {
+                            format!("{m}m")
+                        },
+                    );
+                }
+            },
+        );
     }
 
-    fn activity_blocks(&self) -> Vec<ViewBlock<DbCmd>> {
+    fn push_activity(&self, p: &mut ViewPage<DbCmd>) {
         let running = self.tel.status.as_ref().filter(|v| st_run(v));
         if self.locked || !self.net_ok {
-            let mut out = vec![ViewBlock::rows(
+            act_box(
+                p,
                 "darkbloom-activity-blocked",
-                vec![ViewRow::action(
-                    "Earnings data unavailable in Cloak",
-                    pause_copy(self.locked, self.offline, self.local_only).1,
-                    act_p(DbCmd::Settings(3), self.locked),
-                )],
-            )];
+                "Earnings data unavailable in Cloak",
+                pause_copy(self.locked, self.offline, self.local_only).1,
+                act_p(DbCmd::Settings(3), self.locked),
+            );
             if let Some(st) = running {
-                out.push(self.live_monitor_block(st));
+                self.push_live_monitor(p, st);
             }
-            return out;
+            return;
         }
         let Some(st) = running else {
-            return vec![ViewBlock::rows(
+            act_box(
+                p,
                 "darkbloom-activity-offline",
-                vec![ViewRow::action(
-                    "Activity Unavailable (Offline)",
-                    "Connect local Darkbloom to inspect earnings.",
-                    act_b(DbCmd::Refresh(2, false), self.refresh_blocked()),
-                )],
-            )];
+                "Activity Unavailable (Offline)",
+                "Connect local Darkbloom to inspect earnings.",
+                act_b(DbCmd::Refresh(2, false), self.refresh_blocked()),
+            );
+            return;
         };
-        let mut out = vec![ViewBlock::HeaderBar {
-            title: "Live Monitor · Settled Earnings & Insights".into(),
-            subtitle: Some("Read-only cloak_darkbloom_earnings (0% cut).".into()),
-            controls: vec![
+        p.header(
+            "Live Monitor · Settled Earnings & Insights",
+            Some("Read-only cloak_darkbloom_earnings (0% cut).".into()),
+            vec![
                 ViewControl::Action(ViewAction::active(
                     "darkbloom-insights-win-0",
                     "7d",
@@ -1418,57 +1458,46 @@ impl DarkbloomViewInput<'_> {
                 )),
                 ViewControl::Action(act_g(DbCmd::Console)),
             ],
-        }];
+        );
         if !jb(obj(st, "daemon"), "linked") {
-            out.push(ViewBlock::rows(
+            kv_box(
+                p,
                 "darkbloom-activity-unlinked",
-                vec![ViewRow::kv(
-                    "Account Not Linked",
-                    "Link a free Darkbloom account to view 7d/30d earnings.",
-                    "Not linked",
-                )],
-            ));
+                "Account Not Linked",
+                "Link a free Darkbloom account to view 7d/30d earnings.",
+                "Not linked",
+            );
         } else if self.is_normal
             && let Some(err) = &self.tel.earnings_error
         {
-            out.push(ViewBlock::banner(
-                None,
+            pnote(
+                p,
                 ViewTone::SecurityOrange,
                 "Cloud earnings unavailable",
-                Some(err.clone()),
-                vec![],
-            ));
+                err.clone(),
+            );
         } else if let Some(earn) = self.tel.earnings.as_ref() {
             let cloud = obj(earn, "cloud");
             let cerr = js(cloud, "error").map(|s| redact_diagnostic_text(&s));
             if !jb(cloud, "linked") {
-                out.push(ViewBlock::banner(
-                    None,
+                pnote(
+                    p,
                     ViewTone::SecurityOrange,
                     "Darkbloom session required",
-                    Some(cerr.unwrap_or_else(|| {
-                        "Sign in to Darkbloom to sync settled earnings.".into()
-                    })),
-                    vec![],
-                ));
+                    cerr.unwrap_or_else(|| "Sign in to Darkbloom to sync settled earnings.".into()),
+                );
             } else {
                 if let Some(c) = cerr {
-                    out.push(ViewBlock::banner(
-                        None,
-                        ViewTone::SecurityOrange,
-                        "Darkbloom session note",
-                        Some(c),
-                        vec![],
-                    ));
+                    pnote(p, ViewTone::SecurityOrange, "Darkbloom session note", c);
                 }
                 let win = js(earn, "window")
                     .unwrap_or_else(|| if self.insights_30d { "30d" } else { "7d" }.into());
                 let ins = earn.get("insights").filter(|x| x.is_object());
-                let (tot, jobs, pr, cp, days) = ins.map(summarize_insights).unwrap_or_default();
+                let (tot, jobs, pr, cp_t, days) = ins.map(summarize_insights).unwrap_or_default();
                 let usd = |k: &str| ju(cloud, k).map_or("—".into(), format_usd_micros);
                 let st_n = ju(cloud, "settledRecords")
                     .map_or("Settled".into(), |n| plural(n as usize, "job", "jobs"));
-                out.push(ViewBlock::metrics(
+                p.metrics(
                     None,
                     None,
                     None,
@@ -1480,63 +1509,62 @@ impl DarkbloomViewInput<'_> {
                             "This Mac (24h)",
                             usd("localDayMicroUsd"),
                             if ins.is_some() {
-                                format!("{} out tok", fmt_tok(cp))
+                                format!("{} out tok", fmt_tok(cp_t))
                             } else {
                                 "Local 24h".into()
                             },
                         ),
                     ],
-                ));
+                );
                 if ins.is_some() {
                     let max_d = if win == "30d" { 14 } else { 7 };
-                    let mut rows = vec![ViewRow::kv(
-                        format!("{win} Insights Totals"),
-                        format!(
-                            "{} · {} in · {} out",
-                            plural(jobs as usize, "job", "jobs"),
-                            fmt_tok(pr),
-                            fmt_tok(cp)
-                        ),
-                        format_usd_micros(tot),
-                    )];
-                    for d in days.iter().take(max_d) {
-                        rows.push(ViewRow::kv(
-                            vs(d, &["id", "date"]).unwrap_or_else(|| "day".into()),
+                    p.rows("darkbloom-insights-rows", |r| {
+                        r.kv(
+                            format!("{win} Insights Totals"),
                             format!(
-                                "{} · {} out",
-                                plural(ju(d, "jobs").unwrap_or(0) as usize, "job", "jobs"),
-                                fmt_tok(ju(d, "completionTokens").unwrap_or(0))
+                                "{} · {} in · {} out",
+                                plural(jobs as usize, "job", "jobs"),
+                                fmt_tok(pr),
+                                fmt_tok(cp_t)
                             ),
-                            format_usd_micros(ins_micros(d)),
-                        ));
-                    }
-                    if days.len() > max_d {
-                        rows.push(ViewRow::kv(
-                            "Earlier Days",
-                            format!(
-                                "All {} included in {win} totals.",
-                                plural(days.len(), "day", "days")
-                            ),
-                            format!("+{}d", days.len() - max_d),
-                        ));
-                    }
-                    out.push(ViewBlock::rows("darkbloom-insights-rows", rows));
+                            format_usd_micros(tot),
+                        );
+                        for d in days.iter().take(max_d) {
+                            r.kv(
+                                vs(d, &["id", "date"]).unwrap_or_else(|| "day".into()),
+                                format!(
+                                    "{} · {} out",
+                                    plural(ju(d, "jobs").unwrap_or(0) as usize, "job", "jobs"),
+                                    fmt_tok(ju(d, "completionTokens").unwrap_or(0))
+                                ),
+                                format_usd_micros(ins_micros(d)),
+                            );
+                        }
+                        if days.len() > max_d {
+                            r.kv(
+                                "Earlier Days",
+                                format!(
+                                    "All {} included in {win} totals.",
+                                    plural(days.len(), "day", "days")
+                                ),
+                                format!("+{}d", days.len() - max_d),
+                            );
+                        }
+                    });
                 } else {
-                    out.push(ViewBlock::rows(
+                    kv_box(
+                        p,
                         "darkbloom-insights-unavailable",
-                        vec![ViewRow::kv(
-                            format!("{win} Insights"),
-                            "Not returned by daemon.",
-                            "Unavailable",
-                        )],
-                    ));
+                        format!("{win} Insights"),
+                        "Not returned by daemon.",
+                        "Unavailable",
+                    );
                 }
                 let mach = arr(cloud, "machines");
                 if !mach.is_empty() {
-                    let rows = mach
-                        .iter()
-                        .take(10)
-                        .map(|m| {
+                    let hdr = format!("My Darkbloom Fleet ({})", mach.len());
+                    p.sec("darkbloom-fleet-rows", Some(&hdr), None, |r| {
+                        for m in mach.iter().take(10) {
                             let val = ju(m, "dayMicroUsd")
                                 .map(|v| format!("{}/24h", format_usd_micros(v)))
                                 .or_else(|| {
@@ -1545,9 +1573,9 @@ impl DarkbloomViewInput<'_> {
                                 })
                                 .unwrap_or_else(|| {
                                     vu(m, &["requests24h", "requests_24h"])
-                                        .map_or("—".into(), |r| format!("{r} reqs"))
+                                        .map_or("—".into(), |x| format!("{x} reqs"))
                                 });
-                            ViewRow::kv(
+                            r.kv(
                                 end_truncate(&text_or(m, "name", "Unnamed Mac"), 40),
                                 format!(
                                     "{} · {} · {}",
@@ -1556,165 +1584,147 @@ impl DarkbloomViewInput<'_> {
                                     text_or(m, "status", "unknown")
                                 ),
                                 val,
-                            )
-                        })
-                        .collect();
-                    out.push(ViewBlock::section(
-                        "darkbloom-fleet-rows",
-                        Some(&format!("My Darkbloom Fleet ({})", mach.len())),
-                        None,
-                        rows,
-                    ));
+                            );
+                        }
+                    });
                 }
                 if let Some(hist) = earn.get("requestHistory").filter(|h| h.is_object()) {
-                    let flts = [(0, "All"), (1, "Settled"), (2, "Completed"), (3, "Failed")]
-                        .into_iter()
-                        .map(|(v, l)| {
-                            ViewAction::active(
-                                format!("darkbloom-req-filter-{v}"),
-                                l,
-                                self.activity_filter == v,
-                                false,
-                                DbCmd::ActivityFilter(v),
-                            )
-                        })
-                        .collect();
-                    let mut rows = vec![ViewRow::actions(
-                        "Recent Local Requests",
-                        "Metadata only — prompts never stored.",
-                        flts,
-                    )];
-                    for (r, o) in arr(hist, "records")
-                        .iter()
-                        .take(40)
-                        .filter_map(|r| {
-                            let o = text_or(r, "outcome", "unknown");
-                            let ok = match self.activity_filter {
-                                1 => o.eq_ignore_ascii_case("settled"),
-                                2 => o.eq_ignore_ascii_case("completed"),
-                                3 => {
-                                    o.eq_ignore_ascii_case("failed")
-                                        || o.eq_ignore_ascii_case("cancelled")
-                                }
-                                _ => true,
-                            };
-                            ok.then_some((r, o))
-                        })
-                        .take(15)
-                    {
-                        let dur =
-                            ju(r, "durationMs").map_or(String::new(), |ms| format!(" · {ms} ms"));
-                        rows.push(ViewRow::kv(
-                            end_truncate(&text_or(r, "model", "Unknown"), 42),
-                            format!(
-                                "{} in · {} out{dur} · {o}",
-                                ju(r, "inputTokens").unwrap_or(0),
-                                ju(r, "outputTokens").unwrap_or(0)
-                            ),
-                            ju(r, "earningsMicroUsd").map_or(o, format_usd_micros),
-                        ));
-                    }
-                    if rows.len() == 1 {
-                        rows.push(ViewRow::kv(
-                            "No matching requests",
-                            "No local requests match this filter.",
-                            "0",
-                        ));
-                    }
-                    out.push(ViewBlock::rows("darkbloom-req-history", rows));
-                } else {
-                    out.push(ViewBlock::rows(
-                        "darkbloom-req-unavailable",
-                        vec![ViewRow::kv(
+                    p.rows("darkbloom-req-history", |r| {
+                        seg_row(
+                            r,
                             "Recent Local Requests",
-                            "Local request history was not returned by Darkbloom.",
-                            "Unavailable",
-                        )],
-                    ));
+                            "Metadata only — prompts never stored.",
+                            "darkbloom-req-filter",
+                            &[(0, "All"), (1, "Settled"), (2, "Completed"), (3, "Failed")],
+                            self.activity_filter,
+                            false,
+                            DbCmd::ActivityFilter,
+                        );
+                        let mut count = 0usize;
+                        for (rec, o) in arr(hist, "records")
+                            .iter()
+                            .take(40)
+                            .filter_map(|rec| {
+                                let o = text_or(rec, "outcome", "unknown");
+                                let ok = match self.activity_filter {
+                                    1 => o.eq_ignore_ascii_case("settled"),
+                                    2 => o.eq_ignore_ascii_case("completed"),
+                                    3 => {
+                                        o.eq_ignore_ascii_case("failed")
+                                            || o.eq_ignore_ascii_case("cancelled")
+                                    }
+                                    _ => true,
+                                };
+                                ok.then_some((rec, o))
+                            })
+                            .take(15)
+                        {
+                            count += 1;
+                            let dur = ju(rec, "durationMs")
+                                .map_or(String::new(), |ms| format!(" · {ms} ms"));
+                            r.kv(
+                                end_truncate(&text_or(rec, "model", "Unknown"), 42),
+                                format!(
+                                    "{} in · {} out{dur} · {o}",
+                                    ju(rec, "inputTokens").unwrap_or(0),
+                                    ju(rec, "outputTokens").unwrap_or(0)
+                                ),
+                                ju(rec, "earningsMicroUsd").map_or(o, format_usd_micros),
+                            );
+                        }
+                        if count == 0 {
+                            r.kv(
+                                "No matching requests",
+                                "No local requests match this filter.",
+                                "0",
+                            );
+                        }
+                    });
+                } else {
+                    kv_box(
+                        p,
+                        "darkbloom-req-unavailable",
+                        "Recent Local Requests",
+                        "Local request history was not returned by Darkbloom.",
+                        "Unavailable",
+                    );
                 }
             }
         } else {
-            out.push(ViewBlock::rows(
+            kv_box(
+                p,
                 "darkbloom-earnings-pending",
-                vec![ViewRow::kv(
-                    "Earnings Not Loaded",
-                    "Click Refresh Local Service to load insights.",
-                    "Pending",
-                )],
-            ));
+                "Earnings Not Loaded",
+                "Click Refresh Local Service to load insights.",
+                "Pending",
+            );
         }
-        out.push(self.live_monitor_block(st));
-        out
+        self.push_live_monitor(p, st);
     }
 
-    fn hardware_blocks(&self) -> Vec<ViewBlock<DbCmd>> {
+    fn push_hardware(&self, p: &mut ViewPage<DbCmd>) {
         let (st, cfg, lk, cap) = (
             self.tel.status.as_ref(),
             self.settings,
             self.locked,
             self.max_ram_cap_gb,
         );
-        let mut out = Vec::new();
         if let Some(hw) = self.tel.hardware.as_ref() {
-            out.push(self.hw_strip_block(hw));
-            let mut crows = Vec::new();
-            if let Some(c) = self.tel.cooling.as_ref() {
-                let temp = jf(c, "temperature")
-                    .or_else(|| jf(c, "tempC"))
-                    .filter(|t| *t > 0.0 && *t < 150.0)
-                    .map_or("—".into(), |t| format!("{t:.1}°C"));
-                let mode = if jb(c, "enabled") {
-                    "Custom".into()
-                } else {
-                    text_or(c, "mode", "auto")
-                };
-                crows.push(ViewRow::kv(
-                    "Thermal & Fan Telemetry",
-                    format!(
-                        "Supported: {} · Thermal: {}",
-                        if jb(c, "supported") { "Yes" } else { "No" },
-                        text_or(obj(obj(hw, "sample"), "thermal"), "state", "unknown")
-                    ),
-                    format!("{temp} · {mode}"),
-                ));
-                for (ix, fan) in arr(c, "fans").iter().take(8).enumerate() {
-                    let rv = jf(fan, "rpm").unwrap_or(0.0).clamp(0.0, 50_000.0);
-                    let mv = jf(fan, "maxRpm")
-                        .filter(|m| *m > 0.0)
-                        .map(|m| m.min(50_000.0));
-                    let p = mv.map_or(0, |m| pct((rv / m).clamp(0.0, 1.0)));
-                    let rpm = mv.map_or_else(
-                        || format!("{rv:.0} RPM"),
-                        |m| format!("{rv:.0} / {m:.0} RPM"),
-                    );
-                    crows.push(ViewRow::meter(
-                        format!("darkbloom-fan-{ix}"),
-                        end_truncate(&text_or(fan, "name", "Fan"), 32),
-                        p,
-                        rpm,
-                        ViewTone::InfoBlue,
-                    ));
-                }
-                if let Some(err) = js(c, "error") {
-                    crows.push(ViewRow::kv(
-                        "Cooling Note",
-                        redact_diagnostic_text(&err),
-                        "Notice",
-                    ));
-                }
-            } else {
-                crows.push(ViewRow::kv(
-                    "Cooling & Fans",
-                    "Fan telemetry not reported.",
-                    "Unavailable",
-                ));
-            }
-            out.push(ViewBlock::section(
+            self.push_hw_strip(p, hw);
+            p.sec(
                 "darkbloom-cooling-group",
                 Some("Live Monitor · Cooling & Thermal Telemetry"),
                 None,
-                crows,
-            ));
+                |r| {
+                    if let Some(c) = self.tel.cooling.as_ref() {
+                        let temp = jf(c, "temperature")
+                            .or_else(|| jf(c, "tempC"))
+                            .filter(|t| *t > 0.0 && *t < 150.0)
+                            .map_or("—".into(), |t| format!("{t:.1}°C"));
+                        let mode = if jb(c, "enabled") {
+                            "Custom".into()
+                        } else {
+                            text_or(c, "mode", "auto")
+                        };
+                        r.kv(
+                            "Thermal & Fan Telemetry",
+                            format!(
+                                "Supported: {} · Thermal: {}",
+                                if jb(c, "supported") { "Yes" } else { "No" },
+                                text_or(obj(obj(hw, "sample"), "thermal"), "state", "unknown")
+                            ),
+                            format!("{temp} · {mode}"),
+                        );
+                        for (ix, fan) in arr(c, "fans").iter().take(8).enumerate() {
+                            let rv = jf(fan, "rpm").unwrap_or(0.0).clamp(0.0, 50_000.0);
+                            let mv = jf(fan, "maxRpm")
+                                .filter(|m| *m > 0.0)
+                                .map(|m| m.min(50_000.0));
+                            let pc = mv.map_or(0, |m| pct((rv / m).clamp(0.0, 1.0)));
+                            let rpm = mv.map_or_else(
+                                || format!("{rv:.0} RPM"),
+                                |m| format!("{rv:.0} / {m:.0} RPM"),
+                            );
+                            r.meter(
+                                format!("darkbloom-fan-{ix}"),
+                                end_truncate(&text_or(fan, "name", "Fan"), 32),
+                                pc,
+                                rpm,
+                                ViewTone::InfoBlue,
+                            );
+                        }
+                        if let Some(err) = js(c, "error") {
+                            r.kv("Cooling Note", redact_diagnostic_text(&err), "Notice");
+                        }
+                    } else {
+                        r.kv(
+                            "Cooling & Fans",
+                            "Fan telemetry not reported.",
+                            "Unavailable",
+                        );
+                    }
+                },
+            );
         } else {
             let d = if st.is_some_and(st_run) {
                 self.is_normal
@@ -1724,209 +1734,190 @@ impl DarkbloomViewInput<'_> {
             } else {
                 "GPU, power, DRAM, and fan counters come from loopback API.".into()
             };
-            out.push(ViewBlock::rows(
+            act_box(
+                p,
                 "darkbloom-hw-offline",
-                vec![ViewRow::action(
-                    "Apple Silicon Telemetry Unavailable",
-                    d,
-                    act_b(DbCmd::Refresh(3, false), self.refresh_blocked()),
-                )],
-            ));
+                "Apple Silicon Telemetry Unavailable",
+                d,
+                act_b(DbCmd::Refresh(3, false), self.refresh_blocked()),
+            );
         }
-        let hours_row = |q: bool, t: &str, sub: String, (s_h, e_h): (u8, u8)| {
-            ViewRow::controls(
-                t,
-                sub,
-                vec![
-                    ViewControl::Action(act_b(DbCmd::Hour(q, true, 23), lk)),
-                    ViewControl::Quiet(fmt_h(s_h)),
-                    ViewControl::Action(act_b(DbCmd::Hour(q, true, 1), lk)),
-                    ViewControl::Quiet("to".into()),
-                    ViewControl::Action(act_b(DbCmd::Hour(q, false, 23), lk)),
-                    ViewControl::Quiet(fmt_h(e_h)),
-                    ViewControl::Action(act_b(DbCmd::Hour(q, false, 1), lk)),
-                ],
-            )
-        };
+        let hours_row =
+            |r: &mut ViewRows<DbCmd>, q: bool, t: &str, sub: String, (s_h, e_h): (u8, u8)| {
+                r.ctrls(
+                    t,
+                    sub,
+                    vec![
+                        cb(DbCmd::Hour(q, true, 23), lk),
+                        ViewControl::Quiet(fmt_h(s_h)),
+                        cb(DbCmd::Hour(q, true, 1), lk),
+                        ViewControl::Quiet("to".into()),
+                        cb(DbCmd::Hour(q, false, 23), lk),
+                        ViewControl::Quiet(fmt_h(e_h)),
+                        cb(DbCmd::Hour(q, false, 1), lk),
+                    ],
+                );
+            };
         let ram_ctrls = |iu: bool, step: i16, (cur, cap_gb): (u16, u16), lbl: String| {
             let manual = iu || cur > 0;
             let mut v = vec![
-                ViewControl::Action(act_b(
-                    DbCmd::Ram(iu, Some(-step)),
-                    lk || (manual && cur <= 4),
-                )),
+                cb(DbCmd::Ram(iu, Some(-step)), lk || (manual && cur <= 4)),
                 ViewControl::Quiet(lbl),
-                ViewControl::Action(act_b(
-                    DbCmd::Ram(iu, Some(step)),
-                    lk || (manual && cur >= cap_gb),
-                )),
+                cb(DbCmd::Ram(iu, Some(step)), lk || (manual && cur >= cap_gb)),
             ];
             if !iu {
-                v.push(ViewControl::Action(act_s(
-                    DbCmd::Ram(false, None),
-                    cur == 0,
-                    lk,
-                )));
+                v.push(cs(DbCmd::Ram(false, None), cur == 0, lk));
             }
             v
         };
-        let mut sr = vec![ViewRow::switch(
-            "darkbloom-hw-schedule-toggle",
-            "Native Serving Schedule",
-            "Restrict serving by weekday and hour window.",
-            cfg.schedule_enabled,
-            lk,
-            DbCmd::ToggleBool(1),
-        )];
-        if cfg.schedule_enabled {
-            let days = DAYS
-                .iter()
-                .map(|&d| {
-                    let on = cfg.schedule_days.iter().any(|x| x == d);
-                    act_s(
-                        DbCmd::Day(d),
-                        on,
-                        lk || (on && cfg.schedule_days.len() <= 1),
-                    )
-                })
-                .collect();
-            let (sh, eh) = (cfg.schedule_start_hour, cfg.schedule_end_hour);
-            sr.push(ViewRow::actions(
-                "Schedule Days",
-                "Editing the schedule replaces all windows with one whole-hour window.",
-                days,
-            ));
-            sr.push(hours_row(
-                false,
-                "Serving Window",
-                format!(
-                    "{} to {} ({})",
-                    fmt_h(sh),
-                    fmt_h(eh),
-                    cfg.schedule_days.join(", ")
-                ),
-                (sh, eh),
-            ));
-        }
-        sr.push(ViewRow::switch(
-            "darkbloom-hw-idle-unload-toggle",
-            "Idle Model Unload",
-            format!("Auto-unload idle models ({}).", cfg.unload_label()),
-            cfg.idle_unload_enabled,
-            lk,
-            DbCmd::ToggleBool(2),
-        ));
-        if cfg.idle_unload_enabled {
-            sr.push(ViewRow::actions(
-                "Idle Unload Timeout",
-                "Inactivity before unloading.",
-                [
-                    (15, "15 min"),
-                    (30, "30 min"),
-                    (60, "60 min"),
-                    (120, "2 hr"),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(ix, (v, l))| {
-                    ViewAction::active(
-                        format!("darkbloom-hw-unload-{ix}"),
-                        l,
-                        cfg.idle_unload_minutes == v,
-                        lk,
-                        DbCmd::SetUnloadMins(v),
-                    )
-                })
-                .collect(),
-            ));
-        }
-        sr.push(ViewRow::switch(
-            "darkbloom-hw-auto-update-toggle",
-            "Automatic Darkbloom Updates",
-            "Keep Apple-signed runtime updated when Cloud allowed.",
-            cfg.auto_update,
-            lk,
-            DbCmd::ToggleBool(3),
-        ));
-        sr.push(ViewRow::switch(
-            "darkbloom-hw-startup-preload-toggle",
-            "Preload Model at Startup",
-            "Warm selected model into memory at startup.",
-            cfg.startup_preload,
-            lk,
-            DbCmd::ToggleBool(4),
-        ));
         let conn = self.is_normal && self.is_live_connected;
-        let sync_sub = if self.is_normal && self.conflict.is_some() {
-            "Daemon settings changed outside Cloak — reload daemon settings before saving.".into()
-        } else if !self.is_normal {
-            "BreakUI preview mode — saving disabled.".into()
-        } else if !conn {
-            "Connect to your local Darkbloom daemon on 127.0.0.1 to sync provider.toml.".into()
-        } else if self.has_unsaved {
-            let fs = self.dirty_fields.join(", ");
-            match self.synced_rev {
-                Some(r) => format!("Unsaved edits ({fs}) · Daemon rev {}.", end_truncate(r, 20)),
-                None => format!("Unsaved edits ({fs}) · Daemon reports no settings revision."),
-            }
-        } else if self.pending_sync {
-            "Select Refresh Local Service to check for the new Darkbloom settings revision.".into()
-        } else {
-            match self.synced_rev {
-                Some(r) => format!(
-                    "Supported settings synced with Darkbloom (rev {}).",
-                    end_truncate(r, 24)
-                ),
-                None => "Connected to loopback daemon; local Cloak settings are up to date.".into(),
-            }
-        };
-        let mut s_ctrls = Vec::new();
-        if self.is_normal && self.conflict.is_some() {
-            s_ctrls.push(ViewControl::Pill {
-                label: "Conflict".into(),
-                tone: ViewTone::SecurityOrange,
-            });
-        } else if self.has_unsaved {
-            s_ctrls.push(ViewControl::Pill {
-                label: "Unsaved changes".into(),
-                tone: ViewTone::SecurityOrange,
-            });
-            s_ctrls.push(ViewControl::Action(act_b(
-                DbCmd::DiscardDraft(1),
-                lk || self.control_busy,
-            )));
-        } else if conn && self.pending_sync {
-            s_ctrls.push(ViewControl::Pill {
-                label: "Waiting for revision".into(),
-                tone: ViewTone::InfoBlue,
-            });
-        } else if conn && self.synced_rev.is_some() {
-            s_ctrls.push(ViewControl::Pill {
-                label: "Synced".into(),
-                tone: ViewTone::LiveGreen,
-            });
-        }
-        s_ctrls.push(ViewControl::Action(act_p(
-            DbCmd::SaveToDaemon(1, self.control_busy),
-            !(self.is_normal
-                && !lk
-                && !self.control_busy
-                && !self.probe_busy
-                && conn
-                && self.conflict.is_none()
-                && self.has_unsaved),
-        )));
-        sr.push(ViewRow::controls(
-            "Save supported settings and local preferences",
-            sync_sub,
-            s_ctrls,
-        ));
-        out.push(ViewBlock::section(
+        p.sec(
             "darkbloom-hw-schedule-group",
             Some("Controls · Darkbloom Schedule & Settings"),
             Some("Revision-checked daemon sync (provider.toml) + local 0600 merge.".into()),
-            sr,
-        ));
+            |r| {
+                r.sw(
+                    "darkbloom-hw-schedule-toggle",
+                    "Native Serving Schedule",
+                    "Restrict serving by weekday and hour window.",
+                    cfg.schedule_enabled,
+                    lk,
+                    DbCmd::ToggleBool(1),
+                );
+                if cfg.schedule_enabled {
+                    let days = DAYS
+                        .iter()
+                        .map(|&d| {
+                            let on = cfg.schedule_days.iter().any(|x| x == d);
+                            act_s(
+                                DbCmd::Day(d),
+                                on,
+                                lk || (on && cfg.schedule_days.len() <= 1),
+                            )
+                        })
+                        .collect();
+                    let (sh, eh) = (cfg.schedule_start_hour, cfg.schedule_end_hour);
+                    r.acts(
+                        "Schedule Days",
+                        "Editing the schedule replaces all windows with one whole-hour window.",
+                        days,
+                    );
+                    hours_row(
+                        r,
+                        false,
+                        "Serving Window",
+                        format!(
+                            "{} to {} ({})",
+                            fmt_h(sh),
+                            fmt_h(eh),
+                            cfg.schedule_days.join(", ")
+                        ),
+                        (sh, eh),
+                    );
+                }
+                r.sw(
+                    "darkbloom-hw-idle-unload-toggle",
+                    "Idle Model Unload",
+                    format!("Auto-unload idle models ({}).", cfg.unload_label()),
+                    cfg.idle_unload_enabled,
+                    lk,
+                    DbCmd::ToggleBool(2),
+                );
+                if cfg.idle_unload_enabled {
+                    seg_row(
+                        r,
+                        "Idle Unload Timeout",
+                        "Inactivity before unloading.",
+                        "darkbloom-hw-unload",
+                        &[
+                            (15, "15 min"),
+                            (30, "30 min"),
+                            (60, "60 min"),
+                            (120, "2 hr"),
+                        ],
+                        cfg.idle_unload_minutes,
+                        lk,
+                        DbCmd::SetUnloadMins,
+                    );
+                }
+                r.sw(
+                    "darkbloom-hw-auto-update-toggle",
+                    "Automatic Darkbloom Updates",
+                    "Keep Apple-signed runtime updated when Cloud allowed.",
+                    cfg.auto_update,
+                    lk,
+                    DbCmd::ToggleBool(3),
+                )
+                .sw(
+                    "darkbloom-hw-startup-preload-toggle",
+                    "Preload Model at Startup",
+                    "Warm selected model into memory at startup.",
+                    cfg.startup_preload,
+                    lk,
+                    DbCmd::ToggleBool(4),
+                );
+                let sync_sub = if self.is_normal && self.conflict.is_some() {
+                    "Daemon settings changed outside Cloak — reload daemon settings before saving."
+                        .into()
+                } else if !self.is_normal {
+                    "BreakUI preview mode — saving disabled.".into()
+                } else if !conn {
+                    "Connect to your local Darkbloom daemon on 127.0.0.1 to sync provider.toml."
+                        .into()
+                } else if self.has_unsaved {
+                    let fs = self.dirty_fields.join(", ");
+                    match self.synced_rev {
+                        Some(rev) => format!(
+                            "Unsaved edits ({fs}) · Daemon rev {}.",
+                            end_truncate(rev, 20)
+                        ),
+                        None => {
+                            format!("Unsaved edits ({fs}) · Daemon reports no settings revision.")
+                        }
+                    }
+                } else if self.pending_sync {
+                    "Select Refresh Local Service to check for the new Darkbloom settings revision."
+                        .into()
+                } else {
+                    match self.synced_rev {
+                        Some(rev) => format!(
+                            "Supported settings synced with Darkbloom (rev {}).",
+                            end_truncate(rev, 24)
+                        ),
+                        None => {
+                            "Connected to loopback daemon; local Cloak settings are up to date."
+                                .into()
+                        }
+                    }
+                };
+                let mut s_ctrls = Vec::new();
+                if self.is_normal && self.conflict.is_some() {
+                    s_ctrls.push(pill("Conflict", ViewTone::SecurityOrange));
+                } else if self.has_unsaved {
+                    s_ctrls.push(pill("Unsaved changes", ViewTone::SecurityOrange));
+                    s_ctrls.push(cb(DbCmd::DiscardDraft(1), lk || self.control_busy));
+                } else if conn && self.pending_sync {
+                    s_ctrls.push(pill("Waiting for revision", ViewTone::InfoBlue));
+                } else if conn && self.synced_rev.is_some() {
+                    s_ctrls.push(pill("Synced", ViewTone::LiveGreen));
+                }
+                s_ctrls.push(cp(
+                    DbCmd::SaveToDaemon(1, self.control_busy),
+                    !(self.is_normal
+                        && !lk
+                        && !self.control_busy
+                        && !self.probe_busy
+                        && conn
+                        && self.conflict.is_none()
+                        && self.has_unsaved),
+                ));
+                r.ctrls(
+                    "Save supported settings and local preferences",
+                    sync_sub,
+                    s_ctrls,
+                );
+            },
+        );
         let shown_i = cfg.idle_max_ram_gb.min(cap);
         let eff_i = if cfg.idle_max_ram_gb == 0 {
             cap
@@ -1941,180 +1932,161 @@ impl DarkbloomViewInput<'_> {
         let act_r = st
             .and_then(|v| jf(obj(obj(v, "daemon"), "memory"), "activeGb"))
             .map_or("0.0 GB".into(), |a| format!("{a:.1} GB"));
-        let mut qr = vec![
-            ViewRow::controls(
-                "Idle Max RAM Cap",
-                format!(
-                    "Active memory {act_r} · {} · Local preference only.",
-                    self.lease.badge
-                ),
-                ram_ctrls(false, 4, (shown_i, cap), i_lbl),
-            ),
-            ViewRow::actions(
-                "Idle Compute Cap",
-                "Preferred GPU use while idle.",
-                [(25, "25%"), (50, "50%"), (75, "75%"), (100, "100%")]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, (v, l))| {
-                        ViewAction::active(
-                            format!("darkbloom-hw-idle-compute-{ix}"),
-                            l,
-                            cfg.idle_compute_pct == v,
-                            lk,
-                            DbCmd::SetIdleCompute(v),
-                        )
-                    })
-                    .collect(),
-            ),
-            ViewRow::actions(
-                "Idle After",
-                "Preferred idle delay.",
-                [(2, "2m"), (5, "5m"), (10, "10m"), (15, "15m"), (30, "30m")]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, (v, l))| {
-                        ViewAction::active(
-                            format!("darkbloom-hw-idle-after-{ix}"),
-                            l,
-                            cfg.idle_after_minutes == v,
-                            lk,
-                            DbCmd::SetIdleAfter(v),
-                        )
-                    })
-                    .collect(),
-            ),
-            ViewRow::switch(
-                "darkbloom-hw-in-use-toggle",
-                "Serve While In Use",
-                "Planning preference for when you use this Mac.",
-                cfg.in_use_serve,
-                lk,
-                DbCmd::ToggleBool(5),
-            ),
-        ];
-        if cfg.in_use_serve {
-            let shown_u = cfg.in_use_max_ram_gb.min(eff_i);
-            qr.push(ViewRow::controls(
-                "In-Use Max RAM Cap",
-                format!("Clamped to {eff_i} GB idle cap."),
-                ram_ctrls(true, 2, (shown_u, eff_i), format!("{shown_u} / {eff_i} GB")),
-            ));
-        }
-        qr.push(ViewRow::switch(
-            "darkbloom-hw-pause-battery",
-            "Auto-Pause on Battery",
-            "Pauses Darkbloom automatically on battery power or Low Power Mode.",
-            cfg.pause_on_battery,
-            lk,
-            DbCmd::ToggleBool(6),
-        ));
-        qr.push(ViewRow::switch(
-            "darkbloom-hw-pause-thermal",
-            "Auto-Pause When Running Hot",
-            "Pauses Darkbloom automatically when macOS thermal state reaches serious/critical.",
-            cfg.pause_on_high_thermal,
-            lk,
-            DbCmd::ToggleBool(7),
-        ));
-        qr.push(ViewRow::switch(
-            "darkbloom-hw-quiet-hours",
-            "Auto-Pause Quiet Hours",
-            format!(
-                "Automatically pauses Darkbloom from {} to {}.",
-                fmt_h(cfg.quiet_start_hour),
-                fmt_h(cfg.quiet_end_hour)
-            ),
-            cfg.quiet_hours_enabled,
-            lk,
-            DbCmd::ToggleBool(8),
-        ));
-        if cfg.quiet_hours_enabled {
-            qr.push(hours_row(
-                true,
-                "Quiet Hours Window",
-                "Cloak automatically pauses Darkbloom during these hours.".into(),
-                (cfg.quiet_start_hour, cfg.quiet_end_hour),
-            ));
-        }
-        if *cfg != DarkbloomUiSettings::default() {
-            qr.push(ViewRow::action(
-                "Reset Darkbloom Controls & Limits",
-                "Restores default mode, RAM caps, and schedule.",
-                act_b(DbCmd::Reset, lk),
-            ));
-        }
-        out.push(ViewBlock::section(
+        let qos_sub = concat!(
+            "Cloak enforces Battery, Thermal, Quiet Hours, and Foreground Preemption ",
+            "pauses by sending pause/stop to Darkbloom; RAM and compute caps stay Cloak ",
+            "planning limits.",
+        );
+        p.sec(
             "darkbloom-limits-qos",
             Some("Resource Limits & Active QoS Pauses"),
-            Some(
-                concat!(
-                    "Cloak enforces Battery, Thermal, Quiet Hours, and Foreground Preemption ",
-                    "pauses by sending pause/stop to Darkbloom; RAM and compute caps stay Cloak ",
-                    "planning limits.",
+            Some(qos_sub.into()),
+            |r| {
+                r.ctrls(
+                    "Idle Max RAM Cap",
+                    format!(
+                        "Active memory {act_r} · {} · Local preference only.",
+                        self.lease.badge
+                    ),
+                    ram_ctrls(false, 4, (shown_i, cap), i_lbl),
+                );
+                seg_row(
+                    r,
+                    "Idle Compute Cap",
+                    "Preferred GPU use while idle.",
+                    "darkbloom-hw-idle-compute",
+                    &[(25, "25%"), (50, "50%"), (75, "75%"), (100, "100%")],
+                    cfg.idle_compute_pct,
+                    lk,
+                    DbCmd::SetIdleCompute,
+                );
+                seg_row(
+                    r,
+                    "Idle After",
+                    "Preferred idle delay.",
+                    "darkbloom-hw-idle-after",
+                    &[(2, "2m"), (5, "5m"), (10, "10m"), (15, "15m"), (30, "30m")],
+                    cfg.idle_after_minutes,
+                    lk,
+                    DbCmd::SetIdleAfter,
+                );
+                r.sw(
+                    "darkbloom-hw-in-use-toggle",
+                    "Serve While In Use",
+                    "Planning preference for when you use this Mac.",
+                    cfg.in_use_serve,
+                    lk,
+                    DbCmd::ToggleBool(5),
+                );
+                if cfg.in_use_serve {
+                    let shown_u = cfg.in_use_max_ram_gb.min(eff_i);
+                    r.ctrls(
+                        "In-Use Max RAM Cap",
+                        format!("Clamped to {eff_i} GB idle cap."),
+                        ram_ctrls(true, 2, (shown_u, eff_i), format!("{shown_u} / {eff_i} GB")),
+                    );
+                }
+                r.sw(
+                    "darkbloom-hw-pause-battery",
+                    "Auto-Pause on Battery",
+                    "Pauses Darkbloom automatically on battery power or Low Power Mode.",
+                    cfg.pause_on_battery,
+                    lk,
+                    DbCmd::ToggleBool(6),
                 )
-                .into(),
-            ),
-            qr,
-        ));
-        let ep_row = match st
-            .and_then(|v| js(obj(v, "daemon"), "endpointBaseUrl"))
-            .and_then(|r| sanitize_loopback_endpoint(&r))
-        {
-            Some(u) => ViewRow::action(
-                "Local Loopback OpenAI Endpoint",
-                format!("{} · Loopback-only (127.0.0.1)", middle_truncate(&u, 48)),
-                act_b(DbCmd::Copy(2, u), lk),
-            ),
-            None => ViewRow::kv(
-                "Local Loopback OpenAI Endpoint",
-                "Appears once local daemon connects.",
-                "Not connected",
-            ),
-        };
-        out.push(ViewBlock::section(
+                .sw(
+                    "darkbloom-hw-pause-thermal",
+                    "Auto-Pause When Running Hot",
+                    "Pauses Darkbloom automatically when macOS thermal state reaches serious/critical.",
+                    cfg.pause_on_high_thermal,
+                    lk,
+                    DbCmd::ToggleBool(7),
+                )
+                .sw(
+                    "darkbloom-hw-quiet-hours",
+                    "Auto-Pause Quiet Hours",
+                    format!(
+                        "Automatically pauses Darkbloom from {} to {}.",
+                        fmt_h(cfg.quiet_start_hour),
+                        fmt_h(cfg.quiet_end_hour)
+                    ),
+                    cfg.quiet_hours_enabled,
+                    lk,
+                    DbCmd::ToggleBool(8),
+                );
+                if cfg.quiet_hours_enabled {
+                    hours_row(
+                        r,
+                        true,
+                        "Quiet Hours Window",
+                        "Cloak automatically pauses Darkbloom during these hours.".into(),
+                        (cfg.quiet_start_hour, cfg.quiet_end_hour),
+                    );
+                }
+                if *cfg != DarkbloomUiSettings::default() {
+                    r.act(
+                        "Reset Darkbloom Controls & Limits",
+                        "Restores default mode, RAM caps, and schedule.",
+                        act_b(DbCmd::Reset, lk),
+                    );
+                }
+            },
+        );
+        p.sec(
             "darkbloom-local-api",
             Some("Local Loopback API & Token Boundary"),
             Some("Raw bearer tokens are never read into UI state.".into()),
-            vec![
-                ep_row,
-                ViewRow::kv(
+            |r| {
+                match st
+                    .and_then(|v| js(obj(v, "daemon"), "endpointBaseUrl"))
+                    .and_then(|u| sanitize_loopback_endpoint(&u))
+                {
+                    Some(u) => r.act(
+                        "Local Loopback OpenAI Endpoint",
+                        format!("{} · Loopback-only (127.0.0.1)", middle_truncate(&u, 48)),
+                        act_b(DbCmd::Copy(2, u), lk),
+                    ),
+                    None => r.kv(
+                        "Local Loopback OpenAI Endpoint",
+                        "Appears once local daemon connects.",
+                        "Not connected",
+                    ),
+                }
+                .kv(
                     "Runtime Signature",
                     "Verified before staging into ~/.darkbloom.",
                     "Apple Developer ID Team SLDQ2GJ6TL · SHA-256",
-                ),
-                ViewRow::kv(
+                )
+                .kv(
                     "Control Auth Token",
                     "Owner-only connection.json (symlinks rejected, process ID checked).",
                     "Redacted",
-                ),
-                ViewRow::kv(
+                )
+                .kv(
                     "Terminal Diagnostics",
                     "`darkbloom status` · `darkbloom doctor` · `darkbloom fan status`",
                     "Local CLI",
-                ),
-            ],
-        ));
-        out
+                );
+            },
+        );
     }
 
     pub fn build_macos_blocks(&self) -> Vec<ViewBlock<DbCmd>> {
-        let mut blocks = Vec::new();
+        let mut p = ViewPage::default();
         if self.is_dev_channel {
-            blocks.push(ViewBlock::banner(
-                None,
+            pnote(
+                &mut p,
                 ViewTone::SecurityOrange,
                 "Cloak Dev shares your Mac's live Darkbloom service",
-                Some("Supported controls affect your Mac's shared Darkbloom daemon.".into()),
-                vec![],
-            ));
+                "Supported controls affect your Mac's shared Darkbloom daemon.",
+            );
         }
         if self.locked || !self.net_ok {
-            blocks.push(self.pause_banner());
+            self.push_pause_banner(&mut p);
         }
-        blocks.push(ViewBlock::ChoiceStrip {
-            id: "darkbloom-subtab".into(),
-            choices: [
+        p.tabs(
+            "darkbloom-subtab",
+            [
                 (0, "Serve"),
                 (1, "Models"),
                 (2, "Activity"),
@@ -2123,16 +2095,16 @@ impl DarkbloomViewInput<'_> {
             .into_iter()
             .map(|(v, l)| (l.into(), self.sub_tab == v, DbCmd::Tab(99, v)))
             .collect(),
-        });
-        blocks.extend(self.draft_banner());
-        blocks.extend(self.confirm_banner());
-        blocks.extend(match self.sub_tab {
-            1 => self.models_blocks(),
-            2 => self.activity_blocks(),
-            3 => self.hardware_blocks(),
-            _ => self.serve_blocks(),
-        });
-        blocks
+        );
+        self.push_draft_banner(&mut p);
+        self.push_confirm_banner(&mut p);
+        match self.sub_tab {
+            1 => self.push_models(&mut p),
+            2 => self.push_activity(&mut p),
+            3 => self.push_hardware(&mut p),
+            _ => self.push_serve(&mut p),
+        }
+        p.into_blocks()
     }
 
     pub fn build_non_host_blocks(&self, os: &str, arch: &str) -> Vec<ViewBlock<DbCmd>> {
@@ -2149,42 +2121,36 @@ impl DarkbloomViewInput<'_> {
             ("macos", "x86_64") => "Intel Mac (macOS x86_64)".into(),
             (o, a) => format!("{o}/{a}"),
         };
-        let mut out = vec![ViewBlock::banner(
-            None,
+        let mut p = ViewPage::default();
+        pnote(
+            &mut p,
             ViewTone::InfoBlue,
             format!("Running on {plat}"),
-            Some(
-                "Darkbloom host serving requires an Apple Silicon Mac. Use Taskmarket for local tasks."
-                    .into(),
-            ),
-            vec![],
-        )];
+            "Darkbloom host serving requires an Apple Silicon Mac. Use Taskmarket for local tasks.",
+        );
         if !self.links_ok {
-            out.push(self.pause_banner());
+            self.push_pause_banner(&mut p);
         }
-        out.push(ViewBlock::rows(
-            "darkbloom-nonhost-actions",
-            vec![
-                ViewRow::actions(
-                    "Available Work & Funds Actions",
-                    note,
-                    vec![
-                        act_p(DbCmd::OpenTaskmarket, false),
-                        act_g(DbCmd::Funds),
-                        act_b(DbCmd::Docs(true), !self.links_ok),
-                        act_b(DbCmd::Copy(1, DOCS_URL.into()), self.locked),
-                    ],
-                ),
-                ViewRow::kv(
-                    "Host Platform",
-                    "Apple Silicon serving unavailable on this OS/arch.",
-                    format!("{os}/{arch}"),
-                ),
-            ],
-        ));
-        out.extend(self.confirm_banner());
-        out.push(self.networks_block("macOS Apple Silicon"));
-        out
+        p.rows("darkbloom-nonhost-actions", |r| {
+            r.acts(
+                "Available Work & Funds Actions",
+                note,
+                vec![
+                    act_p(DbCmd::OpenTaskmarket, false),
+                    act_g(DbCmd::Funds),
+                    act_b(DbCmd::Docs(true), !self.links_ok),
+                    act_b(DbCmd::Copy(1, DOCS_URL.into()), self.locked),
+                ],
+            )
+            .kv(
+                "Host Platform",
+                "Apple Silicon serving unavailable on this OS/arch.",
+                format!("{os}/{arch}"),
+            );
+        });
+        self.push_confirm_banner(&mut p);
+        self.push_networks(&mut p, "macOS Apple Silicon");
+        p.into_blocks()
     }
 }
 
@@ -2274,17 +2240,9 @@ pub fn build_break_ui_preview(
             format!("Preview MLX #{}", i + 1)
         };
         ms.push(json!({
-            "id": id,
-            "displayName": nm,
-            "sizeGb": 8.2 + i as f64,
-            "memoryGb": 10.0 + i as f64,
-            "quantization": "4-bit",
-            "contextLength": 131072,
-            "downloaded": i < 2,
-            "serving": i == 0,
-            "loaded": i == 0,
-            "eligible": i < 20,
-            "network": true,
+            "id": id, "displayName": nm, "sizeGb": 8.2 + i as f64, "memoryGb": 10.0 + i as f64,
+            "quantization": "4-bit", "contextLength": 131072, "downloaded": i < 2,
+            "serving": i == 0, "loaded": i == 0, "eligible": i < 20, "network": true,
         }));
         em.push(json!({ "id": id, "byChip": [{ "chip": "Apple M4 Max", "medianMicroUsdPerMachineDay": med }] }));
     }

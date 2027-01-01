@@ -713,14 +713,40 @@ fn contains_sensitive_antseed_secret(raw: &str) -> bool {
         "sslip.io/",
         "mal1-",
         "antseed-link:",
-        "antseed_",
         "console/setup",
         "console/recover",
         "-----begin",
     ]
     .iter()
     .any(|tok| lower.contains(tok))
+        || has_antseed_api_key_token(&lower)
         || has_64_hex_private_key(&lower)
+}
+
+fn has_antseed_api_key_token(lower: &str) -> bool {
+    const PREFIX: &str = "antseed_";
+    const KNOWN_MCP: [&str; 4] = ["health", "market_search", "job_status", "propose_action"];
+    let bytes = lower.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = lower[offset..].find(PREFIX) {
+        let idx = offset + rel;
+        let after = &lower[idx + PREFIX.len()..];
+        let is_known_mcp = idx >= 6
+            && &bytes[idx - 6..idx] == b"cloak_"
+            && (idx == 6 || !(bytes[idx - 7].is_ascii_alphanumeric() || bytes[idx - 7] == b'_'))
+            && KNOWN_MCP.iter().any(|suffix| {
+                after.starts_with(suffix)
+                    && !after
+                        .as_bytes()
+                        .get(suffix.len())
+                        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            });
+        if !is_known_mcp {
+            return true;
+        }
+        offset = idx + PREFIX.len();
+    }
+    false
 }
 
 fn has_64_hex_private_key(lower: &str) -> bool {
@@ -1013,8 +1039,8 @@ pub fn dispatch_antseed_mcp_tool(
                         "Cloak Privacy Shield scrubs secrets and PII before prompts leave your device."
                     ),
                     "colonyAttestation": concat!(
-                        "Native Colony workers use P-256 E2EE between buyer and worker so the pool ",
-                        "routes ciphertext, while engineConfidential remains false (no GPU TEE attestation)."
+                        "Colony encrypts buyer requests end-to-end to your local model so the pool ",
+                        "only routes ciphertext (runs on your Mac GPU without a hardware enclave)."
                     ),
                     "financialIsolation": concat!(
                         "Owner wallet addresses, Base USDC balances, ETH gas, stakes, ",

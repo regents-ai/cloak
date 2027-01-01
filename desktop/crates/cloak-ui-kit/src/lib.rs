@@ -103,9 +103,9 @@ mod workbenches;
 pub use assets::{BrandLogo, BrandMark, CloakAssets, LucideIcon};
 pub use controls::{
     ActionBar, Btn, ClearSignSheet, ConfirmSheet, CopySecretButton, EmptyState, MeterCard,
-    MetricItem, MetricStrip, PostureBanner, ProgressRow, Row, SearchInput, StatusPill,
-    TierCooldown, TierStrategy, ToggleRow, UiSurface, VirtualList, WaterfallEntry, WaterfallTier,
-    WaterfallTierList,
+    MetricItem, MetricStrip, PageTour, PageTourStep, PostureBanner, ProgressRow, Row, SearchInput,
+    StatusPill, TierCooldown, TierStrategy, ToggleRow, UiSurface, VirtualList, WaterfallEntry,
+    WaterfallTier, WaterfallTierList,
 };
 pub use duet::VoiceContours;
 pub use motion::{LuminousProgressRing, TransferRingCard, luminous_transfer_pill};

@@ -2400,14 +2400,12 @@ impl WorkWorkbenchView {
             #[cfg(feature = "pack-work-markets")]
             chain_id: row.chain_id,
             operation_id: op_id,
-            title: format!("{} · ApprovalBindingV3 Review", row.tab.spec().label),
+            title: format!("{} · Review Action", row.tab.spec().label),
             summary: row.subtitle.clone(),
             clear_sign_lines: lines,
-            required_ack_text: format!(
-                "I reviewed the exact effect digest, chain, and disclosure scope for {}.",
-                row.id
-            ),
+            required_ack_text: "I reviewed the action, destination, and cost above.".into(),
             ack_checked: false,
+            show_proof: false,
             bound_revision: self.fetch_token.revision,
             posture: WorkPosture::from_snapshot(&snap),
             posture_hash,
@@ -3221,50 +3219,6 @@ impl WorkWorkbenchView {
             .map_or_else(AntseedMarketReadout::default, |dir| {
                 read_antseed_market_cache(&dir, &self.antseed_mcp_ctx(s), nav)
             })
-    }
-
-    #[cfg(feature = "pack-p2p-serving")]
-    pub(crate) fn stage_antseed_owner_proposal(&mut self, act: &str, title: &str, cx: &mut Cx) {
-        let summary = if act == "buyer_start" {
-            let detail = self.antseed_nav().selected_offer.map_or_else(
-                || "Default buyer loopback session".into(),
-                |o| format!("Selected offer {} ({})", o.offer_id, o.model_id),
-            );
-            let flags = pick(
-                self.local.antseed_require_verifier,
-                " (--require-verifier)",
-                "",
-            );
-            format!("cloak_antseed_propose_action (buyer_start{flags}) · {detail}")
-        } else if act == "verifier_repair" {
-            let pin = self
-                .local
-                .antseed_confirming_repair
-                .as_deref()
-                .unwrap_or("pinned");
-            format!(
-                "Reinstall pinned @antseed/antseed-verifier@{pin} with --ignore-scripts in ~/.antseed/plugins."
-            )
-        } else {
-            format!("Request owner approval via cloak_antseed_propose_action ({act}).")
-        };
-        let id = format!("cloak_antseed_propose_action:{act}");
-        let row = WorkItemRow {
-            title: title.into(),
-            subtitle: summary.clone(),
-            identifier: id.clone(),
-            status_label: "Pending Owner Approval".into(),
-            chain_id: Some(8453),
-            facet: "All".into(),
-            proposal_operation_id: Some(id),
-            detail_notes: vec![
-                ("MCP Tool".into(), "cloak_antseed_propose_action".into()),
-                ("Action".into(), act.into()),
-                ("Summary".into(), summary),
-            ],
-            ..WorkItemRow::base(WorkTabId::Antseed, format!("antseed-proposal-{act}"))
-        };
-        self.open_proposal_for_row(&row, cx);
     }
 
     pub(crate) fn open_global_settings(

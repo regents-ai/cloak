@@ -1,6 +1,8 @@
 //! Shared controls used by Work marketplace views.
 
-use cloak_pack_sdk::view_model::{ViewAction, ViewBlock, ViewBtn, ViewControl, ViewRow, ViewTone};
+use cloak_pack_sdk::view_model::{
+    ViewAction, ViewBlock, ViewBtn, ViewConfirm, ViewControl, ViewRow, ViewTone,
+};
 
 pub fn ghost_control<C>(
     id: impl Into<String>,
@@ -121,20 +123,9 @@ pub fn confirm_row<C>(
     cancel: (impl Into<String>, impl Into<String>, C),
     confirm: (impl Into<String>, impl Into<String>, ViewBtn, bool, C),
 ) -> ViewRow<C> {
-    ViewRow::Confirm {
-        id: id.into(),
-        tone,
-        title: title.into(),
-        body,
-        cancel_id: cancel.0.into(),
-        cancel_label: cancel.1.into(),
-        cancel_cmd: cancel.2,
-        confirm_id: confirm.0.into(),
-        confirm_label: confirm.1.into(),
-        confirm_style: confirm.2,
-        confirm_disabled: confirm.3,
-        confirm_cmd: confirm.4,
-    }
+    ViewRow::Confirm(Box::new(ViewConfirm::new(
+        id, tone, title, body, cancel, confirm,
+    )))
 }
 
 pub fn confirm_block<C>(
@@ -145,18 +136,7 @@ pub fn confirm_block<C>(
     cancel: (impl Into<String>, impl Into<String>, C),
     confirm: (impl Into<String>, impl Into<String>, ViewBtn, bool, C),
 ) -> ViewBlock<C> {
-    ViewBlock::Confirm {
-        id: id.into(),
-        tone,
-        title: title.into(),
-        body,
-        cancel_id: cancel.0.into(),
-        cancel_label: cancel.1.into(),
-        cancel_cmd: cancel.2,
-        confirm_id: confirm.0.into(),
-        confirm_label: confirm.1.into(),
-        confirm_style: confirm.2,
-        confirm_disabled: confirm.3,
-        confirm_cmd: confirm.4,
-    }
+    ViewBlock::Confirm(Box::new(ViewConfirm::new(
+        id, tone, title, body, cancel, confirm,
+    )))
 }

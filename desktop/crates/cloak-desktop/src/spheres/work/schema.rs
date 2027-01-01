@@ -637,6 +637,7 @@ pub struct WorkProposalDrawer {
     pub clear_sign_lines: Vec<(String, String)>,
     pub required_ack_text: String,
     pub ack_checked: bool,
+    pub show_proof: bool,
     pub bound_revision: u64,
     pub posture: WorkPosture,
     pub posture_hash: String,

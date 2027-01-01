@@ -315,6 +315,7 @@ local_ui_state! {
 
     // Models & Benchmarks
     pub model_category: ModelCategoryTab = ModelCategoryTab::EverydayAgentic,
+    pub models_tour_step: Option<usize>,
     pub studio_tab: StudioToolTab = StudioToolTab::StudioInspector,
     pub selected_model_id: Option<String>,
     pub search_model: Option<&'static str>,

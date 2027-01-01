@@ -8,6 +8,7 @@ use crate::antseed::{
 };
 use cloak_core::antseed_mcp::{
     ANTSEED_MCP_PROPOSE_TOOLS, ANTSEED_MCP_READ_TOOLS, AntseedColonyLedgerFile,
+    AntseedDurableSettlement,
 };
 use cloak_core::antseed_x402::{
     AntseedDepositWatchSnapshot, AntseedGatewayProbe, AntseedPendingTopupSummary,
@@ -19,7 +20,8 @@ use cloak_pack_sdk::path_safety::{
     end_truncate, format_bytes, format_thousands, format_usd_micros, middle_truncate, plural,
 };
 use cloak_pack_sdk::view_model::{
-    ViewAction, ViewBlock, ViewBtn, ViewControl, ViewMetric, ViewPage, ViewRow, ViewRows, ViewTone,
+    ViewAction, ViewBlock, ViewBtn, ViewConfirm, ViewControl, ViewMetric, ViewPage, ViewRow,
+    ViewRows, ViewTone,
 };
 
 pub const SLOT_HANDOFFS: u8 = 0;
@@ -28,6 +30,10 @@ pub const SLOT_COLONY_PAYOUT_INPUT: u8 = 2;
 pub const SLOT_TRY_ASK_INPUT: u8 = 3;
 pub const SLOT_ANTS_AMOUNT_BAR: u8 = 4;
 pub const SLOT_X402_TOPUP_BAR: u8 = 5;
+
+const UNLOCK_TIP: &str = "Unlock Cloak first";
+const CLOUD_TIP: &str = "Turn on Cloud in Settings first";
+const BUSY_TIP: &str = "Wait for the current action to finish";
 
 #[derive(Debug, Clone)]
 pub enum AntCmd {
@@ -50,10 +56,11 @@ pub enum AntCmd {
     SetFreeQuota(u32),
     ProvisionColonyWorker,
     OpenColonyRecovery,
+    ToggleColonySetup,
+    ToggleUseAdvanced,
     PlainAct(&'static str),
     BuyerStart(bool),
     WithAmount(&'static str),
-    Propose(&'static str, String),
     CopyPayout(String),
     CopyCliInstall(String),
     CopyText(&'static str, String),
@@ -61,6 +68,52 @@ pub enum AntCmd {
     SelectX402Wallet(String),
     OpenPrivateFunds,
     RefreshRuntime,
+}
+
+impl AntCmd {
+    fn id_label(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::OpenTorSettings => ("antseed-tor-settings", "Open Settings…"),
+            Self::CheckBuyer => ("antseed-check-buyer", "Check Buyer"),
+            Self::BrowseFree => ("antseed-browse-free-cta", "Browse free offers"),
+            Self::OpenColonyRecovery => ("antseed-colony-key-missing", "Open Recovery…"),
+            Self::OpenPrivateFunds => ("antseed-open-private-funds", "Open Private Funds"),
+            Self::CopyPayout(_) => ("antseed-colony-copy-payout", "Copy Code"),
+            Self::CopyCliInstall(_) => ("antseed-copy-cli-install", "Copy Install Command"),
+            Self::CopyText(..) => ("antseed-copy-agent-skill", "Copy Agent Setup"),
+            Self::SetFundingMethod(0) => ("antseed-dep-topup-x402", "Top Up via x402"),
+            Self::SetFundingMethod(1) => ("antseed-dep-topup-qr", "Base USDC QR"),
+            Self::SetFreeOnly(false) => ("antseed-net-filter-0", "All offers"),
+            Self::SetFreeOnly(true) => ("antseed-net-filter-1", "Browse free offers"),
+            Self::WithAmount("buyer_withdraw") => ("antseed-buyer-withdraw", "Withdraw USDC…"),
+            Self::PlainAct("gateway_stop") => ("antseed-gateway-stop-live", "Stop Gateway"),
+            Self::PlainAct("gateway_bootstrap") => {
+                ("antseed-gateway-bootstrap-rt", "Enable Gateway")
+            }
+            Self::PlainAct("buyer_stop") => ("antseed-buyer-stop-live", "Stop Buyer"),
+            Self::PlainAct("authorize_self") => ("antseed-buyer-authorize", "Allow Withdrawals"),
+            Self::PlainAct("seller_stop") => ("antseed-seller-stop-live", "Stop Seller"),
+            Self::PlainAct("seller_start") => ("antseed-seller-start-live", "Start Seller"),
+            Self::PlainAct("seller_register") => {
+                ("antseed-seller-register-live", "Register Seller")
+            }
+            _ => ("antseed-action", "Action"),
+        }
+    }
+
+    fn btn(self, st: ViewBtn, why: Option<&str>) -> ViewAction<Self> {
+        let (id, lbl) = self.id_label();
+        act(id, lbl, st, why, self)
+    }
+    fn ghost(self, why: Option<&str>) -> ViewAction<Self> {
+        self.btn(ViewBtn::Ghost, why)
+    }
+    fn primary(self, why: Option<&str>) -> ViewAction<Self> {
+        self.btn(ViewBtn::Primary, why)
+    }
+    fn seg(self, on: bool, why: Option<&str>) -> ViewAction<Self> {
+        self.btn(ViewBtn::Segment(on), why)
+    }
 }
 
 pub struct AntseedRuntimeView<'a> {
@@ -112,6 +165,8 @@ pub struct AntseedViewInput<'a> {
     pub net_profile: bool,
     pub os_name: &'a str,
     pub show_diagnostics: bool,
+    pub colony_setup_expanded: bool,
+    pub use_advanced_open: bool,
     pub funding_method: u8,
     pub selected_x402_wallet: Option<&'a str>,
     pub via_tor: bool,
@@ -142,12 +197,93 @@ pub struct AntseedViewInput<'a> {
     pub last_payout_code: Option<&'a str>,
 }
 
+struct ColonyFacts<'a> {
+    is_mac: bool,
+    phase: &'a str,
+    running: bool,
+    paused: bool,
+    plan: Option<&'a ColonyPlan>,
+    plan_ok: bool,
+    model_ok: bool,
+    free_needed: bool,
+    worker_ready: bool,
+    worker_addr: Option<&'a str>,
+    cur_model: Option<&'a str>,
+}
+
 impl AntseedViewInput<'_> {
     pub fn buyer_verified_launch(&self) -> bool {
         self.runtime
             .as_ref()
             .is_some_and(|r| r.buyer_owned && r.buyer_require_verifier)
     }
+
+    fn colony_facts(&self) -> ColonyFacts<'_> {
+        let (h, rt) = (&self.hro.health, self.runtime.as_ref());
+        let phase = rt.map_or(h.colony_phase.as_str(), |r| r.colony_phase);
+        let plan = rt.map(|x| x.colony_plan);
+        ColonyFacts {
+            is_mac: self.os_name == "macos",
+            phase,
+            running: colony_is_active_phase(phase),
+            paused: phase == "paused",
+            plan,
+            plan_ok: rt.map_or(h.colony_plan_ready, |r| r.colony_plan_ready),
+            model_ok: plan.is_some_and(|pl| pl.local_model_problem().is_none()),
+            free_needed: h.colony_free_limit_needed
+                || rt.is_some_and(|x| x.colony_free_limit_needed),
+            worker_ready: rt.is_some_and(|x| x.colony_worker_ready),
+            worker_addr: rt.and_then(|x| x.colony_worker_address).or(self
+                .ledger
+                .settlement
+                .worker_address
+                .as_deref()),
+            cur_model: plan.map(|pl| pl.model_id.trim()).filter(|m| !m.is_empty()),
+        }
+    }
+}
+
+/// Type-safe action builders: `why == Some(reason)` disables the control with a hover explanation.
+fn act(
+    id: impl Into<String>,
+    lbl: impl Into<String>,
+    st: ViewBtn,
+    why: Option<&str>,
+    cmd: AntCmd,
+) -> ViewAction<AntCmd> {
+    ViewAction::new(id, lbl, st, why.is_some(), cmd).maybe_disabled_reason(why)
+}
+fn g(
+    id: impl Into<String>,
+    lbl: impl Into<String>,
+    why: Option<&str>,
+    cmd: AntCmd,
+) -> ViewAction<AntCmd> {
+    act(id, lbl, ViewBtn::Ghost, why, cmd)
+}
+fn pr(
+    id: impl Into<String>,
+    lbl: impl Into<String>,
+    why: Option<&str>,
+    cmd: AntCmd,
+) -> ViewAction<AntCmd> {
+    act(id, lbl, ViewBtn::Primary, why, cmd)
+}
+fn seg(
+    id: impl Into<String>,
+    lbl: impl Into<String>,
+    on: bool,
+    why: Option<&str>,
+    cmd: AntCmd,
+) -> ViewAction<AntCmd> {
+    act(id, lbl, ViewBtn::Segment(on), why, cmd)
+}
+
+fn pban(p: &mut ViewPage<AntCmd>, tone: ViewTone, title: &str, body: impl Into<String>) {
+    p.banner(None, tone, title, Some(body.into()), Vec::new());
+}
+fn rban(r: &mut ViewRows<AntCmd>, tone: ViewTone, title: &str, body: impl Into<String>) {
+    r.banner(None, tone, title, Some(body.into()), Vec::new());
 }
 
 fn os_label(os: &str) -> &'static str {
@@ -157,6 +293,67 @@ fn os_label(os: &str) -> &'static str {
         "macos" => "macOS",
         _ => "this OS",
     }
+}
+
+fn title_case_phase(phase: &str) -> String {
+    match phase.trim() {
+        "" | "off" => "Off".into(),
+        "stop_unconfirmed" => "Stopping".into(),
+        s => {
+            let mut cs = s.chars();
+            cs.next().map_or_else(
+                || "Idle".into(),
+                |f| format!("{}{}", f.to_uppercase(), cs.as_str().replace('_', " ")),
+            )
+        }
+    }
+}
+
+fn friendly_model(id: &str) -> String {
+    let t = id.trim();
+    if t.is_empty() {
+        return "Local Model".into();
+    }
+    if t.eq_ignore_ascii_case("small-lead-gguf-grammar") {
+        return "Starter Local Model".into();
+    }
+    end_truncate(
+        t.strip_suffix("-gguf-grammar")
+            .or_else(|| t.strip_suffix("-gguf"))
+            .unwrap_or(t),
+        28,
+    )
+}
+
+fn short_chain(chain_label: &str) -> &str {
+    chain_label
+        .split('(')
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Base")
+}
+
+fn net_why(locked: bool, net_ok: bool, busy: bool) -> Option<&'static str> {
+    if locked {
+        Some(UNLOCK_TIP)
+    } else if !net_ok {
+        Some(CLOUD_TIP)
+    } else if busy {
+        Some(BUSY_TIP)
+    } else {
+        None
+    }
+}
+
+fn ledger_breakdown(st: &AntseedDurableSettlement) -> String {
+    format!(
+        "Pending {} · Today {} · 7d {} · All-time {}",
+        format_usd_micros(st.pending_channel_micro_usd),
+        format_usd_micros(st.pool_est_today_micro_usd),
+        format_usd_micros(st.pool_est_7d_micro_usd),
+        format_usd_micros(st.pool_est_total_micro_usd),
+    )
 }
 
 fn note_row(rows: &mut ViewRows<AntCmd>, note: Option<&(bool, String)>) {
@@ -170,47 +367,174 @@ fn note_row(rows: &mut ViewRows<AntCmd>, note: Option<&(bool, String)>) {
     }
 }
 
-fn propose_row(
-    rows: &mut ViewRows<AntCmd>,
-    id: &str,
-    label: &str,
-    act: &'static str,
-    title: &str,
-    step: Option<String>,
-    dis: bool,
-) {
-    let detail = step.unwrap_or_else(|| "Requires owner approval.".into());
-    rows.act(
-        title,
-        detail,
-        ViewAction::primary(id, label, dis, AntCmd::Propose(act, title.into())),
+pub struct ColonyHeroState {
+    pub checked: bool,
+    pub disabled: bool,
+    pub disabled_reason: Option<String>,
+    pub toggle_action: &'static str,
+    pub running: bool,
+    pub paused: bool,
+    pub subtitle: String,
+    pub help: &'static str,
+    pub pause_disabled: bool,
+    pub pause_disabled_reason: Option<String>,
+}
+
+pub fn colony_is_active_phase(phase: &str) -> bool {
+    matches!(
+        phase,
+        "starting"
+            | "connecting"
+            | "waiting"
+            | "sharing"
+            | "paused"
+            | "retrying"
+            | "stop_unconfirmed"
+    )
+}
+
+pub fn colony_hero_state(i: &AntseedViewInput<'_>) -> ColonyHeroState {
+    let (h, rt, f, busy) = (
+        &i.hro.health,
+        i.runtime.as_ref(),
+        i.colony_facts(),
+        i.action_busy,
     );
+    let mdl = f
+        .cur_model
+        .map_or_else(|| "your local model".into(), friendly_model);
+    let (subtitle, reason): (String, Option<&'static str>) = if f.running {
+        let sub = match f.phase {
+            "sharing" => format!("Serving encrypted requests with {mdl}."),
+            "paused" => "Paused — resume to accept requests again, or switch off to stop.".into(),
+            "stop_unconfirmed" => "Waiting for Colony worker to finish stopping…".into(),
+            _ => rt
+                .and_then(|r| r.colony_last_message)
+                .map_or_else(|| "Connecting to Colony pool…".into(), str::to_owned),
+        };
+        let why = if f.phase == "stop_unconfirmed" {
+            Some("Waiting for Colony worker to finish stopping")
+        } else {
+            busy.then_some(BUSY_TIP)
+        };
+        (sub, why)
+    } else if i.locked {
+        (
+            "Unlock Cloak to manage Colony serving.".into(),
+            Some(UNLOCK_TIP),
+        )
+    } else if i.runtime_busy && rt.is_none() {
+        (
+            "Checking Colony status…".into(),
+            Some("Checking Colony status"),
+        )
+    } else if !i.net_ok {
+        (
+            "Cloud connections are off in Settings. Turn on Cloud to serve.".into(),
+            Some(CLOUD_TIP),
+        )
+    } else if h.external_colony_running {
+        (
+            "Quit the standalone Antseed Colony app in the menu bar to serve from Cloak.".into(),
+            Some("Quit the standalone Antseed Colony app first"),
+        )
+    } else if h.host_high_thermal {
+        (
+            "Waiting for your Mac to cool down before starting Colony serving.".into(),
+            Some("Waiting for your Mac to cool down"),
+        )
+    } else if !f.is_mac {
+        (
+            format!(
+                "Colony serving requires macOS. On {}, browse offers in Network or Use.",
+                os_label(i.os_name)
+            ),
+            Some("Colony serving requires macOS"),
+        )
+    } else if !f.plan_ok {
+        (
+            "Step 1: Import a Colony Join file below to turn serving on.".into(),
+            Some("Import a Colony Join file below first"),
+        )
+    } else if !f.model_ok {
+        let sub = if i.installed_models == 0 {
+            "Step 2: Install a local model in Local Models, then select it below."
+        } else {
+            "Step 2: Choose a local model below to turn serving on."
+        };
+        (sub.into(), Some("Choose a local model below first"))
+    } else if f.free_needed {
+        (
+            "Set the Free hourly limit above Off below to serve this Free pool.".into(),
+            Some("Set the Free hourly limit above Off below"),
+        )
+    } else {
+        let sub = if f.worker_ready {
+            format!("Ready to serve {mdl}. Switch on to start.")
+        } else {
+            format!("Ready — switch on to create your payout key and serve {mdl}.")
+        };
+        (sub, busy.then_some(BUSY_TIP))
+    };
+
+    let pause_why = if f.paused {
+        net_why(i.locked, i.net_ok, busy)
+    } else if busy {
+        Some(BUSY_TIP)
+    } else if f.phase != "sharing" {
+        Some("Available once Colony is actively sharing")
+    } else {
+        None
+    };
+    ColonyHeroState {
+        checked: f.running,
+        disabled: reason.is_some(),
+        disabled_reason: reason.map(str::to_owned),
+        toggle_action: if f.running {
+            "colony_stop"
+        } else {
+            "colony_start_paid"
+        },
+        running: f.running,
+        paused: f.paused,
+        subtitle,
+        help: concat!(
+            "Buyer requests are encrypted end-to-end to your Mac (no hardware enclave). ",
+            "Colony pauses automatically if Cloak needs memory for local chat."
+        ),
+        pause_disabled: pause_why.is_some(),
+        pause_disabled_reason: pause_why.map(str::to_owned),
+    }
 }
 
 fn settlement_meta(i: &AntseedViewInput<'_>) -> (String, &'static str, String) {
     let st = &i.ledger.settlement;
-    let settled = format_usd_micros(st.settled_claimable_micro_usd);
-    let verified = if st.pool_contract_verified
+    let ver = if st.pool_contract_verified
         || i.runtime.as_ref().is_some_and(|r| r.colony_pool_verified)
     {
         "Verified pool"
     } else {
         "Unverified pool"
     };
-    let payout = st
+    let pay = st
         .short_payout_wallet()
         .map_or_else(|| "Payout unlinked".into(), |w| format!("Payout {w}"));
-    (settled, verified, payout)
+    (format_usd_micros(st.settled_claimable_micro_usd), ver, pay)
 }
 
 pub fn antseed_overview_summary(
     i: &AntseedViewInput<'_>,
-) -> (&'static str, ViewTone, [(&'static str, String); 4]) {
+) -> (
+    &'static str,
+    ViewTone,
+    [(&'static str, String, Option<String>); 4],
+) {
     if i.locked {
-        let locked = ["Colony", "Verifier", "Models", "Claimable"].map(|k| (k, "Locked".into()));
+        let locked = ["Colony", "Verifier", "Models", "Claimable"]
+            .map(|k| (k, "Locked".into(), Some("Unlock Cloak to view".into())));
         return ("Locked", ViewTone::SecurityOrange, locked);
     }
-    let (h, rt, is_mac) = (&i.hro.health, i.runtime.as_ref(), i.os_name == "macos");
+    let (h, f) = (&i.hro.health, i.colony_facts());
     let (b, s, c) = antseed_activity(h);
     let posture = serving_posture_summary_from_health(h, i.net_ok, false).0;
     let (status, tone) = if !i.net_ok {
@@ -222,52 +546,99 @@ pub fn antseed_overview_summary(
         || matches!(h.colony_phase.as_str(), "failed" | "stop_unconfirmed")
     {
         (posture, ViewTone::ErrorRed)
-    } else if !is_mac && !matches!(h.colony_phase.as_str(), "stopping" | "paused") {
+    } else if !f.is_mac && !matches!(h.colony_phase.as_str(), "stopping" | "paused") {
         ("Stopped", ViewTone::Neutral)
     } else {
         (posture, ViewTone::Neutral)
-    };
-    let phase = rt.map_or(h.colony_phase.as_str(), |r| r.colony_phase);
-    let colony = if !matches!(phase, "" | "off" | "idle" | "stopped") {
-        phase.replace('_', " ")
-    } else if h.external_colony_running {
-        "External".into()
-    } else if !is_mac {
-        "macOS only".into()
-    } else if rt.map_or(h.colony_plan_ready, |r| r.colony_plan_ready) && i.installed_models > 0 {
-        "Ready".into()
-    } else {
-        "Idle".into()
     };
     let models = if i.ledger.sessions.is_empty() {
         format!("{} ready", i.installed_models)
     } else {
         plural(i.ledger.sessions.len(), "session", "sessions")
     };
-    let verifier = verifier_cockpit_summary(i.hro.verifier.as_ref(), i.require_verifier).0;
-    let claim = format_usd_micros(i.ledger.settlement.settled_claimable_micro_usd);
-    (
-        status,
-        tone,
+    let m_cnt = plural(i.installed_models, "local model", "local models");
+    let model_tip = f.cur_model.map_or_else(
+        || format!("{m_cnt} installed on this Mac"),
+        |m| format!("{m_cnt} installed · Colony bound to {m}"),
+    );
+    let (settled, ver_pool, pay_status) = settlement_meta(i);
+    let st = &i.ledger.settlement;
+    let claim_tip = format!(
+        "Settled on {} · {ver_pool} · {pay_status}",
+        st.chain_label()
+    );
+    let chips = if i.nav.active_sub_tab == AntseedSubTab::Colony {
+        let (pool_val, pool_tip) = match f.plan.filter(|pl| !pl.pool.trim().is_empty()) {
+            Some(pl) => {
+                let svc = pl.service.trim();
+                let val = if svc.is_empty() {
+                    "Pool set".into()
+                } else {
+                    end_truncate(svc, 20)
+                };
+                (
+                    val,
+                    format!(
+                        "Pool {} · Service {}",
+                        pl.pool.trim(),
+                        non_empty(&pl.service, "unset")
+                    ),
+                )
+            }
+            None => (
+                "Not set".into(),
+                "Import a Colony Join file below to connect to a pool.".into(),
+            ),
+        };
         [
-            ("Colony", colony),
-            ("Verifier", verifier.into()),
-            ("Models", models),
-            ("Claimable", format!("{claim} USDC")),
-        ],
-    )
+            ("Pool", pool_val, Some(pool_tip)),
+            ("Models", models, Some(model_tip)),
+            (
+                "Est. today",
+                format_usd_micros(st.pool_est_today_micro_usd),
+                Some(ledger_breakdown(st)),
+            ),
+            ("Claimable", format!("{settled} USDC"), Some(claim_tip)),
+        ]
+    } else {
+        let colony = if !matches!(f.phase, "" | "off" | "idle" | "stopped") {
+            title_case_phase(f.phase)
+        } else if h.external_colony_running {
+            "External".into()
+        } else if !f.is_mac {
+            "macOS only".into()
+        } else if f.plan_ok && i.installed_models > 0 {
+            "Ready".into()
+        } else {
+            "Idle".into()
+        };
+        let (ver_lbl, ver_detail) =
+            verifier_cockpit_summary(i.hro.verifier.as_ref(), i.require_verifier);
+        [
+            (
+                "Colony",
+                colony,
+                Some(format!(
+                    "Colony worker status: {}",
+                    title_case_phase(f.phase)
+                )),
+            ),
+            ("Verifier", ver_lbl.into(), Some(ver_detail)),
+            ("Models", models, Some(model_tip)),
+            ("Claimable", format!("{settled} USDC"), Some(claim_tip)),
+        ]
+    };
+    (status, tone, chips)
 }
 
 pub fn build_antseed_cockpit_blocks(i: &AntseedViewInput<'_>) -> Vec<ViewBlock<AntCmd>> {
     let mut p = ViewPage::default();
-    let dis = !i.net_ok || i.locked;
     if let Some(err) = &i.hro.error {
-        p.banner(
-            None,
+        pban(
+            &mut p,
             ViewTone::Neutral,
             "Antseed status issue",
-            Some(err.clone()),
-            Vec::new(),
+            err.clone(),
         );
     }
     p.slot(SLOT_HANDOFFS);
@@ -278,21 +649,18 @@ pub fn build_antseed_cockpit_blocks(i: &AntseedViewInput<'_>) -> Vec<ViewBlock<A
             .map(|&(t, l)| (l.into(), t == i.nav.active_sub_tab, AntCmd::Tab(t)))
             .collect(),
     );
-
     if i.action_busy {
         p.banner(None, ViewTone::InfoBlue, "Working…", None, Vec::new());
     } else if i.action_note.is_some() {
         p.rows("antseed-action-result", |r| note_row(r, i.action_note));
     }
-
     match i.nav.active_sub_tab {
-        AntseedSubTab::Colony => build_colony_tab(&mut p, i, dis),
+        AntseedSubTab::Colony => build_colony_tab(&mut p, i),
         AntseedSubTab::Network => build_network_tab(&mut p, i),
-        AntseedSubTab::Use => build_use_tab(&mut p, i, dis),
-        AntseedSubTab::Serve => build_serve_tab(&mut p, i, dis),
-        AntseedSubTab::Ants => build_ants_tab(&mut p, i, dis),
+        AntseedSubTab::Use => build_use_tab(&mut p, i),
+        AntseedSubTab::Serve => build_serve_tab(&mut p, i),
+        AntseedSubTab::Ants => build_ants_tab(&mut p, i),
     }
-
     if i.show_diagnostics {
         build_diagnostics_section(&mut p, i);
     }
@@ -302,27 +670,19 @@ pub fn build_antseed_cockpit_blocks(i: &AntseedViewInput<'_>) -> Vec<ViewBlock<A
 fn build_diagnostics_section(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>) {
     p.sec("antseed-health-group", Some("Technical Details"), None, |r| {
         if i.locked {
-            r.kv(
-                "Runtime Health",
-                "Unlock Cloak to inspect live worker, host, and settlement details.",
-                "Locked",
-            );
+            r.kv("Runtime Health", "Unlock Cloak to inspect live worker, host, and settlement details.", "Locked");
         } else {
-            let (h, rt, st) = (&i.hro.health, i.runtime.as_ref(), &i.ledger.settlement);
-            let phase = rt.map_or(h.colony_phase.as_str(), |r| r.colony_phase);
+            let (h, rt, st, f) = (&i.hro.health, i.runtime.as_ref(), &i.ledger.settlement, i.colony_facts());
             let mem = rt
                 .and_then(|r| r.colony_memory_lease_bytes)
                 .or(h.colony_memory_lease_bytes)
                 .or_else(|| i.ledger.sessions.first().and_then(|x| x.memory_lease_bytes))
                 .map_or_else(|| "no lease".into(), |b| format!("{} lease", format_bytes(b)));
             let (settled, ver, pay) = settlement_meta(i);
-            let (gate_val, gate_pre) = if i.os_name == "macos" {
-                (phase.replace('_', " "), "")
+            let (gate_val, gate_pre) = if f.is_mac {
+                (f.phase.replace('_', " "), "")
             } else {
-                (
-                    format!("Gated on {}", os_label(i.os_name)),
-                    "Gated pending sandbox confinement & drain-stop · ",
-                )
+                (format!("Gated on {}", os_label(i.os_name)), "Gated pending sandbox confinement & drain-stop · ")
             };
             let cli = if h.tool_installed { "installed" } else { "missing" };
             let pwr = if h.host_on_battery { "battery" } else { "plugged in" };
@@ -330,8 +690,9 @@ fn build_diagnostics_section(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>)
             r.kv(
                 "Runtime & Host",
                 format!(
-                    "{gate_pre}Colony {phase} · Buyer {} · Seller {} · Yield {} · \
-                     CLI {cli} · {pwr}, {therm} · {mem} · {} local, {} downloaded",
+                    "{gate_pre}Colony {} · Buyer {} · Seller {} · Yield {} · CLI {cli} · {pwr}, {therm} · {mem} · \
+                     {} local, {} downloaded",
+                    f.phase,
                     rt.map_or(h.buyer_state.as_str(), |r| r.buyer_state),
                     rt.map_or(h.seller_state.as_str(), |r| r.seller_state),
                     h.serving_yield_state,
@@ -342,249 +703,317 @@ fn build_diagnostics_section(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>)
             )
             .kv(
                 "Settlement Ledger",
-                format!(
-                    "Pending {} · Est. today {}, 7d {}, all-time {} · {ver} ({}) · {pay}",
-                    format_usd_micros(st.pending_channel_micro_usd),
-                    format_usd_micros(st.pool_est_today_micro_usd),
-                    format_usd_micros(st.pool_est_7d_micro_usd),
-                    format_usd_micros(st.pool_est_total_micro_usd),
-                    st.chain_label(),
-                ),
+                format!("{} · {ver} ({}) · {pay}", ledger_breakdown(st), st.chain_label()),
                 format!("{settled} USDC"),
             );
         }
         r.kv(
             "Privacy Boundary",
-            "Colony uses P-256 E2EE to your local engine (no GPU TEE witness); buyer requests pass through Privacy Shield.",
-            "Plane-A isolated",
+            concat!(
+                "Colony encrypts buyer requests end-to-end to your local model ",
+                "(no hardware enclave); buyer requests pass through Privacy Shield."
+            ),
+            "E2EE · Local GPU",
         )
         .mono(
             "antseed-diagnostics-mcp",
-            format!(
-                "MCP Read: {}\nMCP Approval: {}",
-                ANTSEED_MCP_READ_TOOLS.join(", "),
-                ANTSEED_MCP_PROPOSE_TOOLS.join(", ")
-            ),
+            format!("MCP Read: {}\nMCP Approval: {}", ANTSEED_MCP_READ_TOOLS.join(", "), ANTSEED_MCP_PROPOSE_TOOLS.join(", ")),
         );
     });
 }
 
-fn build_colony_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) {
-    let (h, rt, busy) = (&i.hro.health, i.runtime.as_ref(), i.action_busy);
-    let (is_mac, os) = (i.os_name == "macos", os_label(i.os_name));
-    let phase = rt.map_or(h.colony_phase.as_str(), |r| r.colony_phase);
-    let plan_ok = rt.map_or(h.colony_plan_ready, |r| r.colony_plan_ready);
-
-    if !is_mac {
+fn build_colony_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>) {
+    let (h, rt, f, busy) = (
+        &i.hro.health,
+        i.runtime.as_ref(),
+        i.colony_facts(),
+        i.action_busy,
+    );
+    if !f.is_mac {
         p.banner(
             Some("antseed-colony-platform-notice"),
             ViewTone::Neutral,
             "Colony hosting requires macOS",
-            Some(format!("On {os}, browse offers or prepare a join plan.")),
-            vec![ViewAction::ghost(
+            Some(format!(
+                "On {}, browse offers or prepare a join plan.",
+                os_label(i.os_name)
+            )),
+            vec![g(
                 "antseed-colony-open-network",
                 "Browse Network",
-                false,
+                None,
                 AntCmd::Tab(AntseedSubTab::Network),
             )],
         );
     }
+    for msg in [
+        h.external_colony_running.then_some(concat!(
+            "Quit the standalone Antseed Colony app in the menu bar ",
+            "before starting Cloak’s built-in worker."
+        )),
+        (f.is_mac && h.host_high_thermal).then_some(
+            "Your Mac is running warm. Colony serving stays paused until it cools down.",
+        ),
+        f.free_needed
+            .then_some("Set the Free hourly limit above Off to serve this Free pool."),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        pban(p, ViewTone::SecurityOrange, "Action needed", msg);
+    }
 
-    p.rows("antseed-colony-group", |r| {
-        let step = i.hro.colony_step.as_deref().map(str::trim);
-        if is_mac && let Some(step) = step.filter(|s| !s.is_empty()) {
-            r.kv("Colony Status", step, phase.replace('_', " "));
-        }
-        if let Some(m) = rt.and_then(|x| x.colony_last_message) {
-            r.kv("Live Worker Status", m, phase);
-        }
-        let warns = [
-            h.external_colony_running.then_some(
-                "Quit the standalone Antseed Colony app before starting Cloak’s built-in worker.",
-            ),
-            (is_mac && h.host_high_thermal).then_some(
-                "Device is running hot. Colony start stays paused until thermals normalize.",
-            ),
-            (h.colony_free_limit_needed || rt.is_some_and(|x| x.colony_free_limit_needed))
-                .then_some("Set Free requests/hr above 0 for the Free pool."),
-        ];
-        for msg in warns.into_iter().flatten() {
-            r.banner(
-                None,
-                ViewTone::SecurityOrange,
-                "Colony",
-                Some(msg.into()),
-                Vec::new(),
+    let setup_ok = f.plan_ok && f.model_ok && f.worker_ready;
+    let why = net_why(i.locked, i.net_ok, busy);
+    let bid = i.first_installed_model_id.unwrap_or("qwen3.5-9b");
+    let cur_free = f.plan.map_or(0, |pl| pl.free_per_hour);
+    let free_lbl = if cur_free == 0 {
+        "Off".to_owned()
+    } else {
+        format!("{cur_free}/hr")
+    };
+    let populate_setup = |r: &mut ViewRows<AntCmd>| {
+        if !setup_ok {
+            let st_m = if f.model_ok {
+                2
+            } else if f.plan_ok {
+                1
+            } else {
+                0
+            };
+            let st_k = if f.worker_ready {
+                2
+            } else if f.plan_ok && f.model_ok {
+                1
+            } else {
+                0
+            };
+            r.steps(
+                "antseed-colony-steps",
+                [
+                    ("1. Pool join", if f.plan_ok { 2 } else { 1 }),
+                    ("2. Local model", st_m),
+                    ("3. Payout key", st_k),
+                ],
             );
         }
-        let plan = rt.map(|x| x.colony_plan);
-        let psum = match plan {
-            Some(pl) if !pl.pool.trim().is_empty() => format!(
-                "Pool {} · Service {} · Local {} ({}) · Free {}/hr",
-                end_truncate(pl.pool.trim(), 36),
-                non_empty(&pl.service, "unset"),
-                non_empty(&pl.model_id, "unset"),
-                non_empty(&pl.local_base_url, "no loopback URL"),
-                pl.free_per_hour
+        let (join_det, join_lbl, join_st, join_help) = match f.plan {
+            Some(pl) if !pl.pool.trim().is_empty() => {
+                let target = if pl.service.trim().is_empty() {
+                    end_truncate(pl.pool.trim(), 34)
+                } else {
+                    pl.service.trim().to_owned()
+                };
+                (
+                    format!("Connected to {target}"),
+                    "Change Join File…",
+                    ViewBtn::Ghost,
+                    format!(
+                        "Pool: {} · Service: {}. Cloak parses join flags as plain data and never runs the script.",
+                        pl.pool.trim(),
+                        non_empty(&pl.service, "unset")
+                    ),
+                )
+            }
+            _ => (
+                "Import a .command or .zip Join file, or paste a pool URL below.".into(),
+                "Import Join File…",
+                ViewBtn::Primary,
+                "Cloak reads the pool address and service name as plain text without executing the .command script.".into(),
             ),
-            _ => "Import a Colony Join (.command or .zip) file or paste flags below. Parsed as data only."
-                .into(),
         };
         r.act(
-            "Colony Join Plan",
-            psum,
-            ViewAction::ghost(
+            "Pool Join File",
+            join_det,
+            act(
                 "antseed-colony-pick-join",
-                "Import Join (.command / .zip)…",
-                dis || busy,
+                join_lbl,
+                join_st,
+                why,
                 AntCmd::PickJoinFile,
             ),
-        );
+        )
+        .with_help(join_help);
         r.slot(SLOT_COLONY_JOIN_INPUT);
-        let bid = i.first_installed_model_id.unwrap_or("qwen3.5-9b");
-        let cur_free = plan.map_or(0, |pl| pl.free_per_hour);
-        let mut q_acts = vec![ViewAction::ghost(
-            "antseed-colony-bind-local",
-            format!("Use Local ({})", end_truncate(bid, 24)),
-            dis || busy,
-            AntCmd::BindLocalModel(bid.into()),
-        )];
-        for q in [0u32, 10, 30, 60] {
-            q_acts.push(ViewAction::active(
+        let (m_det, m_help) = match f.cur_model {
+            Some(m) => (
+                format!("Serving {} · Free limit: {free_lbl}", friendly_model(m)),
+                format!(
+                    "Bound model ID: {m}. Free limit caps unpaid requests per hour on Free pools."
+                ),
+            ),
+            None => (
+                "Choose an installed local model and optional hourly free limit.".into(),
+                format!(
+                    "Quick-bind uses installed model `{bid}`. Free limit caps unpaid requests per hour."
+                ),
+            ),
+        };
+        let bind_st = if f.plan_ok && !f.model_ok {
+            ViewBtn::Primary
+        } else {
+            ViewBtn::Ghost
+        };
+        let mut q_acts = vec![
+            act(
+                "antseed-colony-bind-local",
+                format!("Use {}", friendly_model(bid)),
+                bind_st,
+                why,
+                AntCmd::BindLocalModel(bid.into()),
+            )
+            .with_tooltip(format!("Bind local model `{bid}`")),
+        ];
+        for (q, lbl) in [(0u32, "Off"), (10, "10/hr"), (30, "30/hr"), (60, "60/hr")] {
+            q_acts.push(seg(
                 format!("antseed-colony-free-{q}"),
-                format!("Free {q}/hr"),
+                lbl,
                 cur_free == q,
-                dis || busy,
+                why,
                 AntCmd::SetFreeQuota(q),
             ));
         }
-        r.acts(
-            "Local Model & Free Quota",
-            "Choose an installed local model and hourly free-pool limit.",
-            q_acts,
+        r.acts("Local Model & Free Limit", m_det, q_acts)
+            .with_help(m_help);
+    };
+
+    if setup_ok {
+        let svc = f.plan.map_or("Pool connected", |pl| {
+            non_empty(&pl.service, "Pool connected")
+        });
+        let mdl = f
+            .cur_model
+            .map_or_else(|| "Model ready".into(), friendly_model);
+        p.disclosure(
+            "antseed-colony-setup-disclosure",
+            "Setup",
+            Some(format!("Connected · {svc} · {mdl} · Free: {free_lbl}")),
+            i.colony_setup_expanded,
+            AntCmd::ToggleColonySetup,
+            populate_setup,
         );
-        let running = matches!(
-            phase,
-            "connecting" | "waiting" | "sharing" | "paused" | "retrying"
+    } else {
+        p.sec(
+            "antseed-colony-group",
+            Some("Setup"),
+            Some("Connect a pool and choose which local model to share.".into()),
+            populate_setup,
         );
-        let unsafe_st = !is_mac || h.external_colony_running || h.host_high_thermal;
-        let ctrl_acts = if running {
-            let paused = phase == "paused";
-            let (id, lbl, d, act) = if paused {
+    }
+
+    p.sec(
+        "antseed-colony-payouts-group",
+        Some("Earnings & Payouts"),
+        Some("Manage your worker key and link a Base wallet for payouts.".into()),
+        |r| {
+            let key_why = if i.locked {
+                Some(UNLOCK_TIP)
+            } else if busy {
+                Some(BUSY_TIP)
+            } else {
+                None
+            };
+            if f.worker_ready {
+                let lbl = f
+                    .worker_addr
+                    .map_or_else(|| "Saved on this Mac".into(), |a| middle_truncate(a, 18));
+                r.act(
+                    "Payout Key",
+                    format!("Worker key {lbl}"),
+                    g(
+                        "antseed-colony-backup-key",
+                        "Back Up Key…",
+                        key_why,
+                        AntCmd::ProvisionColonyWorker,
+                    ),
+                )
+                .with_help(
+                    "Stored in Cloak’s OS-sealed vault and used to sign payout links to Base.",
+                );
+            } else if rt.is_some() && f.worker_addr.is_some() {
+                r.act(
+                    "Payout Key",
+                    "Saved key not found on this Mac. Restore from your backup.",
+                    AntCmd::OpenColonyRecovery.ghost(key_why),
+                )
+                .with_help("Restore your backed-up worker key to resume claiming payouts on Base.");
+            } else if rt.is_some() {
+                let st = if f.plan_ok && f.model_ok {
+                    ViewBtn::Primary
+                } else {
+                    ViewBtn::Ghost
+                };
+                r.act(
+                    "Payout Key",
+                    "Create and back up a worker key to receive payouts.",
+                    act(
+                        "antseed-colony-create-key",
+                        "Create & Back Up…",
+                        st,
+                        key_why,
+                        AntCmd::ProvisionColonyWorker,
+                    ),
+                )
+                .with_help(
+                    "Creates an isolated worker signing key in Cloak’s encrypted vault for Base.",
+                );
+            }
+            let (earn_det, earn_val, earn_help) = if i.locked {
                 (
-                    "antseed-colony-resume",
-                    "Resume Colony",
-                    dis || busy,
-                    "colony_resume",
+                    "Unlock Cloak to inspect earnings and payout status.".into(),
+                    "Locked".into(),
+                    "Unlock Cloak to read settled earnings.".into(),
                 )
             } else {
-                ("antseed-colony-pause", "Pause Colony", busy, "colony_pause")
+                let (settled, ver_s, pay_s) = settlement_meta(i);
+                let st = &i.ledger.settlement;
+                (
+                    format!(
+                        "Est. today {} · {pay_s} · {ver_s} ({})",
+                        format_usd_micros(st.pool_est_today_micro_usd),
+                        short_chain(&st.chain_label())
+                    ),
+                    format!("{settled} USDC"),
+                    format!("{} · Network: {}", ledger_breakdown(st), st.chain_label()),
+                )
             };
-            vec![
-                ViewAction::active(id, lbl, paused, d, AntCmd::PlainAct(act)),
-                ViewAction::ghost(
-                    "antseed-colony-stop",
-                    "Stop Colony",
-                    busy,
-                    AntCmd::PlainAct("colony_stop"),
-                ),
-            ]
-        } else {
-            vec![ViewAction::primary(
-                "antseed-colony-start-live",
-                "Start Colony",
-                dis || busy || unsafe_st || !plan_ok,
-                AntCmd::PlainAct("colony_start_paid"),
-            )]
-        };
-        let worker_ready = rt.is_some_and(|x| x.colony_worker_ready);
-        let worker_addr = rt
-            .and_then(|x| x.colony_worker_address)
-            .or(i.ledger.settlement.worker_address.as_deref());
-        let disabled = i.locked || busy;
-        if worker_ready {
-            let label = worker_addr.map_or_else(|| "Saved here".into(), |a| middle_truncate(a, 18));
-            r.act(
-                "Colony payout key",
-                label,
-                ViewAction::ghost("antseed-colony-backup-key", "Back Up…", disabled, AntCmd::ProvisionColonyWorker),
-            );
-        } else if rt.is_some() {
-            if worker_addr.is_some() {
+            r.kv("Earnings", earn_det, earn_val).with_help(earn_help);
+            r.slot(SLOT_COLONY_PAYOUT_INPUT);
+            if let Some(code) = i.last_payout_code {
                 r.act(
-                    "Colony payout key",
-                    "Open your backup in Wallet recovery.",
-                    ViewAction::ghost("antseed-colony-key-missing", "Open Cloud", disabled, AntCmd::OpenColonyRecovery),
-                );
-            } else {
-                r.act(
-                    "Colony payout key",
-                    "Required for payouts.",
-                    ViewAction::ghost("antseed-colony-create-key", "Create & Back Up…", disabled, AntCmd::ProvisionColonyWorker),
+                    "Signed Payout Link Code",
+                    end_truncate(code, 54),
+                    AntCmd::CopyPayout(code.into()).ghost(None),
                 );
             }
-        }
-        let worker_det = if is_mac {
-            "Serves encrypted requests from your local model and pauses if Cloak needs memory."
-                .into()
-        } else {
-            format!("Not available on {os} yet.")
-        };
-        r.acts("Colony Worker", worker_det, ctrl_acts);
-        if i.ledger.sessions.is_empty() {
-            r.kv("Active Colony Sessions", "No active sessions yet.", "Idle");
-        } else {
-            for s in i.ledger.sessions.iter().take(4) {
-                let (t, d, ph) = format_colony_session_fields(s);
-                r.kv(t, d, ph);
-            }
-        }
-        let (earn_det, earn_val) = if i.locked {
-            (
-                "Unlock Cloak to inspect earnings and payout status.".into(),
-                "Locked".into(),
-            )
-        } else {
-            let (settled, ver_s, pay_s) = settlement_meta(i);
-            let st = &i.ledger.settlement;
-            (
-                format!(
-                    "Est. today {} · {pay_s} · {ver_s} ({})",
-                    format_usd_micros(st.pool_est_today_micro_usd),
-                    st.chain_label(),
-                ),
-                format!("{settled} USDC"),
-            )
-        };
-        r.kv("Earnings & Payout", earn_det, earn_val);
-        r.slot(SLOT_COLONY_PAYOUT_INPUT);
-        if let Some(code) = i.last_payout_code {
-            r.act(
-                "Signed Payout Link Code",
-                end_truncate(code, 54),
-                ViewAction::ghost(
-                    "antseed-colony-copy-payout",
-                    "Copy Code",
-                    false,
-                    AntCmd::CopyPayout(code.into()),
-                ),
-            );
-        }
-        let (verb, act) = match phase {
-            "sharing" => ("Pause", "colony_pause"),
-            "paused" => ("Resume", "colony_resume"),
-            _ => ("Start", "colony_start_paid"),
-        };
-        propose_row(
-            r,
-            "antseed-propose-colony",
-            &format!("Propose Colony {verb}…"),
-            act,
-            &format!("{verb} Antseed Colony Serving"),
-            i.hro.colony_attestation.clone().filter(|_| is_mac),
-            dis || (act != "colony_pause" && unsafe_st),
+        },
+    );
+
+    if f.running || !i.ledger.sessions.is_empty() {
+        let ph_lbl = title_case_phase(f.phase);
+        p.sec(
+            "antseed-colony-activity-group",
+            Some("Activity"),
+            None,
+            |r| {
+                if let Some(m) = rt.and_then(|x| x.colony_last_message) {
+                    r.kv("Live Worker", m, ph_lbl.clone());
+                }
+                if i.ledger.sessions.is_empty() {
+                    r.kv(
+                        "Sessions",
+                        "Connected — waiting for the first encrypted buyer request.",
+                        ph_lbl,
+                    );
+                } else {
+                    for s in i.ledger.sessions.iter().take(4) {
+                        let (t, d, ph) = format_colony_session_fields(s);
+                        r.kv(t, d, title_case_phase(&ph));
+                    }
+                }
+            },
         );
-    });
+    }
 }
 
 fn build_network_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>) {
@@ -594,14 +1023,32 @@ fn build_network_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>) {
         .as_deref()
         .and_then(|t| t.parse().ok())
         .and_then(chrono::DateTime::from_timestamp_millis)
-        .map(|t| format!("Updated {}", t.format("%Y-%m-%d %H:%M UTC")))
-        .unwrap_or_else(|| "Refresh to load the latest offers.".into());
+        .map_or_else(
+            || "Refresh to load the latest offers.".into(),
+            |t| format!("Updated {}", t.format("%Y-%m-%d %H:%M UTC")),
+        );
+    let ref_why = if i.refresh_busy {
+        Some("Loading latest offers…")
+    } else if !i.market_allowed {
+        Some(if i.locked {
+            UNLOCK_TIP
+        } else if i.via_tor && !i.tor_available {
+            "Start Tor in Settings or switch feed to Direct HTTPS"
+        } else {
+            CLOUD_TIP
+        })
+    } else {
+        None
+    };
+    let tor_why = i
+        .tor_required
+        .then_some("Tor is locked on by your Anonymous Cloud profile");
     p.rows("antseed-network-group", |r| {
         r.acts(
             "Antscan",
             updated,
             vec![
-                ViewAction::active(
+                seg(
                     "antseed-feed-tor",
                     if i.via_tor {
                         "Feed: Tor"
@@ -609,20 +1056,23 @@ fn build_network_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>) {
                         "Feed: Direct HTTPS"
                     },
                     i.via_tor,
-                    i.tor_required,
+                    tor_why,
                     AntCmd::ToggleFeedTor,
                 ),
-                ViewAction::primary(
+                pr(
                     "antseed-refresh",
                     if i.refresh_busy {
                         "Loading…"
                     } else {
                         "Refresh"
                     },
-                    !i.market_allowed || i.refresh_busy,
+                    ref_why,
                     AntCmd::RefreshMarket,
                 ),
             ],
+        )
+        .with_help(
+            "Public peer marketplace directory listing available models, latency, and pricing.",
         );
         if i.net_profile && i.via_tor && !i.tor_available {
             let text = if i.tor_required {
@@ -635,38 +1085,21 @@ fn build_network_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>) {
                 ViewTone::SecurityOrange,
                 "Tor is off",
                 Some(text.into()),
-                vec![ViewAction::ghost(
-                    "antseed-tor-settings",
-                    "Open Settings…",
-                    false,
-                    AntCmd::OpenTorSettings,
-                )],
+                vec![AntCmd::OpenTorSettings.ghost(None)],
             );
         }
         note_row(r, i.market_note);
         let qt = i.nav.network_query.trim();
         let mut fc = vec![
-            ViewAction::active(
-                "antseed-net-filter-0",
-                "All offers",
-                !i.nav.free_only,
-                false,
-                AntCmd::SetFreeOnly(false),
-            ),
-            ViewAction::active(
-                "antseed-net-filter-1",
-                "Browse free offers",
-                i.nav.free_only,
-                false,
-                AntCmd::SetFreeOnly(true),
-            ),
+            AntCmd::SetFreeOnly(false).seg(!i.nav.free_only, None),
+            AntCmd::SetFreeOnly(true).seg(i.nav.free_only, None),
         ];
         for (ix, &(s, lbl)) in AntseedOfferSort::ITEMS.iter().enumerate() {
-            fc.push(ViewAction::active(
+            fc.push(seg(
                 format!("antseed-net-sort-{ix}"),
                 lbl,
                 i.nav.sort == s,
-                false,
+                None,
                 AntCmd::SetSort(s),
             ));
         }
@@ -701,20 +1134,18 @@ fn build_network_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>) {
             );
         } else {
             let sel = i.nav.selected_offer.as_ref().map(|o| &o.offer_id);
+            let ask_why = i.try_ask_busy.then_some(BUSY_TIP);
             for (ix, o) in i.mkt.offers.iter().enumerate() {
-                let active = sel == Some(&o.offer_id);
+                let on = sel == Some(&o.offer_id);
+                let lbl = if on { "Selected · Use" } else { "Use offer" };
                 r.act(
                     format!("{} · {}", o.label, o.model_id),
                     format!("{} · {} · {}ms", o.provider_id, o.price_label, o.latency_ms),
-                    ViewAction::active(
+                    seg(
                         format!("antseed-offer-use-{ix}"),
-                        if active {
-                            "Selected · Use"
-                        } else {
-                            "Use offer"
-                        },
-                        active,
-                        i.try_ask_busy,
+                        lbl,
+                        on,
+                        ask_why,
                         AntCmd::UseOffer(o.clone()),
                     ),
                 );
@@ -723,8 +1154,387 @@ fn build_network_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>) {
     });
 }
 
-fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) {
-    let (rt, busy, tbusy) = (i.runtime.as_ref(), i.action_busy, i.try_ask_busy);
+fn push_try_ask(r: &mut ViewRows<AntCmd>, out: &AntseedTryAskOutcome) {
+    match out {
+        AntseedTryAskOutcome::Answer {
+            content,
+            model,
+            prompt_tokens,
+            completion_tokens,
+        } => {
+            r.kv(
+                format!("Buyer Answer · {model}"),
+                end_truncate(content, 260),
+                format!(
+                    "{} in · {} out",
+                    format_thousands(*prompt_tokens),
+                    format_thousands(*completion_tokens)
+                ),
+            );
+        }
+        AntseedTryAskOutcome::VerifierMismatch { detail, .. } => {
+            rban(
+                r,
+                ViewTone::SecurityOrange,
+                "Verifier conflict (draft preserved)",
+                detail.clone(),
+            );
+        }
+        AntseedTryAskOutcome::DepositRequired { detail } => {
+            r.banner(
+                None,
+                ViewTone::SecurityOrange,
+                "More Antseed credits needed (draft preserved)",
+                Some(detail.clone()),
+                vec![
+                    AntCmd::SetFundingMethod(0).primary(None),
+                    AntCmd::SetFundingMethod(1).ghost(None),
+                    g(
+                        "antseed-dep-browse-free",
+                        "Try Free Model ($0.00)",
+                        None,
+                        AntCmd::BrowseFree,
+                    ),
+                ],
+            );
+        }
+        AntseedTryAskOutcome::VerificationFailed { detail }
+        | AntseedTryAskOutcome::Failed { detail } => {
+            rban(
+                r,
+                ViewTone::ErrorRed,
+                "Try / Ask failed (draft preserved)",
+                detail.clone(),
+            );
+        }
+    }
+}
+
+fn build_use_gateway_rows(
+    r: &mut ViewRows<AntCmd>,
+    i: &AntseedViewInput<'_>,
+    act_why: Option<&'static str>,
+    ask_act_why: Option<&'static str>,
+    wal_why: Option<&'static str>,
+) {
+    let (rt, w, busy, req_v) = (
+        i.runtime.as_ref(),
+        i.wallet.as_ref(),
+        i.action_busy,
+        i.require_verifier,
+    );
+    let (lock_why, busy_why) = (i.locked.then_some(UNLOCK_TIP), busy.then_some(BUSY_TIP));
+    let gw_probe = w.and_then(|x| x.gateway);
+    let gw_owned = rt.is_some_and(|x| x.gateway_owned);
+    let gw_live = gw_owned || gw_probe.is_some_and(|g| g.reachable);
+    let gw_key_ok =
+        rt.is_some_and(|x| x.gateway_key_configured) || gw_probe.is_some_and(|g| g.key_configured);
+    if let Some(err) = w.and_then(|x| x.error) {
+        let lbl = if i.wallet_busy {
+            "Checking…"
+        } else {
+            "Check Wallet"
+        };
+        r.banner(
+            None,
+            ViewTone::SecurityOrange,
+            "Wallet status unavailable",
+            Some(err.to_owned()),
+            vec![g("antseed-wallet-retry", lbl, wal_why, AntCmd::LoadWallet)],
+        );
+    }
+    if let Some(x) = rt
+        && !x.cli_ok
+    {
+        let cmd = if x.cli_version.is_some() {
+            "npm install -g @antseed/cli@latest"
+        } else {
+            "npm install -g @antseed/cli"
+        };
+        let body = format!(
+            "Node.js: {} (20+ required) · @antseed/cli: {} (0.1.289+ required for x402 top-ups). {}",
+            x.cli_node_version
+                .map_or("missing", |v| non_empty(v, "missing")),
+            x.cli_version.map_or("missing", |v| non_empty(v, "missing")),
+            x.cli_install_hint
+        );
+        let chk_lbl = if i.runtime_busy {
+            "Checking…"
+        } else {
+            "Check Installation"
+        };
+        let acts = vec![
+            AntCmd::CopyCliInstall(cmd.into()).ghost(lock_why),
+            pr(
+                "antseed-recheck-cli",
+                chk_lbl,
+                net_why(i.locked, true, i.runtime_busy || busy),
+                AntCmd::RefreshRuntime,
+            ),
+        ];
+        r.banner(
+            None,
+            ViewTone::InfoBlue,
+            "Install @antseed/cli for P2P Buyer & x402 Gateway",
+            Some(body),
+            acts,
+        );
+    }
+    if let Some(AntseedBuyerProbeOutcome::VerificationFailed { detail }) = i.buyer_probe {
+        rban(
+            r,
+            ViewTone::SecurityOrange,
+            "Seller verification failed",
+            format!("{detail} Pick another verified seller."),
+        );
+    }
+    let (owned, v_launch) = (rt.is_some_and(|x| x.buyer_owned), i.buyer_verified_launch());
+    let needs_v = req_v && !v_launch;
+    let bal_lbl = if i.wallet_busy {
+        "Checking…"
+    } else {
+        "Refresh Balances"
+    };
+    let mut rt_acts = vec![g(
+        "antseed-wallet-check",
+        bal_lbl,
+        wal_why,
+        AntCmd::LoadWallet,
+    )];
+    let (rt_title, rt_desc, rt_help) = if gw_live {
+        if gw_owned {
+            rt_acts.push(AntCmd::PlainAct("gateway_stop").ghost(busy_why));
+        }
+        let kl = if gw_key_ok {
+            "Rotate Top-Up Key"
+        } else {
+            "Create Top-Up Key"
+        };
+        rt_acts.push(g(
+            "antseed-gateway-key-setup",
+            kl,
+            act_why,
+            AntCmd::PlainAct("gateway_key_setup"),
+        ));
+        let desc = if gw_key_ok && gw_probe.and_then(|g| g.topup_enabled) != Some(false) {
+            format!(
+                "Active · x402 ready · Key {}",
+                rt.and_then(|x| x.gateway_key_hint).unwrap_or("saved")
+            )
+        } else {
+            "Active · Create a top-up key to enable automatic x402 funding.".into()
+        };
+        (
+            "Gateway & Paired Buyer",
+            desc,
+            "Local OpenAI/Anthropic gateway on 127.0.0.1:8379 paired with local buyer on 127.0.0.1:8377.",
+        )
+    } else {
+        rt_acts.push(AntCmd::PlainAct("gateway_bootstrap").primary(ask_act_why));
+        if owned {
+            rt_acts.push(AntCmd::PlainAct("buyer_stop").ghost(busy_why));
+        }
+        if !owned || needs_v {
+            let lbl = if owned {
+                "Restart Buyer (Verified)"
+            } else if req_v {
+                "Standalone Buyer (Verified)"
+            } else {
+                "Standalone Buyer"
+            };
+            rt_acts.push(g(
+                "antseed-buyer-start-live",
+                lbl,
+                ask_act_why,
+                AntCmd::BuyerStart(req_v),
+            ));
+        }
+        let desc = if v_launch {
+            "Standalone managed buyer active with peer verification.".into()
+        } else if needs_v && owned {
+            "Restart standalone buyer with verification, or enable Gateway.".into()
+        } else {
+            format!(
+                "Gateway off · Buyer {}",
+                title_case_phase(rt.map_or("off", |x| x.buyer_state))
+            )
+        };
+        (
+            "Gateway & Local Buyer",
+            desc,
+            "Supervises the local x402 gateway (127.0.0.1:8379) and buyer proxy (127.0.0.1:8377).",
+        )
+    };
+    let setup_txt = concat!(
+        "Antseed Local Gateway (x402 seller-relayed top-ups, no facilitator):\n",
+        "Base URL: http://127.0.0.1:8379/v1 (Anthropic clients: http://127.0.0.1:8379)\n",
+        "x402 Top-Up: POST http://127.0.0.1:8379/v1/key/topup {\"amount_usd\":\"5\"} with Bearer key (--allow-topup)\n",
+        "Cloak Incognito Firewall: http://127.0.0.1:8742/v1 with header X-Cloak-Route: antseed\n",
+        "Antseed Skill: https://antseed.com/skill.md"
+    );
+    rt_acts.push(AntCmd::CopyText("Agent x402 setup", setup_txt.into()).ghost(lock_why));
+    r.acts(rt_title, rt_desc, rt_acts).with_help(rt_help);
+    r.slot(SLOT_TRY_ASK_INPUT);
+    if let Some(out) = i.try_ask_outcome {
+        push_try_ask(r, out);
+    }
+    if let Some(sel) = &i.nav.selected_offer {
+        let rt_s = sel
+            .route
+            .as_deref()
+            .map_or(String::new(), |x| format!(" · {x}"));
+        r.kv(
+            format!("Selected Offer · {}", sel.label),
+            format!("{} · {}{rt_s}", sel.provider_id, sel.model_id),
+            &sel.price_label,
+        )
+        .with_help(format!("Offer ID: {}", sel.offer_id));
+    } else {
+        r.act(
+            "No Offer Selected Yet",
+            "Filter offers in Network or browse free peer offers.",
+            AntCmd::BrowseFree.primary(None),
+        );
+    }
+    r.act(
+        "Network",
+        "Keep your current filters and sort order.",
+        g(
+            "antseed-back-to-network",
+            "← Back to Network",
+            None,
+            AntCmd::Tab(AntseedSubTab::Network),
+        ),
+    );
+}
+
+fn build_use_advanced_rows(
+    r: &mut ViewRows<AntCmd>,
+    i: &AntseedViewInput<'_>,
+    res: String,
+    act_why: Option<&'static str>,
+    pm: Option<(Option<String>, String)>,
+    ver_attn: bool,
+) {
+    let (rt, ver, req_v, busy, tbusy) = (
+        i.runtime.as_ref(),
+        i.hro.verifier.as_ref(),
+        i.require_verifier,
+        i.action_busy,
+        i.try_ask_busy,
+    );
+    let vs = ver.map(|v| v.status.as_str());
+    r.act("Local Buyer", res, AntCmd::CheckBuyer.ghost(act_why))
+        .with_help(format!(
+            "Local loopback endpoint: {}",
+            i.hro.buyer_loopback_url
+        ));
+    if let Some(x) = rt
+        && x.cli_ok
+    {
+        let nv = x.cli_node_version.map_or("20+", |v| non_empty(v, "20+"));
+        let cv = x
+            .cli_version
+            .map_or("0.1.289+", |v| non_empty(v, "0.1.289+"));
+        r.kv(
+            "Antseed CLI",
+            format!("Node.js {nv} · @antseed/cli {cv}"),
+            "Ready",
+        );
+    }
+    let v_lbl = if req_v {
+        "Verification: Required"
+    } else {
+        "Verification: Antseed settings"
+    };
+    r.act(
+        "Peer Verification",
+        verifier_cockpit_summary(ver, req_v).1,
+        seg(
+            "antseed-require-verifier",
+            v_lbl,
+            req_v,
+            (tbusy || busy).then_some(BUSY_TIP),
+            AntCmd::ToggleRequireVerifier,
+        ),
+    )
+    .with_help("Checks seller peer proofs with the pinned @antseed/antseed-verifier plugin.");
+    if ver_attn && i.confirming_repair.is_none() {
+        let ttl = match vs {
+            Some("unsafe_path") => "Unsafe plugins folder",
+            Some("drifted") => "Verifier version drift",
+            Some("missing") => "Prepare pinned verifier before serving",
+            _ => "Verifier version conflict",
+        };
+        let body = ver
+            .and_then(|v| v.detail.clone())
+            .or_else(|| pm.as_ref().map(|(_, d)| d.clone()))
+            .unwrap_or_else(|| "Pinned verifier needs attention before starting.".into());
+        let acts = ver
+            .and_then(|v| v.pinned_version.clone())
+            .or_else(|| pm.and_then(|(p, _)| p))
+            .filter(|_| vs != Some("unsafe_path"))
+            .map(|pin| {
+                let verb = if vs == Some("drifted") {
+                    "Repair"
+                } else {
+                    "Prepare"
+                };
+                pr(
+                    "antseed-repair-open",
+                    format!("{verb} Verifier ({pin})…"),
+                    act_why,
+                    AntCmd::OpenRepair(pin),
+                )
+            })
+            .into_iter()
+            .collect();
+        r.banner(None, ViewTone::SecurityOrange, ttl, Some(body), acts);
+    }
+    if let Some(pin) = i.confirming_repair {
+        let body = format!(
+            concat!(
+                "Authorize with OS owner presence to run `npm install --ignore-scripts ",
+                "@antseed/antseed-verifier@{}` in ~/.antseed/plugins and auto-restart ",
+                "an owned buyer with --require-verifier."
+            ),
+            pin
+        );
+        r.push(ViewRow::Confirm(Box::new(ViewConfirm::new(
+            "antseed-repair-confirm-box",
+            ViewTone::InfoBlue,
+            "Confirm Verifier Preparation",
+            Some(body),
+            ("antseed-repair-cancel", "Cancel", AntCmd::CancelRepair),
+            (
+                "antseed-repair-confirm",
+                "Confirm with OS Auth & Prepare",
+                ViewBtn::Primary,
+                act_why.is_some(),
+                AntCmd::ConfirmRepair,
+            ),
+        ))));
+    }
+    note_row(r, i.verifier_note);
+    r.acts(
+        "Buyer Deposit Controls",
+        "Owner-authenticated Base USDC channel authorization & withdrawals.",
+        vec![
+            AntCmd::PlainAct("authorize_self").ghost(act_why),
+            AntCmd::WithAmount("buyer_withdraw").ghost(act_why),
+        ],
+    )
+    .with_help("Authorizes your Base wallet to withdraw unused USDC from buyer payment channels.");
+}
+
+fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>) {
+    let (busy, tbusy, ver, req_v, w) = (
+        i.action_busy,
+        i.try_ask_busy,
+        i.hro.verifier.as_ref(),
+        i.require_verifier,
+        i.wallet.as_ref(),
+    );
     let res = match (i.buyer_probe, i.buyer_probe_err) {
         (
             Some(AntseedBuyerProbeOutcome::Ready {
@@ -749,403 +1559,107 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
         ) => detail.clone(),
         (Some(AntseedBuyerProbeOutcome::Offline { reason }), _) => reason.clone(),
         (_, Some(reason)) => reason.to_owned(),
-        _ => "Local buyer proxy (127.0.0.1:8377)".into(),
+        _ => "Local buyer proxy".into(),
     };
-    let disabled = dis || i.refresh_busy || busy;
-    let ver = i.hro.verifier.as_ref();
-    let req_v = i.require_verifier;
-    let w = i.wallet.as_ref();
-    let gw_probe = w.and_then(|x| x.gateway);
-    let gw_owned = rt.is_some_and(|x| x.gateway_owned);
-    let gw_live = gw_owned || gw_probe.is_some_and(|g| g.reachable);
-    let gw_key_ok = rt.is_some_and(|x| x.gateway_key_configured)
-        || gw_probe.is_some_and(|g| g.key_configured);
-    let gw_hint = rt.and_then(|x| x.gateway_key_hint);
-    let credits_val = w
-        .and_then(|x| x.deposits_available)
-        .map(format_usdc_usd_display)
-        .unwrap_or_else(|| "—".into());
-    let wallet_val = w
-        .and_then(|x| x.usdc_balance)
-        .map(format_usdc_usd_display)
-        .unwrap_or_else(|| "—".into());
-    let reserved_val = w
-        .and_then(|x| x.deposits_reserved)
-        .map(format_usdc_usd_display)
-        .unwrap_or_else(|| "—".into());
-    let addr_sub = w
-        .and_then(|x| x.wallet_address)
-        .map(|a| format!("Base {}", middle_truncate(a, 14)))
-        .unwrap_or_else(|| "Refresh to load Base address".into());
+    let fmt = |opt: Option<&str>| opt.map_or_else(|| "—".into(), format_usdc_usd_display);
+    let addr_sub = w.and_then(|x| x.wallet_address).map_or_else(
+        || "Refresh to load Base address".into(),
+        |a| format!("Base {}", middle_truncate(a, 14)),
+    );
+    let w_help = w.and_then(|x| x.wallet_address).map_or_else(
+        || "Select Refresh Balances to load your Base buyer wallet.".into(),
+        |a| format!("Buyer wallet on Base (Chain 8453): {a}"),
+    );
     p.metrics(
         Some("antseed-use-balance-hero"),
         None,
         None,
         vec![
-            ViewMetric::new("Credits Available", credits_val, "Ready to spend across peers"),
-            ViewMetric::new("Buyer Base Wallet", wallet_val, addr_sub),
+            ViewMetric::new(
+                "Credits Available",
+                fmt(w.and_then(|x| x.deposits_available)),
+                "Ready to spend across peers",
+            )
+            .with_help("Deposited Base USDC available immediately for peer inference requests."),
+            ViewMetric::new(
+                "Buyer Base Wallet",
+                fmt(w.and_then(|x| x.usdc_balance)),
+                addr_sub,
+            )
+            .with_help(w_help),
             ViewMetric::new(
                 "Reserved in Channels",
-                reserved_val,
+                fmt(w.and_then(|x| x.deposits_reserved)),
                 w.and_then(|x| x.deposit_summary)
-                    .map(|s| end_truncate(s, 42))
-                    .unwrap_or_else(|| "Base Mainnet USDC".into()),
+                    .map_or_else(|| "Base USDC".into(), |s| end_truncate(s, 42)),
+            )
+            .with_help(
+                "USDC currently locked in active seller payment channels on Base (Chain 8453).",
             ),
         ],
     );
     p.slot(SLOT_X402_TOPUP_BAR);
-    p.rows("antseed-use-group", |r| {
-        if let Some(err) = w.and_then(|x| x.error) {
-            r.banner(
-                None,
-                ViewTone::SecurityOrange,
-                "Wallet status unavailable",
-                Some(err.to_owned()),
-                vec![ViewAction::ghost(
-                    "antseed-wallet-retry",
-                    if i.wallet_busy { "Checking…" } else { "Check Wallet" },
-                    dis || i.wallet_busy,
-                    AntCmd::LoadWallet,
-                )],
-            );
+    let act_why = net_why(i.locked, i.net_ok, busy || i.refresh_busy);
+    let ask_act_why = net_why(i.locked, i.net_ok, busy || i.refresh_busy || tbusy);
+    let wal_why = net_why(i.locked, i.net_ok, i.wallet_busy);
+    let pm = match i.buyer_probe {
+        Some(AntseedBuyerProbeOutcome::VerifierMismatch { pinned, detail, .. }) => {
+            Some((pinned.clone(), detail.clone()))
         }
-        r.act(
-            &i.hro.buyer_loopback_url,
-            res,
-            ViewAction::ghost("antseed-check-buyer", "Check Buyer", disabled, AntCmd::CheckBuyer),
-        );
-        if let Some(x) = rt && x.cli_ok {
-            let nv = x.cli_node_version.map_or("20+", |v| non_empty(v, "20+"));
-            let cv = x.cli_version.map_or("0.1.289+", |v| non_empty(v, "0.1.289+"));
-            r.kv("Antseed CLI", format!("Node.js {nv} · @antseed/cli {cv}"), "Ready");
-        } else if let Some(x) = rt {
-            let install_cmd = if x.cli_version.is_some() {
-                "npm install -g @antseed/cli@latest"
-            } else {
-                "npm install -g @antseed/cli"
-            };
-            r.banner(
-                None,
-                ViewTone::InfoBlue,
-                "Install @antseed/cli for P2P Buyer & x402 Gateway",
-                Some(format!(
-                    "Node.js: {} (20+ required) · @antseed/cli: {} (0.1.289+ required for x402 top-ups). {}",
-                    x.cli_node_version.map_or("missing", |v| non_empty(v, "missing")),
-                    x.cli_version.map_or("missing", |v| non_empty(v, "missing")),
-                    x.cli_install_hint
-                )),
-                vec![
-                    ViewAction::ghost(
-                        "antseed-copy-cli-install",
-                        "Copy Install Command",
-                        i.locked,
-                        AntCmd::CopyCliInstall(install_cmd.into()),
-                    ),
-                    ViewAction::primary(
-                        "antseed-recheck-cli",
-                        if i.runtime_busy { "Checking…" } else { "Check Installation" },
-                        i.locked || i.runtime_busy || busy,
-                        AntCmd::RefreshRuntime,
-                    ),
-                ],
-            );
-        }
-        if let Some(AntseedBuyerProbeOutcome::VerificationFailed { detail }) = i.buyer_probe {
-            r.banner(
-                None,
-                ViewTone::SecurityOrange,
-                "Seller verification failed",
-                Some(format!("{detail} The local buyer is reachable; pick another verified seller.")),
-                Vec::new(),
-            );
-        }
-        let owned = rt.is_some_and(|x| x.buyer_owned);
-        let v_launch = i.buyer_verified_launch();
-        let needs_v = req_v && !v_launch;
-        let mut rt_acts = vec![ViewAction::ghost(
-            "antseed-wallet-check",
-            if i.wallet_busy { "Checking…" } else { "Refresh Balances" },
-            dis || i.wallet_busy,
-            AntCmd::LoadWallet,
-        )];
-        let (rt_title, rt_desc) = if gw_live {
-            if gw_owned {
-                rt_acts.push(ViewAction::ghost(
-                    "antseed-gateway-stop-live",
-                    "Stop Gateway",
-                    busy,
-                    AntCmd::PlainAct("gateway_stop"),
-                ));
-            }
-            rt_acts.push(ViewAction::ghost(
-                "antseed-gateway-key-setup",
-                if gw_key_ok { "Rotate Top-Up Key" } else { "Create Top-Up Key" },
-                disabled,
-                AntCmd::PlainAct("gateway_key_setup"),
-            ));
-            let desc = if gw_key_ok && gw_probe.and_then(|g| g.topup_enabled) != Some(false) {
-                format!(
-                    "Gateway :8379 + Paired Buyer :8377 active · x402 ready · Key {}",
-                    gw_hint.unwrap_or("saved")
-                )
-            } else {
-                "Gateway :8379 + Paired Buyer :8377 active · Enable a Cloak --allow-topup key for x402.".into()
-            };
-            ("Gateway & Paired Buyer", desc)
-        } else {
-            rt_acts.push(ViewAction::primary(
-                "antseed-gateway-bootstrap-rt",
-                "Enable Gateway (x402)",
-                disabled || tbusy,
-                AntCmd::PlainAct("gateway_bootstrap"),
-            ));
-            if owned {
-                rt_acts.push(ViewAction::ghost(
-                    "antseed-buyer-stop-live",
-                    "Stop Buyer",
-                    busy,
-                    AntCmd::PlainAct("buyer_stop"),
-                ));
-            }
-            if !owned || needs_v {
-                let lbl = if owned {
-                    "Restart Buyer (Verified)"
-                } else if req_v {
-                    "Standalone Buyer (Verified)"
-                } else {
-                    "Standalone Buyer"
-                };
-                rt_acts.push(ViewAction::ghost(
-                    "antseed-buyer-start-live",
-                    lbl,
-                    disabled || tbusy,
-                    AntCmd::BuyerStart(req_v),
-                ));
-            }
-            let desc = if v_launch {
-                "Standalone managed buyer active on :8377 with verification required.".into()
-            } else if needs_v && owned {
-                "Restart standalone buyer with verification to send, or enable Gateway above.".into()
-            } else {
-                format!(
-                    "Gateway off · Buyer {} · Enable Gateway to supervise :8379 + :8377 with x402.",
-                    rt.map_or("off", |x| x.buyer_state)
-                )
-            };
-            ("Gateway & Local Buyer", desc)
-        };
-        rt_acts.push(ViewAction::ghost(
-            "antseed-copy-agent-skill",
-            "Copy Agent x402 Setup",
-            i.locked,
-            AntCmd::CopyText(
-                "Agent x402 setup",
-                concat!(
-                    "Antseed Local Gateway (x402 seller-relayed top-ups, no facilitator):\n",
-                    "Base URL: http://127.0.0.1:8379/v1 (Anthropic clients: http://127.0.0.1:8379)\n",
-                    "x402 Top-Up: POST http://127.0.0.1:8379/v1/key/topup {\"amount_usd\":\"5\"} with Bearer key (--allow-topup)\n",
-                    "Cloak Incognito Firewall: http://127.0.0.1:8742/v1 with header X-Cloak-Route: antseed\n",
-                    "Antseed Skill: https://antseed.com/skill.md"
-                )
-                .into(),
-            ),
-        ));
-        r.acts(rt_title, rt_desc, rt_acts);
-        r.act(
-            "Peer Verification",
-            verifier_cockpit_summary(ver, req_v).1,
-            ViewAction::active(
-                "antseed-require-verifier",
-                if req_v { "Verification: Required" } else { "Verification: Antseed settings" },
-                req_v,
-                tbusy || busy,
-                AntCmd::ToggleRequireVerifier,
-            ),
-        );
-        let pm = match i.buyer_probe {
-            Some(AntseedBuyerProbeOutcome::VerifierMismatch { pinned, detail, .. }) => Some((pinned.clone(), detail.clone())),
-            _ => None,
-        };
-        let vs = ver.map(|v| v.status.as_str());
-        if vs.is_some_and(|s| s == "drifted" || (s == "missing" && req_v) || s == "unsafe_path") || pm.is_some() {
-            let ttl = match vs {
-                Some("unsafe_path") => "Unsafe plugins folder",
-                Some("drifted") => "Verifier version drift",
-                Some("missing") => "Prepare pinned verifier before serving",
-                _ => "Verifier version conflict",
-            };
-            let body = ver
-                .and_then(|v| v.detail.clone())
-                .or_else(|| pm.as_ref().map(|(_, d)| d.clone()))
-                .unwrap_or_else(|| "Pinned verifier needs attention before starting.".into());
-            let acts = ver
-                .and_then(|v| v.pinned_version.clone())
-                .or_else(|| pm.and_then(|(p, _)| p))
-                .filter(|_| vs != Some("unsafe_path") && i.confirming_repair.is_none())
-                .map(|pin| {
-                    let lbl = format!("{} Verifier ({pin})…", if vs == Some("drifted") { "Repair" } else { "Prepare" });
-                    ViewAction::primary("antseed-repair-open", lbl, disabled, AntCmd::OpenRepair(pin))
-                })
-                .into_iter()
-                .collect();
-            r.banner(None, ViewTone::SecurityOrange, ttl, Some(body), acts);
-        }
-        if let Some(pin) = i.confirming_repair {
-            r.push(ViewRow::Confirm {
-                id: "antseed-repair-confirm-box".into(),
-                tone: ViewTone::InfoBlue,
-                title: "Confirm Verifier Preparation".into(),
-                body: Some(format!(
-                    concat!(
-                        "Authorize with OS owner presence to run `npm install --ignore-scripts ",
-                        "@antseed/antseed-verifier@{}` in ~/.antseed/plugins and auto-restart ",
-                        "an owned buyer with --require-verifier."
-                    ),
-                    pin
-                )),
-                cancel_id: "antseed-repair-cancel".into(),
-                cancel_label: "Cancel".into(),
-                cancel_cmd: AntCmd::CancelRepair,
-                confirm_id: "antseed-repair-confirm".into(),
-                confirm_label: "Confirm with OS Auth & Prepare".into(),
-                confirm_style: ViewBtn::Primary,
-                confirm_disabled: disabled,
-                confirm_cmd: AntCmd::ConfirmRepair,
-            });
-        }
-        note_row(r, i.verifier_note);
-        r.slot(SLOT_TRY_ASK_INPUT);
-        if let Some(out) = i.try_ask_outcome {
-            match out {
-                AntseedTryAskOutcome::Answer { content, model, prompt_tokens, completion_tokens } => {
-                    r.kv(
-                        format!("Buyer Answer · {model}"),
-                        end_truncate(content, 260),
-                        format!(
-                            "{} in · {} out",
-                            format_thousands(*prompt_tokens),
-                            format_thousands(*completion_tokens)
-                        ),
-                    );
-                }
-                AntseedTryAskOutcome::VerifierMismatch { detail, .. } => {
-                    r.banner(None, ViewTone::SecurityOrange, "Verifier conflict (draft preserved)", Some(detail.clone()), Vec::new());
-                }
-                AntseedTryAskOutcome::DepositRequired { detail } => {
-                    r.banner(
-                        None,
-                        ViewTone::SecurityOrange,
-                        "More Antseed credits needed (draft preserved)",
-                        Some(detail.clone()),
-                        vec![
-                            ViewAction::primary("antseed-dep-topup-x402", "Top Up via x402", false, AntCmd::SetFundingMethod(0)),
-                            ViewAction::ghost("antseed-dep-topup-qr", "Base USDC QR", false, AntCmd::SetFundingMethod(1)),
-                            ViewAction::ghost("antseed-dep-browse-free", "Try Free Model ($0.00)", false, AntCmd::BrowseFree),
-                        ],
-                    );
-                }
-                AntseedTryAskOutcome::VerificationFailed { detail }
-                | AntseedTryAskOutcome::Failed { detail } => {
-                    r.banner(None, ViewTone::ErrorRed, "Try / Ask failed (draft preserved)", Some(detail.clone()), Vec::new());
-                }
-            }
-        }
-        r.acts(
-            "Buyer Deposit Controls",
-            "Owner-authenticated Base USDC channel authorization & withdrawals.",
-            vec![
-                ViewAction::ghost("antseed-buyer-authorize", "Allow Withdrawals", disabled, AntCmd::PlainAct("authorize_self")),
-                ViewAction::ghost("antseed-buyer-withdraw", "Withdraw USDC…", disabled, AntCmd::WithAmount("buyer_withdraw")),
-            ],
-        );
-        if let Some(sel) = &i.nav.selected_offer {
-            let rt_s = sel.route.as_deref().map(|x| format!(" · {x}")).unwrap_or_default();
-            r.kv(
-                format!("Selected Offer · {}", sel.label),
-                format!("Offer {} · {} · {}{rt_s}", sel.offer_id, sel.provider_id, sel.model_id),
-                &sel.price_label,
-            );
-        } else {
-            r.act(
-                "No Offer Selected Yet",
-                "Filter offers in Network or browse free peer offers.",
-                ViewAction::primary("antseed-browse-free-cta", "Browse free offers", false, AntCmd::BrowseFree),
-            );
-        }
-        let unsafe_v = req_v && vs == Some("unsafe_path");
-        let bstep = if unsafe_v {
-            Some("Remove symlinks inside ~/.antseed/plugins before starting a verified session.".into())
-        } else if req_v && matches!(vs, Some("drifted" | "missing")) {
-            Some("Prepare the pinned verifier above before starting with verification required.".into())
-        } else if req_v {
-            Some("Passes --require-verifier so the buyer prepares its pinned verifier before serving.".into())
-        } else {
-            None
-        };
-        propose_row(r, "antseed-propose-buyer", "Propose Buyer Start…", "buyer_start", "Start Antseed P2P Buyer", bstep, dis || unsafe_v);
-        r.act(
-            "Network",
-            "Keep these filters and sort order.",
-            ViewAction::ghost("antseed-back-to-network", "← Back to Network", false, AntCmd::Tab(AntseedSubTab::Network)),
-        );
-    });
+        _ => None,
+    };
+    let vs = ver.map(|v| v.status.as_str());
+    let ver_attn = vs
+        .is_some_and(|s| s == "drifted" || (s == "missing" && req_v) || s == "unsafe_path")
+        || pm.is_some()
+        || i.confirming_repair.is_some();
+    p.sec(
+        "antseed-use-group",
+        Some("Gateway & Ask"),
+        Some("Run the local Antseed gateway or send a test prompt.".into()),
+        |r| build_use_gateway_rows(r, i, act_why, ask_act_why, wal_why),
+    );
+    let adv_det = if ver_attn {
+        "Verifier attention needed · Local buyer probe and deposit controls"
+    } else {
+        "Local buyer probe, peer verification, CLI status, and deposit controls"
+    };
+    p.disclosure(
+        "antseed-use-advanced",
+        "Advanced",
+        Some(adv_det.into()),
+        i.use_advanced_open || ver_attn,
+        AntCmd::ToggleUseAdvanced,
+        |r| build_use_advanced_rows(r, i, res, act_why, pm, ver_attn),
+    );
 }
 
-fn build_serve_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) {
+fn build_serve_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>) {
     let (rt, busy) = (i.runtime.as_ref(), i.action_busy);
-    let st = rt.map_or(i.hro.health.seller_state.as_str(), |x| x.seller_state);
+    let st = title_case_phase(rt.map_or(i.hro.health.seller_state.as_str(), |x| x.seller_state));
+    let why = net_why(i.locked, i.net_ok, busy);
     let ctrl = if rt.is_some_and(|x| x.seller_owned) {
-        ViewAction::ghost(
-            "antseed-seller-stop-live",
-            "Stop Seller",
-            busy,
-            AntCmd::PlainAct("seller_stop"),
-        )
+        AntCmd::PlainAct("seller_stop").ghost(busy.then_some(BUSY_TIP))
     } else {
-        ViewAction::primary(
-            "antseed-seller-start-live",
-            "Start Seller",
-            dis || busy,
-            AntCmd::PlainAct("seller_start"),
-        )
+        AntCmd::PlainAct("seller_start").primary(why)
     };
     p.rows("antseed-serve-group", |r| {
-        r.kv(
-            "Direct P2P Seller vs. Colony",
-            "Direct P2P Seller requires a public host:port; Colony serves inference with zero port forwarding.",
-            st,
-        )
-        .acts(
-            "Managed P2P Seller Process",
-            "Launch or register an owned Antseed P2P Seller behind OS owner presence.",
-            vec![
-                ctrl,
-                ViewAction::ghost(
-                    "antseed-seller-register-live",
-                    "Register Seller",
-                    dis || busy,
-                    AntCmd::PlainAct("seller_register"),
-                ),
-            ],
-        );
-        propose_row(
-            r,
-            "antseed-propose-seller",
-            "Propose Seller Start…",
-            "seller_start",
-            "Start Antseed P2P Seller",
-            i.hro.seller_step.clone(),
-            dis,
-        );
+        r.kv("Direct P2P Seller vs. Colony", "Direct P2P Seller requires a public host:port; Colony needs no port forwarding.", st)
+            .with_help("Use Colony for home or laptop serving behind NAT. Use Direct P2P Seller only for a reachable public endpoint.")
+            .acts(
+                "Managed P2P Seller Process",
+                "Launch or register an owned Antseed P2P Seller with OS confirmation.",
+                vec![ctrl, AntCmd::PlainAct("seller_register").ghost(why)],
+            );
     });
 }
 
-fn build_ants_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) {
+fn build_ants_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>) {
     let live = i
         .wallet
         .as_ref()
         .and_then(|w| w.ants_summary)
-        .unwrap_or("Click Check Wallet in Use or Stake below after owner confirmation.");
+        .unwrap_or("Refresh Balances in Use or stake below after owner confirmation.");
     let (pending, claim) = if i.locked {
         ("Locked".into(), "Locked".into())
     } else {
@@ -1155,33 +1669,20 @@ fn build_ants_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool)
             format!("{settled} USDC claimable"),
         )
     };
+    let chain = short_chain(&i.ledger.settlement.chain_label());
+    let why = net_why(i.locked, i.net_ok, false);
     p.rows("antseed-ants-group", |r| {
-        r.kv("ANTS Staking & Rewards", live, pending).kv(
-            "Colony Settlement Ledger",
-            format!(
-                "Tracked on {} independently of UI receipts.",
+        r.kv("ANTS Staking & Rewards", live, pending)
+            .with_help("Stake ANTS tokens or claim accumulated staking rewards on Base.")
+            .act(
+                "Colony Settlement Ledger",
+                format!("{claim} tracked on {chain}."),
+                AntCmd::OpenPrivateFunds.ghost(why),
+            )
+            .with_help(format!(
+                "Tracked durably on {} independently of UI receipts.",
                 i.ledger.settlement.chain_label()
-            ),
-            claim,
-        );
+            ));
         r.slot(SLOT_ANTS_AMOUNT_BAR);
-        propose_row(
-            r,
-            "antseed-propose-stake",
-            "Propose ANTS Stake…",
-            "stake",
-            "Stake ANTS on Base",
-            None,
-            dis,
-        );
-        propose_row(
-            r,
-            "antseed-propose-reconcile",
-            "Propose Earnings Reconcile…",
-            "private_funds_reconcile",
-            "Reconcile Antseed Earnings in Private Funds",
-            None,
-            dis,
-        );
     });
 }

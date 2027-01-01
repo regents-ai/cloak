@@ -17,6 +17,7 @@ pub enum ViewBtn {
     Primary,
     Ghost,
     Danger,
+    Segment(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -26,6 +27,7 @@ pub struct ViewAction<C> {
     pub style: ViewBtn,
     pub disabled: bool,
     pub tooltip: Option<String>,
+    pub disabled_reason: Option<String>,
     pub cmd: C,
 }
 
@@ -43,6 +45,7 @@ impl<C> ViewAction<C> {
             style,
             disabled,
             tooltip: None,
+            disabled_reason: None,
             cmd,
         }
     }
@@ -71,16 +74,21 @@ impl<C> ViewAction<C> {
         disabled: bool,
         cmd: C,
     ) -> Self {
-        let style = if active {
-            ViewBtn::Primary
-        } else {
-            ViewBtn::Ghost
-        };
-        Self::new(id, label, style, disabled, cmd)
+        Self::new(id, label, ViewBtn::Segment(active), disabled, cmd)
     }
 
     pub fn with_tooltip(mut self, tip: impl Into<String>) -> Self {
         self.tooltip = Some(tip.into());
+        self
+    }
+
+    pub fn with_disabled_reason(mut self, reason: impl Into<String>) -> Self {
+        self.disabled_reason = Some(reason.into());
+        self
+    }
+
+    pub fn maybe_disabled_reason(mut self, reason: Option<impl Into<String>>) -> Self {
+        self.disabled_reason = reason.map(Into::into);
         self
     }
 }
@@ -113,6 +121,7 @@ pub struct ViewMetric {
     pub label: String,
     pub value: String,
     pub subtitle: String,
+    pub help: Option<String>,
 }
 
 impl ViewMetric {
@@ -125,6 +134,63 @@ impl ViewMetric {
             label: label.into(),
             value: value.into(),
             subtitle: subtitle.into(),
+            help: None,
+        }
+    }
+
+    pub fn with_help(mut self, tip: impl Into<String>) -> Self {
+        self.help = Some(tip.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewBanner<C> {
+    pub id: Option<String>,
+    pub tone: ViewTone,
+    pub title: String,
+    pub body: Option<String>,
+    pub actions: Vec<ViewAction<C>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewConfirm<C> {
+    pub id: String,
+    pub tone: ViewTone,
+    pub title: String,
+    pub body: Option<String>,
+    pub cancel_id: String,
+    pub cancel_label: String,
+    pub cancel_cmd: C,
+    pub confirm_id: String,
+    pub confirm_label: String,
+    pub confirm_style: ViewBtn,
+    pub confirm_disabled: bool,
+    pub confirm_cmd: C,
+}
+
+impl<C> ViewConfirm<C> {
+    pub fn new(
+        id: impl Into<String>,
+        tone: ViewTone,
+        title: impl Into<String>,
+        body: Option<String>,
+        cancel: (impl Into<String>, impl Into<String>, C),
+        confirm: (impl Into<String>, impl Into<String>, ViewBtn, bool, C),
+    ) -> Self {
+        Self {
+            id: id.into(),
+            tone,
+            title: title.into(),
+            body,
+            cancel_id: cancel.0.into(),
+            cancel_label: cancel.1.into(),
+            cancel_cmd: cancel.2,
+            confirm_id: confirm.0.into(),
+            confirm_label: confirm.1.into(),
+            confirm_style: confirm.2,
+            confirm_disabled: confirm.3,
+            confirm_cmd: confirm.4,
         }
     }
 }
@@ -135,11 +201,13 @@ pub enum ViewRow<C> {
         title: String,
         detail: String,
         value: String,
+        help: Option<String>,
     },
     Controls {
         title: String,
         detail: String,
         controls: Vec<ViewControl<C>>,
+        help: Option<String>,
     },
     Switch {
         id: String,
@@ -147,6 +215,8 @@ pub enum ViewRow<C> {
         detail: String,
         checked: bool,
         disabled: bool,
+        disabled_reason: Option<String>,
+        help: Option<String>,
         on_toggle: C,
     },
     Meter {
@@ -156,13 +226,7 @@ pub enum ViewRow<C> {
         detail: String,
         tone: ViewTone,
     },
-    Banner {
-        id: Option<String>,
-        tone: ViewTone,
-        title: String,
-        body: Option<String>,
-        actions: Vec<ViewAction<C>>,
-    },
+    Banner(ViewBanner<C>),
     Mono {
         id: String,
         text: String,
@@ -171,20 +235,7 @@ pub enum ViewRow<C> {
         id: String,
         steps: Vec<(String, u8)>,
     },
-    Confirm {
-        id: String,
-        tone: ViewTone,
-        title: String,
-        body: Option<String>,
-        cancel_id: String,
-        cancel_label: String,
-        cancel_cmd: C,
-        confirm_id: String,
-        confirm_label: String,
-        confirm_style: ViewBtn,
-        confirm_disabled: bool,
-        confirm_cmd: C,
-    },
+    Confirm(Box<ViewConfirm<C>>),
     Slot(u8),
 }
 
@@ -198,6 +249,7 @@ impl<C> ViewRow<C> {
             title: title.into(),
             detail: detail.into(),
             value: value.into(),
+            help: None,
         }
     }
 
@@ -210,6 +262,7 @@ impl<C> ViewRow<C> {
             title: title.into(),
             detail: detail.into(),
             controls,
+            help: None,
         }
     }
 
@@ -222,6 +275,7 @@ impl<C> ViewRow<C> {
             title: title.into(),
             detail: detail.into(),
             controls: actions.into_iter().map(ViewControl::Action).collect(),
+            help: None,
         }
     }
 
@@ -247,6 +301,8 @@ impl<C> ViewRow<C> {
             detail: detail.into(),
             checked,
             disabled,
+            disabled_reason: None,
+            help: None,
             on_toggle,
         }
     }
@@ -270,17 +326,19 @@ impl<C> ViewRow<C> {
 
 #[derive(Debug, Clone)]
 pub enum ViewBlock<C> {
-    Banner {
-        id: Option<String>,
-        tone: ViewTone,
-        title: String,
-        body: Option<String>,
-        actions: Vec<ViewAction<C>>,
-    },
+    Banner(ViewBanner<C>),
     Section {
         id: String,
         title: Option<String>,
         subtitle: Option<String>,
+        rows: Vec<ViewRow<C>>,
+    },
+    Disclosure {
+        id: String,
+        title: String,
+        detail: Option<String>,
+        open: bool,
+        toggle_cmd: C,
         rows: Vec<ViewRow<C>>,
     },
     Metrics {
@@ -298,20 +356,7 @@ pub enum ViewBlock<C> {
         id: String,
         choices: Vec<(String, bool, C)>,
     },
-    Confirm {
-        id: String,
-        tone: ViewTone,
-        title: String,
-        body: Option<String>,
-        cancel_id: String,
-        cancel_label: String,
-        cancel_cmd: C,
-        confirm_id: String,
-        confirm_label: String,
-        confirm_style: ViewBtn,
-        confirm_disabled: bool,
-        confirm_cmd: C,
-    },
+    Confirm(Box<ViewConfirm<C>>),
     Empty {
         id: String,
         title: String,
@@ -408,13 +453,13 @@ impl<C> ViewRows<C> {
         body: Option<String>,
         actions: Vec<ViewAction<C>>,
     ) -> &mut Self {
-        self.0.push(ViewRow::Banner {
+        self.0.push(ViewRow::Banner(ViewBanner {
             id: id.map(str::to_owned),
             tone,
             title: title.into(),
             body,
             actions,
-        });
+        }));
         self
     }
 
@@ -445,6 +490,20 @@ impl<C> ViewRows<C> {
 
     pub fn push(&mut self, row: ViewRow<C>) -> &mut Self {
         self.0.push(row);
+        self
+    }
+
+    /// Attach a quiet `?` hover tooltip to the most recently added row.
+    pub fn with_help(&mut self, tip: impl Into<String>) -> &mut Self {
+        let tip = Some(tip.into());
+        if let Some(last) = self.0.last_mut() {
+            match last {
+                ViewRow::Kv { help, .. }
+                | ViewRow::Controls { help, .. }
+                | ViewRow::Switch { help, .. } => *help = tip,
+                _ => {}
+            }
+        }
         self
     }
 }
@@ -483,6 +542,30 @@ impl<C> ViewPage<C> {
         let mut r = ViewRows::default();
         f(&mut r);
         self.0.push(ViewBlock::section(id, title, subtitle, r.0));
+        self
+    }
+
+    pub fn disclosure(
+        &mut self,
+        id: impl Into<String>,
+        title: impl Into<String>,
+        detail: Option<String>,
+        open: bool,
+        toggle_cmd: C,
+        f: impl FnOnce(&mut ViewRows<C>),
+    ) -> &mut Self {
+        let mut r = ViewRows::default();
+        if open {
+            f(&mut r);
+        }
+        self.0.push(ViewBlock::Disclosure {
+            id: id.into(),
+            title: title.into(),
+            detail,
+            open,
+            toggle_cmd,
+            rows: r.0,
+        });
         self
     }
 
@@ -570,13 +653,13 @@ impl<C> ViewBlock<C> {
         body: Option<String>,
         actions: Vec<ViewAction<C>>,
     ) -> Self {
-        Self::Banner {
+        Self::Banner(ViewBanner {
             id: id.map(str::to_owned),
             tone,
             title: title.into(),
             body,
             actions,
-        }
+        })
     }
 
     pub fn section(
