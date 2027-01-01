@@ -4,6 +4,7 @@
 pub mod controller;
 pub mod guide;
 pub mod lite;
+pub mod live_screen;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

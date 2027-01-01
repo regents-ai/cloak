@@ -168,6 +168,7 @@ impl RegentsWorkbenchView {
                 window.viewport_size().width - px(80.),
                 window,
                 cx,
+                |id, name, active| self.shell.tab_marker(id, name, "tabs", active, cx),
                 cx.listener(|t, slug: &RegentsSlug, w, cx| t.select_slug(*slug, w, cx)),
             ))
     }
@@ -213,6 +214,7 @@ impl RegentsWorkbenchView {
                     width,
                     window,
                     cx,
+                    |id, name, active| self.shell.tab_marker(id, name, "pages", active, cx),
                     cx.listener(|t, id: &&str, _, cx| t.open_desk("predict", id, cx)),
                 ));
         }

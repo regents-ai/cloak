@@ -86,6 +86,20 @@ fn defer_navigation(
 }
 
 impl ShellHost for WeakEntity<WorkspaceWindow> {
+    #[cfg(feature = "pack-regents-network")]
+    fn tab_marker(
+        &self,
+        id: &str,
+        label: &str,
+        group: &'static str,
+        current: bool,
+        cx: &App,
+    ) -> Option<gpui_kit::AnyElement> {
+        self.upgrade()?
+            .read(cx)
+            .voice_ring(id, label, group, true, current, cx)
+    }
+
     #[cfg(feature = "pack-work-markets")]
     fn is_alive(&self) -> bool {
         self.upgrade().is_some()

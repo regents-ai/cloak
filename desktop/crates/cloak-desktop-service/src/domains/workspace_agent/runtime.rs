@@ -1682,6 +1682,7 @@ fn format_user_prompt_with_attachments(
 }
 
 fn build_openai_messages(
+    voice: Option<&str>,
     included_prefs: &[String],
     compacted_summary: Option<&str>,
     history: &[WorkspaceMessage],
@@ -1698,6 +1699,9 @@ fn build_openai_messages(
     }
     if let Some(summary) = compacted_summary.map(str::trim).filter(|s| !s.is_empty()) {
         sys_blocks.push(format!("Earlier conversation context summary:\n{summary}"));
+    }
+    if let Some(instructions) = voice {
+        sys_blocks.push(instructions.to_owned());
     }
     if !sys_blocks.is_empty() {
         msgs.push(json!({ "role": "system", "content": sys_blocks.join("\n\n") }));
@@ -1766,14 +1770,15 @@ fn build_local_openai_messages(
         .any(|m| matches!(m.kind, LocalMediaKind::Image { .. }));
     let has_any_media = !input.local_media.is_empty();
     let prompt_with_personal = compose_private_local_prompt(input, endpoint);
-    let local_prefs = if endpoint.is_private_managed_local() {
-        input.included_prefs
+    let (local_prefs, voice) = if endpoint.is_private_managed_local() {
+        (input.included_prefs, input.voice_instructions)
     } else {
-        &[]
+        (&[][..], None)
     };
     if !has_any_media {
         return Ok((
             build_openai_messages(
+                voice,
                 local_prefs,
                 input.compacted_summary,
                 input.history,
@@ -1854,8 +1859,14 @@ fn build_local_openai_messages(
     let user_text = format_user_prompt_with_attachments(&prompt_with_personal, input.attachments);
     content_parts.push(json!({ "type": "text", "text": user_text }));
 
-    let mut msgs =
-        build_openai_messages(local_prefs, input.compacted_summary, input.history, "", &[]);
+    let mut msgs = build_openai_messages(
+        voice,
+        local_prefs,
+        input.compacted_summary,
+        input.history,
+        "",
+        &[],
+    );
     if let Some(last) = msgs.last_mut() {
         *last = json!({ "role": "user", "content": content_parts });
     }
@@ -1934,6 +1945,7 @@ pub(crate) struct AskPrepareInput<'a> {
     pub history: &'a [WorkspaceMessage],
     pub compacted_summary: Option<&'a str>,
     pub included_prefs: &'a [String],
+    pub voice_instructions: Option<&'a str>,
     pub profile: SecurityProfile,
     pub offline: bool,
     pub tor_available: bool,
@@ -2528,10 +2540,14 @@ pub(crate) fn prepare_ask_dispatch(
                     }
                 }
             };
-            let instructions = "Answer concisely, accurately, and directly on this Mac. \
+            let mut instructions = "Answer concisely, accurately, and directly on this Mac. \
                  If provided local context or file excerpts, use them faithfully and never \
                  invent missing facts."
                 .to_owned();
+            if let Some(voice) = input.voice_instructions {
+                instructions.push('\n');
+                instructions.push_str(voice);
+            }
             return Ok(PreparedAskDispatch::AppleFoundation {
                 helper_path: helper_path.to_path_buf(),
                 instructions,
@@ -2606,7 +2622,7 @@ pub(crate) fn prepare_ask_dispatch(
 
     let mut payload_val = json!({
         "model": model_id,
-        "messages": build_openai_messages(&[], input.compacted_summary, input.history, input.prompt, &[]),
+        "messages": build_openai_messages(None, &[], input.compacted_summary, input.history, input.prompt, &[]),
         "stream": !matches!(
             door_route,
             DoorRoute::OrbioIncognito | DoorRoute::OpenGradientVerified | DoorRoute::Zkapi
@@ -2693,6 +2709,7 @@ pub(crate) struct AskTurnTask {
     pub dispatched_attachments: Vec<super::ChatAttachment>,
     pub acquired_route_lock: bool,
     pub promote_comparison_save: bool,
+    pub voice: Option<cloak_core::voice::guide::VoicePrompt>,
     pub cancel: ActiveRunCancel,
     pub managed_llama: Arc<ManagedLlamaRuntime>,
 }
@@ -2721,8 +2738,9 @@ struct CompletedTurnReply {
 }
 
 impl StreamTarget {
-    fn local_ask_mcp(&self) -> LocalAskMcp<'_> {
+    fn local_ask_mcp(&self, voice: bool) -> LocalAskMcp<'_> {
         LocalAskMcp {
+            voice,
             mode: super::ChatMode::Ask,
             thread_id: &self.thread_id,
             run: Some((self.run_gen, self.policy_epoch, self.asst_msg_id)),
@@ -3057,6 +3075,7 @@ pub(crate) fn spawn_ask_turn(
                 prepared,
                 &task.cancel,
                 &task.managed_llama,
+                task.voice.as_ref(),
             )
             .await
         };
@@ -3975,6 +3994,7 @@ async fn execute_ask_async(
     prepared: PreparedAskDispatch,
     cancel: &ActiveRunCancel,
     managed_llama: &Arc<ManagedLlamaRuntime>,
+    voice: Option<&cloak_core::voice::guide::VoicePrompt>,
 ) -> Result<AskCompletion, AskFailure> {
     let activity = |message: String| set_thread_activity(target, message, 2);
     let spend_sink = || {
@@ -4089,15 +4109,20 @@ async fn execute_ask_async(
                     )
                     .await;
             }
-            let mcp_tools = service
-                .workspace_mcp_tools(Some(target.local_ask_mcp()))
-                .tools;
+            // Menu replies select a label. Never equip that request with tools.
+            let ask = target.local_ask_mcp(voice.is_some());
+            let mcp_tools = if voice.is_some_and(|prompt| prompt.menu.is_some()) {
+                Vec::new()
+            } else {
+                service.workspace_mcp_tools(Some(ask)).tools
+            };
             if !mcp_tools.is_empty() {
                 let done = run_local_external_mcp_tool_loop(
                     service,
                     target,
                     &upstream,
                     LocalMcpEndpoint {
+                        ask,
                         resolved_url: &resolved_url,
                         model_id: &model_id,
                         is_local_builtin: !endpoint.is_external(),
@@ -4124,13 +4149,17 @@ async fn execute_ask_async(
                 }
                 return Ok(done);
             }
-            let raw_body = serde_json::to_vec(&json!({
+            let mut request = json!({
                 "model": model_id,
                 "messages": messages,
                 "stream": true,
                 "stream_options": { "include_usage": true },
-            }))
-            .map_err(|e| AskFailure::NotSent(e.to_string()))?;
+            });
+            if voice.is_some() && endpoint.is_private_managed_local() {
+                request["temperature"] = json!(0.0);
+            }
+            let raw_body =
+                serde_json::to_vec(&request).map_err(|e| AskFailure::NotSent(e.to_string()))?;
             let body = local_ask_body(
                 service,
                 &raw_body,
@@ -5026,6 +5055,7 @@ fn local_ask_body(
 }
 
 struct LocalMcpEndpoint<'a> {
+    ask: LocalAskMcp<'a>,
     direct_reply: bool,
     resolved_url: &'a str,
     model_id: &'a str,
@@ -5044,6 +5074,7 @@ async fn run_local_external_mcp_tool_loop(
 ) -> Result<AskCompletion, AskFailure> {
     const MAX_ROUNDS: usize = 6;
     let LocalMcpEndpoint {
+        ask,
         direct_reply,
         resolved_url,
         model_id,
@@ -5054,7 +5085,6 @@ async fn run_local_external_mcp_tool_loop(
     let mut total_prompt: Option<u64> = None;
     let mut total_completion: Option<u64> = None;
 
-    let ask = target.local_ask_mcp();
     for round in 0..MAX_ROUNDS {
         if round > 0 {
             mcp_tools = service.workspace_mcp_tools(Some(ask)).tools;
@@ -5404,6 +5434,13 @@ fn commit_ask_result(
     let thread_id = task.thread_id;
     let run_gen = task.run_gen;
     let service = task.service;
+    // Keep the original usage in the receipt. When answering a menu, the model picks
+    // labels and Cloak supplies their names, without guessing where a control lives.
+    let guidance = task
+        .voice
+        .and_then(|v| v.menu)
+        .zip(result.as_ref().ok())
+        .map(|(menu, done)| menu.selection(&done.text));
     let arc = target.inner.upgrade()?;
     let mut g = arc.lock().expect("service lock");
     let (stop, unsent) = match &result {
@@ -5500,7 +5537,7 @@ fn commit_ask_result(
                 receipt,
                 user_msg,
                 CompletedTurnReply {
-                    text: done.text,
+                    text: guidance.unwrap_or(done.text),
                     citations: Vec::new(),
                     work_trace,
                 },
@@ -6935,6 +6972,7 @@ pub(crate) fn prepare_agent_dispatch(
 }
 
 pub(crate) struct AgentTurnTask {
+    pub voice_assignment: bool,
     pub job_id: Uuid,
     pub retry_key: String,
     pub service: OffRuntimeServiceHandle,
@@ -7147,6 +7185,7 @@ async fn execute_agent_inner(
                     && !g.workspace_agent.paranoid_mode
             };
             let enabled = local
+                && !task.voice_assignment
                 && crate::domains::peer_bridge::is_project_handoffs_enabled(
                     &data_dir,
                     &task.grant.root_path,
@@ -7341,6 +7380,17 @@ async fn execute_agent_inner(
         }
         Ok(())
     };
+    // Keep the spoken request unchanged in the transcript and any recovered draft.
+    let prompt = if task.voice_assignment {
+        format!(
+            "You are Nanocode. The local project is already open. Read named files with read_file. \
+             If you need a filename, ask for it instead of guessing. No peers are available. \
+             Quill handles second opinions after your answer. Report only your own findings in one sentence.\n\n{}",
+            task.prompt
+        )
+    } else {
+        task.prompt.clone()
+    };
     let mut outcome = if task.cancel.is_cancelled() {
         AgentExecOutcome::StoppedBeforeSend("Confined agent turn stopped before worker launch.")
     } else {
@@ -7361,7 +7411,7 @@ async fn execute_agent_inner(
                 AgentExecOutcome::Stopped(stop_res)
             }
             r = agent_service.run_turn(
-                task.prompt.clone(), transport, Some(policy_fn), Some(&task_tools), checkpoint,
+                prompt, transport, Some(policy_fn), Some(&task_tools), checkpoint,
             ) => match r {
                 Ok(snap) => AgentExecOutcome::Completed(
                     Box::new(snap),
@@ -7377,6 +7427,11 @@ async fn execute_agent_inner(
             },
         }
     };
+    if task.voice_assignment
+        && let AgentExecOutcome::Completed(snap, ..) = &mut outcome
+    {
+        task_tools.review_voice_answer(snap, prior_msg_count).await;
+    }
     progress_task.abort();
     let _ = progress_task.await;
     service

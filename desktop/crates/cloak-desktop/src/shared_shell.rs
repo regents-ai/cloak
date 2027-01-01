@@ -483,6 +483,15 @@ impl RouterGlobal {
 
 /// Window actions shared by views that do not own their parent window.
 pub(crate) trait ShellHost {
+    #[cfg(feature = "pack-regents-network")]
+    fn tab_marker(
+        &self,
+        id: &str,
+        label: &str,
+        group: &'static str,
+        current: bool,
+        cx: &App,
+    ) -> Option<gpui_kit::AnyElement>;
     #[cfg(feature = "pack-work-markets")]
     fn is_alive(&self) -> bool;
     #[cfg(feature = "pack-work-markets")]

@@ -362,7 +362,8 @@ impl WorkspaceWindow {
                 if tab == SettingsSubRoute::Shortcuts && shortcuts_new && !sel {
                     row = row.trailing(StatusPill::label("New", NoticeTone::InfoBlue, cx));
                 }
-                items.push(row.render(cx).into_any_element());
+                let cue = self.voice_ring(meta.id, meta.title, "tabs", true, sel, cx);
+                items.push(row.render(cx).relative().children(cue).into_any_element());
             }
         }
         (items, index)

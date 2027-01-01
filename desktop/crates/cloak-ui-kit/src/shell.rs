@@ -555,6 +555,7 @@ impl SectionTabs {
         width: Pixels,
         window: &Window,
         cx: &App,
+        marker: impl Fn(&str, &str, bool) -> Option<AnyElement>,
         select: impl Fn(&T, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         Self::render_adaptive(
@@ -562,8 +563,8 @@ impl SectionTabs {
             tabs,
             selected,
             width,
-            window,
-            cx,
+            (window, cx),
+            marker,
             select,
         )
     }
@@ -575,6 +576,7 @@ impl SectionTabs {
         width: Pixels,
         window: &Window,
         cx: &App,
+        marker: impl Fn(&str, &str, bool) -> Option<AnyElement>,
         select: impl Fn(&T, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         Self::render_adaptive(
@@ -582,8 +584,8 @@ impl SectionTabs {
             tabs,
             selected,
             width,
-            window,
-            cx,
+            (window, cx),
+            marker,
             select,
         )
     }
@@ -593,8 +595,8 @@ impl SectionTabs {
         tabs: impl IntoIterator<Item = (T, impl Into<SharedString>, SharedString, Option<LucideIcon>)>,
         selected: Option<T>,
         width: Pixels,
-        window: &Window,
-        cx: &App,
+        (window, cx): (&Window, &App),
+        marker: impl Fn(&str, &str, bool) -> Option<AnyElement>,
         select: impl Fn(&T, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let tabs: Vec<_> = tabs
@@ -604,6 +606,16 @@ impl SectionTabs {
         if tabs.is_empty() {
             return div().into_any_element();
         }
+        // Button labels clip overflow. Keep the marker on the full control, outside that clip.
+        let marked = |button: AnyElement, cue: Option<AnyElement>| match cue {
+            Some(ring) => div()
+                .relative()
+                .min_w_0()
+                .child(button)
+                .child(ring)
+                .into_any_element(),
+            None => button,
+        };
         let select = Rc::new(select);
         let on_tab = move |tab: T, active: bool| {
             let select = select.clone();
@@ -640,7 +652,8 @@ impl SectionTabs {
                 ("section-menu".into(), "Sections".into()),
                 |(_, id, l, _)| (id.clone(), l.clone()),
             );
-            return Button::new(id.clone())
+            let cue = marker(&id, "Sections menu", false);
+            let menu = Button::new(id.clone())
                 .active(|s| s.opacity(0.88))
                 .small()
                 .wrap_safe()
@@ -662,6 +675,7 @@ impl SectionTabs {
                     })
                 })
                 .into_any_element();
+            return marked(menu, cue);
         };
         let t = ThemeTokens::of(cx);
         let container = match bar_style {
@@ -671,6 +685,7 @@ impl SectionTabs {
         container
             .children(tabs.into_iter().map(|(tab, id, label, icon)| {
                 let active = Some(tab) == selected;
+                let cue = marker(&id, &label, active);
                 let base = Btn::interactive(id.clone(), on_tab(tab, active));
                 let button = match bar_style {
                     TabBarStyle::Segmented => Self::tab(base, active, cx).h(size + px(14.)),
@@ -689,7 +704,7 @@ impl SectionTabs {
                         })
                         .text_color(if active { t.fg } else { t.nav_muted_fg }),
                 };
-                button
+                let button = button
                     .px(px(padding))
                     .accessibility_id(id)
                     .accessibility_label(label.clone())
@@ -708,6 +723,8 @@ impl SectionTabs {
                             })
                             .child(label),
                     )
+                    .into_any_element();
+                marked(button, cue)
             }))
             .into_any_element()
     }

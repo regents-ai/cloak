@@ -11,6 +11,7 @@ use crate::service::{
 use cloak_core::rag::{LocalFolderRagIndex, verify_passage};
 use cloak_core::sidecar_integrity::{locate_installed_sidecar, verify_sidecar_before_spawn};
 use cloak_core::storage::{read_bounded_regular_file_if_present, write_owner_only_atomically};
+use cloak_core::voice::guide::{Choice, Control, VoicePrompt};
 use cloak_platform::{
     APPLE_FOUNDATION_DISPLAY_LABEL, AppleFoundationStatus, PersonalDataSource,
     PersonalDataStatuses, fetch_matching_contact_lines, fetch_open_reminder_lines,
@@ -555,7 +556,7 @@ impl DesktopService {
             .flatten()
             .filter(|path| probe_apple_foundation_status(Some(path)).is_available());
         let mut context = LocalAskContext {
-            spoken: false,
+            voice: None,
             service_generation,
             revision,
             apple,
@@ -672,7 +673,7 @@ impl DesktopService {
 
 /// Short-lived local input. Only the service can read it, and no excerpts enter a saved draft.
 pub struct LocalAskContext {
-    pub(crate) spoken: bool,
+    pub(crate) voice: Option<VoicePrompt>,
     service_generation: u64,
     revision: u64,
     pub(crate) apple: Option<PathBuf>,
@@ -682,8 +683,8 @@ pub struct LocalAskContext {
 
 impl LocalAskContext {
     /// This single answer will be read aloud. Keep saved chat preferences intact.
-    pub fn for_voice(mut self) -> Self {
-        self.spoken = true;
+    pub fn for_voice(mut self, controls: &[Control], prior: Option<&Choice>) -> Self {
+        self.voice = Some(VoicePrompt::new(controls, prior));
         self
     }
 

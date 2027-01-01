@@ -35,6 +35,14 @@ Choosing a folder lets Cloak read eligible files locally. Before sending anythin
 3. Keep talking or interrupt the reply. The microphone stays on when you switch apps. Click the menu bar wave to stop from any app. In Cloak, choose **Stop voice** or press Escape. You can also say “Stop listening.”
 4. Use **Show conversation** for the full thread. Edit a reply and save it to Private Inbox if you want to keep it there.
 
+Say “Wait” to interrupt a reply or “Stop listening” to end the call. Ask “Which tools can you use?” to check access.
+In **Local only**, open an authorized Agent project before starting voice. Name the file, for example “Ask Nanocode to read README.md and summarize it.”
+Say “Team status” to hear progress or “Stop the task” to cancel. Review edits and external handoffs yourself.
+
+On Mac, **Quill → Agents → Agent controls → Start voice control** uses Accessibility to press named buttons in one window.
+Switch to that window and say “Click Next.” Say “Cancel” to clear pending steps or “Stop” to end control.
+Switching away or reaching five minutes ends the session.
+
 Hold **Control+Shift+Space** to dictate a draft without sending. Locking Cloak or your Mac ends the call. Windows and Linux support typing.
 
 For offline transcription, choose **Local → Voice → Speech to Text → TinyASR → Download** in Normal Web.

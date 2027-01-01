@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Mac, interrupt a local Quill reply or correct a question while the mic stays on. Quill can start reading the first sentence while the next one is still being written.
+- Ask Quill which tools are available, point to a visible control or give Nanocode a task in your open local project. Changes still need your review.
+- In **Quill → Agents → Agent controls**, start **Live Screen** to press named buttons in one Mac window. Say “Cancel” to drop a pending press or “Stop” to finish.
+
 - In **Regents → Predictions**, switch between Coinbase Markets and **Cloak {Predict}** without losing your search. You can browse public Kalshi markets without connecting Coinbase and compare a question with evidence from Chainagent.
 - Choose which chats to match. Set separate limits for your words and model replies, try the H100 example on your device and review paper estimates based on current offers. Predict places no orders.
 

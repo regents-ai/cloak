@@ -191,6 +191,7 @@ struct QuickBarRunView {
     footer: Option<String>,
     cancelled: bool,
     received: bool,
+    streaming_reply: bool,
 }
 
 impl QuickBarRunView {
@@ -1630,8 +1631,13 @@ impl WorkspaceWindow {
                 .rev()
                 .find(|m| m.role == "assistant")
         });
+        // A model may revise its choice as it speaks. Show only the resolved options.
+        let choosing = self
+            .shell_overlay_state(cx)
+            .and_then(|st| st.call.as_ref()?.last_cue.as_ref())
+            .is_some_and(|cue| cue.choice.asking());
         let answer_text = answer
-            .filter(|m| !m.content.trim().is_empty())
+            .filter(|m| !(m.content.trim().is_empty() || choosing && m.streaming))
             .map(|m| m.content.clone());
         // A queued request or a restored draft is not a model acknowledgement.
         let received = answer.is_some_and(|m| {
@@ -1692,6 +1698,12 @@ impl WorkspaceWindow {
             })
             .unwrap_or_default();
         QuickBarRunView {
+            streaming_reply: !choosing
+                && t.mode == ChatMode::Ask
+                && t.effective_route_id() == "local"
+                && matches!(t.run_state, AgentRunState::Running { .. })
+                && t.route_change_prompt.is_none()
+                && answer.is_some_and(|m| m.streaming && m.completion_status.is_none()),
             received,
             earlier,
             stop_run: active_run.filter(|_| t.can_stop()).cloned(),
@@ -2105,11 +2117,19 @@ impl WorkspaceWindow {
                     }
                     match result {
                         Ok(context) => {
-                            let context = if live || sample {
-                                context.for_voice()
-                            } else {
-                                context
-                            };
+                            let call = this.shell_overlay_state(cx).and_then(|st| st.call.as_ref());
+                            let context =
+                                if let Some(call) = call.filter(|_| window.is_window_active()) {
+                                    let screen = call.screen.borrow();
+                                    let prior = call.last_cue.as_ref().filter(|cue| {
+                                        !cue.expired(window, &this.current_destination(cx), &screen)
+                                    });
+                                    context.for_voice(&screen, prior.map(|cue| &cue.choice))
+                                } else if live || sample {
+                                    context.for_voice(&[], None)
+                                } else {
+                                    context
+                                };
                             this.send_quick_bar_message(Some(context), window, cx);
                         }
                         Err(error) => this.set_quick_bar_status(&error.to_string(), cx),

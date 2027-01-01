@@ -4,6 +4,8 @@
 //! 3-OS Execution-Only Linux Guest controller (`PRD §4, §6-§11`).
 
 pub mod attachments;
+mod voice_team;
+pub use voice_team::VoiceProject;
 pub mod catalog;
 mod cloud_disclosure;
 mod comparison;
@@ -4442,7 +4444,7 @@ impl DesktopService {
                 self.workspace_agent_snapshot(),
             ));
         }
-        self.execute_turn_with_local_context(thread_id, trimmed, None, None, prepared_context)
+        self.execute_turn_with_local_context(thread_id, trimmed, None, None, prepared_context, None)
     }
 
     fn execute_turn_internal(
@@ -4452,7 +4454,14 @@ impl DesktopService {
         approved_review: Option<(u64, u64)>,
         saved_turn: Option<&saved_chat::SavedTurn>,
     ) -> Result<TurnSubmissionOutcome, ServiceError> {
-        self.execute_turn_with_local_context(thread_id, trimmed, approved_review, saved_turn, None)
+        self.execute_turn_with_local_context(
+            thread_id,
+            trimmed,
+            approved_review,
+            saved_turn,
+            None,
+            None,
+        )
     }
 
     fn execute_turn_with_local_context(
@@ -4462,11 +4471,21 @@ impl DesktopService {
         approved_review: Option<(u64, u64)>,
         saved_turn: Option<&saved_chat::SavedTurn>,
         prepared_context: Option<LocalAskContext>,
+        assignment: Option<&voice_team::VoiceAssignment>,
     ) -> Result<TurnSubmissionOutcome, ServiceError> {
+        let check_assignment = |g: &ServiceInner| {
+            if assignment.is_some_and(|a| !a.current(g)) {
+                return Err(ServiceError::ExecutionBlocked(
+                    "Check the project and draft in Quill first.".into(),
+                ));
+            }
+            Ok(())
+        };
         let waiting_id = saved_turn.and_then(|turn| turn.item_id.as_deref());
-        let restore_draft_on_fail = waiting_id.is_none();
+        let restore_draft_on_fail = waiting_id.is_none() && assignment.is_none();
         let (start_route, start_mode, exclude_personal_pre, thread_gen) = {
             let g = self.lock_inner();
+            check_assignment(&g)?;
             check_turn_access(&g, thread_id)?;
             let t = g.workspace_agent.require_thread(thread_id)?;
             (
@@ -4493,6 +4512,7 @@ impl DesktopService {
         let personal = local.as_mut().and_then(LocalAskContext::take_personal);
 
         let mut g = self.lock_chat_writer(thread_id);
+        check_assignment(&g)?;
         check_turn_access(&g, thread_id)?;
         let current = g.workspace_agent.require_thread(thread_id)?;
         if saved_turn.is_none()
@@ -4566,7 +4586,8 @@ impl DesktopService {
         };
         let grant_opt = wa.project_grant(thread).cloned();
         let exclude_personal = thread.exclude_personal_context;
-        let spoken = local.as_ref().is_some_and(|ctx| ctx.spoken);
+        let voice = local.as_mut().and_then(|ctx| ctx.voice.take());
+        let spoken = voice.is_some();
         let direct_reply = spoken || (thread.direct_first_reply && thread.messages.is_empty());
 
         // If an untouched initial local thread started in the unselected state before any model
@@ -4764,23 +4785,13 @@ impl DesktopService {
             g.workspace_agent.worker_contract = launch_contract;
         }
 
-        let (pref_audit, mut transient_included_prefs) = resolve_turn_preferences_for_thread(
+        let (pref_audit, transient_included_prefs) = resolve_turn_preferences_for_thread(
             &g,
             thread_id,
             mode,
             route_def.is_cloud,
             exclude_personal,
         );
-
-        if spoken {
-            transient_included_prefs.push(
-                "Answer in the speaker’s language. If they correct themselves, answer only the \
-                 corrected request. Use plain spoken text, usually one or two short sentences. \
-                 Check calculations. Give exact results with any remainder, even if the full \
-                 answer needs a few extra words."
-                    .to_owned(),
-            );
-        }
 
         let dispatch = |guard, label: &str, pref_audit, upgrade_prompt| {
             dispatch_async_turn(
@@ -4860,6 +4871,7 @@ impl DesktopService {
                 history: &history,
                 compacted_summary,
                 included_prefs: &transient_included_prefs,
+                voice_instructions: voice.as_ref().map(|v| v.instructions.as_str()),
                 profile,
                 offline,
                 tor_available,
@@ -4938,6 +4950,7 @@ impl DesktopService {
                     dispatched_attachments: turn.attachments,
                     acquired_route_lock: turn.acquired_route_lock,
                     promote_comparison_save,
+                    voice,
                     cancel: turn.cancel,
                     managed_llama,
                 },
@@ -4975,7 +4988,8 @@ impl DesktopService {
         let managed_mlx = g.workspace_agent.managed_mlx_endpoint.clone();
         let data_dir = active_data_dir(&g);
         // A local selection can otherwise resolve to a separately configured loopback server.
-        let allow_approved_external = agent_references.is_none()
+        let allow_approved_external = assignment.is_none()
+            && agent_references.is_none()
             && route_by_id("external_local").is_allowed(profile, offline);
         let generation = g.meta.service_generation;
         let thread = g
@@ -5022,6 +5036,7 @@ impl DesktopService {
         let current = |g: &ServiceInner| {
             !g.meta.locked
                 && saved_turn.is_none_or(|turn| turn.current(g))
+                && assignment.is_none_or(|a| a.current(g))
                 && g.meta.service_generation == generation
                 && g.meta.policy_epoch == policy_epoch
                 && (approved_review.is_none()
@@ -5188,6 +5203,7 @@ impl DesktopService {
                 spawn_agent_turn(
                     self.runtime_bridge(),
                     AgentTurnTask {
+                        voice_assignment: assignment.is_some(),
                         job_id,
                         retry_key,
                         service: OffRuntimeServiceHandle::new(self.clone()),

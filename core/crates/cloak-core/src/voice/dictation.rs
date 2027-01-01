@@ -1,5 +1,6 @@
 //! Native speech and TinyASR share language selection, draft corrections and pause detection.
 use super::SpeechPause;
+use std::time::{Duration, Instant};
 
 pub const MAX_TRANSCRIPT_BYTES: usize = 128_000;
 
@@ -97,6 +98,11 @@ pub struct DictationDraft {
     // None until audio actually reaches the recognizer. No samples or levels are persisted.
     pub input_level: Option<u8>,
     pub pitch_hz: u16,
+    // Voice since the last recognized words. Reading a previous question must
+    // not clear a correction that started after its final transcript.
+    pub speech_pending: Option<Instant>,
+    quiet_since: Option<Instant>,
+    streaming_final: bool,
     pub offer_mac_mic: bool,
     pub language: Option<&'static SpeechLanguage>,
     pub revision: VoiceRevision,
@@ -137,6 +143,23 @@ impl DictationDraft {
         self.has_final() && self.pause.ready()
     }
 
+    /// TinyASR already waits for silence before committing a turn. Count that
+    /// quiet once, leaving time for the next meter frames to report a correction.
+    /// Named screen presses still use the full pause after the final.
+    pub fn ready_for_reply(&self) -> bool {
+        self.ready()
+            || self.streaming_final
+                && self.has_final()
+                && !self.pause.resumed
+                && self
+                    .quiet_since
+                    .is_some_and(|at| at.elapsed() >= Duration::from_millis(480))
+                && self
+                    .pause
+                    .finalized_at
+                    .is_some_and(|at| at.elapsed() >= Duration::from_millis(100))
+    }
+
     pub fn take_question(&mut self) -> String {
         self.committed = 0;
         self.partial = false;
@@ -168,6 +191,14 @@ impl DictationDraft {
                         .min(5);
                     let pitch = fields.next().and_then(|n| n.parse().ok()).unwrap_or(0);
                     if live && line != "READY" {
+                        if level < 2 && pitch == 0 {
+                            self.quiet_since.get_or_insert_with(Instant::now);
+                        } else {
+                            self.quiet_since = None;
+                        }
+                        if level >= 2 && (pitch != 0 || level >= 4) {
+                            self.speech_pending = Some(Instant::now());
+                        }
                         self.pause
                             .observe(level, pitch, self.pitch_hz, self.text.is_empty());
                     }
@@ -222,6 +253,8 @@ impl DictationDraft {
             if self.text != combined {
                 self.revision.revision += 1;
             }
+            self.speech_pending = None;
+            self.streaming_final = incremental && finalized;
             self.pause.update(finalized);
         }
         self.text = combined;

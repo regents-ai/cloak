@@ -270,6 +270,16 @@ impl WorkspaceWindow {
             width - px(32.) - reserved,
             window,
             cx,
+            |id, name, active| {
+                self.voice_ring(
+                    id,
+                    name.split(" (").next().unwrap_or(name),
+                    "tabs",
+                    true,
+                    active,
+                    cx,
+                )
+            },
             cx.listener(|this, pillar: &LocalPillar, window, cx| {
                 window.focus(&this.window_focus, cx);
                 this.navigate_local_page(pillar_spec(*pillar).default_page, cx);
@@ -320,6 +330,7 @@ impl WorkspaceWindow {
                             width - px(32.),
                             window,
                             cx,
+                            |id, name, active| self.voice_ring(id, name, "pages", true, active, cx),
                             cx.listener(|this, page: &LocalPage, window, cx| {
                                 window.focus(&this.window_focus, cx);
                                 this.navigate_local_page(*page, cx)

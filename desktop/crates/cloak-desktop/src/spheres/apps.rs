@@ -743,6 +743,7 @@ impl WorkspaceWindow {
             pane_width - px(32.) - btn_w,
             window,
             cx,
+            |id, name, active| self.voice_ring(id, name, "tabs", true, active, cx),
             cx.listener(move |this, tab: &AppsSubTab, w, cx| {
                 if inbox_only {
                     this.update_apps_ui(cx, |st| st.inbox_open = None);

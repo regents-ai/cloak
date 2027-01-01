@@ -122,6 +122,7 @@ impl WorkspaceWindow {
             width - px(32.),
             window,
             cx,
+            |id, name, active| self.voice_ring(id, name, "tabs", true, active, cx),
             cx.listener(|this, page: &Option<Page>, w, cx| {
                 let dest = match *page {
                     Some(sub) => Destination::Quill { sub },

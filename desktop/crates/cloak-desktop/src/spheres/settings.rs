@@ -723,6 +723,7 @@ impl WorkspaceWindow {
                 width - inset * 2. - px(80.),
                 window,
                 cx,
+                |id, name, active| self.voice_ring(id, name, "tabs", true, active, cx),
                 cx.listener(|t, tab: &SettingsTab, _, cx| {
                     t.open_settings_tab_from_ui(*tab, cx);
                 }),

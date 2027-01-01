@@ -442,6 +442,13 @@ impl DictationSession {
         self.generation
     }
 
+    pub(super) fn voice_input(
+        &self,
+        service: &DesktopService,
+    ) -> Option<&watch::Receiver<DictationDraft>> {
+        Arc::ptr_eq(&self.service.inner, &service.inner).then_some(&self.updates)
+    }
+
     pub fn input_level(&self) -> Option<u8> {
         self.updates.borrow().input_level
     }
@@ -471,6 +478,17 @@ impl DictationSession {
     /// Take one paragraph without closing the input. The reader appends a final
     /// segment and replaces only the tentative suffix under this same lock.
     pub fn next_voice_input(&mut self) -> Result<Option<VoiceInput>, String> {
+        self.next_input(DictationDraft::ready)
+    }
+
+    pub fn next_voice_reply(&mut self) -> Result<Option<VoiceInput>, String> {
+        self.next_input(DictationDraft::ready_for_reply)
+    }
+
+    fn next_input(
+        &mut self,
+        ready: fn(&DictationDraft) -> bool,
+    ) -> Result<Option<VoiceInput>, String> {
         // Meter updates never need the dictation lock or a copy of the words.
         {
             let draft = self.updates.borrow();
@@ -481,7 +499,7 @@ impl DictationSession {
                     .cloned()
                     .unwrap_or_else(|| "Voice ended.".into()));
             }
-            if draft.text.is_empty() || self.delivered == Some(draft.revision) && !draft.ready() {
+            if draft.text.is_empty() || self.delivered == Some(draft.revision) && !ready(&draft) {
                 return Ok(None);
             }
         }
@@ -494,7 +512,7 @@ impl DictationSession {
         };
         let draft = updates.borrow();
         self.delivered = Some(draft.revision);
-        if !draft.ready() {
+        if !ready(&draft) {
             return Ok(Some(VoiceInput::Hearing(draft.text.clone())));
         }
         drop(draft);
@@ -2326,7 +2344,7 @@ impl DesktopService {
             let stream_ok = tokio::task::spawn_blocking(move || {
                 let Some(out) = stdout else { return false };
                 let model = local.as_ref().map(|(model, locale)| (model, *locale));
-                read_dictation(BufReader::new(out), model, |event| {
+                read_dictation(BufReader::new(out), model, live, |event| {
                     let Some(dc) = mgr_bg.current_dictation(dict_gen) else {
                         return false;
                     };
@@ -3609,7 +3627,11 @@ impl SentenceChunkBuffer {
                         self.raw_tail.drain(..pos + delim_len);
                         self.mode = next_mode;
                     } else {
-                        let cut = safe_tail_cut(&self.raw_tail, "<think>".len() - 1);
+                        let cut = self
+                            .raw_tail
+                            .rfind('<')
+                            .filter(|&i| "<think>".starts_with(&self.raw_tail[i..]))
+                            .unwrap_or_else(|| self.raw_tail.trim_end_matches('`').len());
                         if cut > 0 {
                             self.pending.push_str(&self.raw_tail[..cut]);
                             self.raw_tail.drain(..cut);
@@ -3648,15 +3670,13 @@ fn is_bare_number_marker(prefix: &str) -> bool {
 }
 
 fn find_sentence_boundary(buf: &str) -> Option<usize> {
-    if let Some(para) = buf.find("\n\n") {
-        let candidate = &buf[..para];
-        if candidate.chars().any(char::is_alphanumeric) {
-            return Some(para + 2);
-        }
-    }
     let mut chars = buf.char_indices().peekable();
     while let Some((idx, ch)) = chars.next() {
         let end = idx + ch.len_utf8();
+        if ch == '\n' && buf[end..].starts_with('\n') && buf[..idx].contains(char::is_alphanumeric)
+        {
+            return Some(end + 1);
+        }
         if matches!(ch, '。' | '！' | '？' | '؟') {
             return Some(end);
         }
@@ -3664,8 +3684,19 @@ fn find_sentence_boundary(buf: &str) -> Option<usize> {
             && let Some(&(_, next_ch)) = chars.peek()
             && next_ch.is_whitespace()
         {
-            if ch == '.' && is_bare_number_marker(&buf[..idx]) {
-                continue;
+            if ch == '.' {
+                let prefix = &buf[..idx];
+                let last = prefix.split_whitespace().next_back().unwrap_or_default();
+                if is_bare_number_marker(prefix)
+                    || last.len() == 1 && last.starts_with(char::is_alphabetic)
+                    || last.contains('.') && last.chars().any(char::is_alphabetic)
+                    || matches!(
+                        last.to_ascii_lowercase().as_str(),
+                        "mr" | "mrs" | "ms" | "dr" | "prof" | "sr" | "jr" | "etc" | "vs"
+                    )
+                {
+                    continue;
+                }
             }
             return Some(end + next_ch.len_utf8());
         }
@@ -3685,6 +3716,14 @@ pub struct VoiceSpeechStream {
 }
 
 impl VoiceSpeechStream {
+    /// Do not take over playback for a partial word, markup or a list number.
+    pub fn first_sentence(text: &str) -> Option<&str> {
+        text.get(..find_sentence_boundary(text)?).filter(|first| {
+            first.contains(char::is_alphanumeric)
+                && !first.contains(['<', '`', '[', '{', ']', '}', '#', '*', '_', '\\'])
+        })
+    }
+
     pub fn playback_generation(&self) -> u64 {
         self.generation
     }

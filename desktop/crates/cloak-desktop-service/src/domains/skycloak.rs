@@ -4,6 +4,9 @@
 //! reconciliation, `SkycloakComputerController` over optional MIT `cua-driver`, and
 //! deterministic zero-LLM `Lite` WAL (`lite.sqlite3`).
 
+mod live_screen;
+use live_screen::LiveScreen;
+pub use live_screen::{LiveScreenStatus, ScreenVoice};
 use std::collections::BTreeMap;
 
 use cloak_core::skycloak::{
@@ -23,6 +26,7 @@ const MAX_RECENT_LITE_ROWS: usize = 16;
 
 /// Host-owned Skycloak runtime state held inside `ServiceInner`.
 pub(crate) struct SkycloakDomainState {
+    screen: LiveScreen,
     pub(crate) quill: super::quill::Quill,
     pub(crate) controller: SkycloakComputerController,
     pub(crate) pacing_gates: BTreeMap<String, PredictionPacingGate>,
@@ -38,6 +42,7 @@ pub(crate) struct SkycloakDomainState {
 impl Default for SkycloakDomainState {
     fn default() -> Self {
         Self {
+            screen: LiveScreen::default(),
             quill: Default::default(),
             controller: SkycloakComputerController::default(),
             pacing_gates: BTreeMap::new(),
@@ -55,6 +60,7 @@ impl Default for SkycloakDomainState {
 impl SkycloakDomainState {
     pub(crate) fn emergency_stop_locked(&mut self, reason: &str) -> EmergencyStopReport {
         self.quill = Default::default();
+        self.screen.stop("Live Screen stopped.");
         for gate in self.pacing_gates.values() {
             gate.stop(reason);
         }
@@ -67,6 +73,7 @@ impl SkycloakDomainState {
     pub(crate) fn snapshot(&self) -> SkycloakSnapshot {
         let c = &self.controller;
         SkycloakSnapshot {
+            live_screen: self.screen.status(),
             mode: c.mode(),
             admission_open: c.admission_open(),
             authority_epoch: c.authority_epoch(),
@@ -98,6 +105,8 @@ impl SkycloakDomainState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkycloakSnapshot {
+    #[serde(skip)]
+    pub live_screen: Option<LiveScreenStatus>,
     pub mode: SkycloakMode,
     pub admission_open: bool,
     pub authority_epoch: u64,
@@ -131,22 +140,27 @@ fn audit_skycloak(g: &mut ServiceInner, event: &str, msg: &str) {
 /// Closing it withdraws any words that the worker has not consumed.
 pub struct VoiceTask(PredictionPacingGate);
 
+fn local_only(g: &ServiceInner) -> bool {
+    g.meta.offline_session_enforced
+        || crate::service::wire_to_profile(&g.meta.security_profile)
+            == cloak_core::security_profile::SecurityProfile::LocalOnly
+}
+
 fn local_task<'a>(
     g: &'a ServiceInner,
     thread: &str,
     generation: u64,
 ) -> Option<&'a PredictionPacingGate> {
     use super::{external_mcp::LocalAskMcp, workspace_agent::ChatMode};
-    use cloak_core::security_profile::SecurityProfile;
     let gate = g.skycloak.pacing_gates.get(thread)?;
     let (epoch, message) = gate.local_voice_source()?;
     let scope = LocalAskMcp {
+        voice: true,
         thread_id: thread,
         mode: ChatMode::Agent,
         run: Some((generation, epoch, message)),
     };
-    let local = g.meta.offline_session_enforced
-        || crate::service::wire_to_profile(&g.meta.security_profile) == SecurityProfile::LocalOnly;
+    let local = local_only(g);
     let session = g.workspace_agent.agent_sessions.get(thread)?;
     let grant = g.workspace_agent.grants.get(&session.grant_id)?;
     let bound = g.workspace_agent.thread_by_id(thread)?;
@@ -180,6 +194,10 @@ impl VoiceTask {
 
     pub fn take_over(&self) -> bool {
         self.0.take_over()
+    }
+
+    pub fn finish_question(&self) {
+        self.0.finish_voice_question();
     }
 
     pub fn pause(&self) {
@@ -426,6 +444,14 @@ impl DesktopService {
     ) -> Result<SkycloakSnapshot, ServiceError> {
         let unlock = (mode == SkycloakMode::Act).then_some("enabling Quill Act mode");
         self.with_skycloak_mut(unlock, |g| {
+            if mode == SkycloakMode::Act
+                && (g.skycloak.screen.running() || g.skycloak.screen.finishing().is_some())
+            {
+                return Err(blocked(
+                    "Finish Live Screen before choosing another window.",
+                ));
+            }
+            g.skycloak.screen.stop("Live Screen stopped.");
             if mode == SkycloakMode::Act
                 && lease
                     .as_ref()

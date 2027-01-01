@@ -590,6 +590,7 @@ impl WorkspaceWindow {
                     window.viewport_size().width - px(212.),
                     window,
                     cx,
+                    |id, name, active| self.voice_ring(id, name, "tabs", true, active, cx),
                     cx.listener(|this, sub: &Route, w, cx| {
                         this.navigate_destination(
                             CloakDestination::PrivateFunds { sub: *sub },

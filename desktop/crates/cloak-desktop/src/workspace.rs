@@ -3150,6 +3150,7 @@ impl Render for WorkspaceWindow {
         self.sync_pearl_ui(window, cx);
         self.sync_chat_unread_state(None, None, cx);
         self.frame_count = self.frame_count.saturating_add(1);
+        self.begin_voice_frame(cx);
         if self.frame_count == 1 {
             if let Some((start, slot)) = self.first_frame_probe.take()
                 && let Ok(mut g) = slot.lock()

@@ -341,6 +341,11 @@ impl PlatformCapabilities {
         )
     }
 
+    /// Requires native, window-scoped Accessibility observation and semantic presses.
+    pub const fn supports_live_screen(&self) -> bool {
+        self.is_macos() && self.native_dictation_helper
+    }
+
     /// Whether zkAPI Sealed VM is available natively or via a staged guest pack on a supported
     /// hypervisor backend.
     pub fn supports_zkapi_sealed_vm(&self) -> bool {
