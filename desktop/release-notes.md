@@ -1,5 +1,5 @@
-Cloak 0.12.0-beta.7 for Mac · Build 2718
+Cloak 0.12.0-beta.8 for Mac · Build 2729
 
-- Expand Team in Quill to follow Nanocode reviews and connected agents. Open a result to draft a reply.
-- Search Live Activity by status or permission. See each blocked request once in Routing.
-- In Voice and dictation, watch the ribbons form an icon when you name a supported integration.
+- Download TinyASR for offline dictation in four languages. Keep typing after your last word in Quill.
+- New app connections keep tool results local by default. Choose Text replies only in Agent Firewall to block tool calls.
+- Updates started on beta 8 reopen your selected profile.

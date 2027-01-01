@@ -38,7 +38,7 @@ If the transcript shows only a dot, stop listening and type in **Quill → Chat*
 5. Choose **Show conversation** to read the full transcript.
 
 As you speak, the small squares below your words follow your voice. They move to new words and corrections.
-You can still select the text. Turn on **Reduce Motion** in system settings to hide the animation.
+You can select the text or keep typing after the last dictated word. Turn on **Reduce Motion** in system settings to hide the animation.
 
 ### Choose speech recognition
 

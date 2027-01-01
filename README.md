@@ -11,8 +11,9 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 
 [Download Cloak](https://regents.sh/cloak/download) · [Getting started](https://regents.sh/docs/cloak) · [Connect Claude Code](https://regents.sh/docs/cloak/claude-code) · [Releases](https://github.com/regents-ai/cloak/releases) · [Changelog](CHANGELOG.md)
 
-> **Mac Beta · 0.12.0-beta.7 (2718)** On betas 3 through 6, choose **Cloak → Check for Updates → Download → Install and Restart**.
-> In **Quill → Chat**, expand **Team** to see who was asked and who replied.
+> **Mac Beta · 0.12.0-beta.8 (2729)** On betas 3 through 7 with the default profile, choose **Cloak → Check for Updates → Download → Install and Restart**.
+> Using a separate profile on beta 7? Quit Cloak, install the disk image and reopen your chosen profile explicitly. The restart fix applies to updates that start on beta 8.
+> For offline transcription, download **TinyASR** in **Local → Voice → Speech to Text**. [Voice guide](docs/quill.md#choose-speech-recognition)
 > On beta 1 or 2, choose **Settings → Updates → Beta → Check Now → Download & Verify**.
 > Open the verified installer, quit Cloak, replace Cloak in Applications and reopen it.
 > On 0.11.x, choose the **Beta** update channel, then **Check for Updates**. Keep a backup of your data until you review the upgrade.

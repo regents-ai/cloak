@@ -37,6 +37,11 @@ Choosing a folder lets Cloak read eligible files locally. Before sending anythin
 
 Hold **Control+Shift+Space** to dictate a draft without sending. Locking Cloak or your Mac ends the call. Windows and Linux support typing.
 
+For offline transcription, choose **Local → Voice → Speech to Text → TinyASR → Download** in Normal Web.
+Once installed, the pack handles WAV files in English, Spanish, Italian and Portuguese. On macOS 26 or later,
+it also handles live dictation in those languages. You can keep typing after the final word appears.
+Turn on **Reduce Motion** to hide the animated tiles.
+
 In [Local → Voice](cloak://local/voice), save a note before asking a local model for a summary and tasks. If a recording ends early, check the transcript before saving. Choose two different languages to translate text offline.
 
 ## Delegate one task from a local agent {#delegate-a-task}

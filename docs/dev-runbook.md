@@ -2,7 +2,7 @@
 
 ## Mac desktop beta
 
-For `0.12.0-beta.7`, run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.7` at the repository root.
+For `0.12.0-beta.8`, run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.8` at the repository root.
 The desktop build reads [its own release notes](../desktop/release-notes.md). The older Mac build reads `app/release-notes.md`.
 
 **Mac update walkthrough**
