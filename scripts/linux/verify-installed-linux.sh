@@ -103,8 +103,7 @@ INNER_SCRIPT="${WORK_ROOT}/run-in-session.sh"
 cat > "${INNER_SCRIPT}" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-export HOME="${TEST_HOME}" XDG_RUNTIME_DIR="${TEST_RUNTIME}" XDG_CONFIG_HOME="${TEST_CONFIG}" \
-       XDG_DATA_HOME="${TEST_DATA}" XDG_CACHE_HOME="${TEST_CACHE}" WEBKIT_DISABLE_DMABUF_RENDERER=1 GDK_BACKEND=x11
+export WEBKIT_DISABLE_DMABUF_RENDERER=1 GDK_BACKEND=x11
 
 log()  { echo "[verify-linux:session] $*"; }
 fail() {
@@ -248,5 +247,8 @@ EOF
 
 chmod +x "${INNER_SCRIPT}"
 export APPIMAGE_PATH REPORT_PATH RESOURCE_ROOT TOR_VER MAX_GLIBC WORK_ROOT APPARMOR_PROFILE_LOADED HOST_BWRAP_OK HOST_BWRAP_DETAIL SHARE_JSON
+# D-Bus can start the keyring itself. Give it the same temporary home as the app before starting the session.
+export HOME="${TEST_HOME}" XDG_RUNTIME_DIR="${TEST_RUNTIME}" XDG_CONFIG_HOME="${TEST_CONFIG}" \
+       XDG_DATA_HOME="${TEST_DATA}" XDG_CACHE_HOME="${TEST_CACHE}"
 xvfb-run -a -s "-screen 0 1280x800x24" -- dbus-run-session -- "${INNER_SCRIPT}"
 log "ALL real-Linux installed runtime checks PASSED."
