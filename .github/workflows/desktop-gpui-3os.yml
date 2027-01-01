@@ -181,6 +181,7 @@ jobs:
         id: rust-build
         with:
           key: gpui-macos-check
+          prefetch: desktop/Cargo.toml
 
       - name: Strict clippy (default + fixture-pilot)
         run: |
@@ -252,6 +253,7 @@ jobs:
         id: rust-build
         with:
           key: gpui-macos-bundle-${{ hashFiles('core/Cargo.lock', 'agent-worker/Cargo.lock', 'guest/near/Cargo.lock', 'guest/sender/Cargo.lock') }}
+          prefetch: desktop/Cargo.toml
 
       - name: Cache pinned macOS llama.cpp archive
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4

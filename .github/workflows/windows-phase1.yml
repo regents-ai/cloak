@@ -75,6 +75,7 @@ jobs:
         id: rust-build
         with:
           key: windows-core
+          prefetch: core/Cargo.toml
           workspaces: core -> target
 
       - name: Test shared Rust core workspace
@@ -152,6 +153,7 @@ jobs:
         id: rust-build
         with:
           key: windows-tauri-shell
+          prefetch: windows/src-tauri/Cargo.toml
           workspaces: windows/src-tauri -> target
 
       - name: Setup pnpm

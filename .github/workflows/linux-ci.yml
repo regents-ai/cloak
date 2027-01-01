@@ -280,6 +280,7 @@ jobs:
         id: rust-build
         with:
           key: linux-installed-${{ hashFiles('core/Cargo.lock', 'agent-worker/Cargo.lock', 'guest/*/Cargo.lock', 'wallet/Cargo.lock') }}
+          prefetch: agent-worker/Cargo.toml
           workspaces: windows/src-tauri -> target
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with: { version: 10 }
