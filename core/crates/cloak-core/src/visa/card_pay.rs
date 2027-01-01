@@ -3,7 +3,7 @@
 //! written to `work.seal`, logs, diagnostics, or MCP output.
 use super::campaigns::format_usd_decimal;
 use super::runtime::{Account, Client, Response, protocol_error, response_meta};
-use super::tasks::revalidate_visa_binding;
+use super::tasks::{VisaBindingSpec, revalidate_visa_binding};
 use super::{Request, change_in, invalid, key, text_scan_clean};
 use crate::approval_contract::ApprovalStage;
 use chrono::Utc;
@@ -157,7 +157,7 @@ impl Drop for EphemeralCard {
         ] {
             s.zeroize();
         }
-        for opt in [
+        for s in [
             &mut self.name,
             &mut self.zip_code,
             &mut self.email,
@@ -165,10 +165,11 @@ impl Drop for EphemeralCard {
             &mut self.city,
             &mut self.state,
             &mut self.phone,
-        ] {
-            if let Some(s) = opt {
-                s.zeroize();
-            }
+        ]
+        .into_iter()
+        .flatten()
+        {
+            s.zeroize();
         }
     }
 }
@@ -317,15 +318,18 @@ fn reserve_card_payment(
         "merchant_name": merchant, "checkout_fields": wire_fields,
     });
     let digest = crate::jcs::sha256_prefixed_jcs(&payload).map_err(|_| protocol_error())?;
+    let destination = format!("visa:card:{host}");
     revalidate_visa_binding(
         data_dir,
         request,
-        "visa.card_pay",
-        ApprovalStage::ClaimOrFund,
-        &format!("visa:card:{host}"),
-        &digest,
-        spec.max_micro_usd,
-        "USD",
+        &VisaBindingSpec {
+            op_kind: "visa.card_pay",
+            stage: ApprovalStage::ClaimOrFund,
+            destination: &destination,
+            payload_digest: &digest,
+            max_cost_micro_usd: spec.max_micro_usd,
+            currency: "USD",
+        },
     )?;
     let project = key(request.project);
     let rec = change_in(data_dir, true, |j| {

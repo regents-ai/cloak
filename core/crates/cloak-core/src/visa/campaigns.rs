@@ -1,7 +1,7 @@
 //! Visa CLI 5.1.2 campaign posting, status inspection, and entry settlement/closure.
 //! Every write revalidates live `PolicyEpochStore` + `ApprovalBindingV3` with idempotency persistence.
 use super::runtime::{Account, Client, Response, protocol_error, response_meta};
-use super::tasks::{Outcome, extract_action_props, revalidate_visa_binding};
+use super::tasks::{Outcome, VisaBindingSpec, extract_action_props, revalidate_visa_binding};
 use super::{Request, change_in, invalid, key, text_scan_clean};
 use crate::approval_contract::ApprovalStage;
 use crate::taskmarket::{TaskmarketConfig, TaskmarketError};
@@ -275,12 +275,14 @@ fn reserve_campaign(
             revalidate_visa_binding(
                 data_dir,
                 request,
-                "visa.post_campaign",
-                ApprovalStage::FinalPublish,
-                "visa:taskmarket:post:campaign",
-                &digest,
-                total,
-                "OUSD",
+                &VisaBindingSpec {
+                    op_kind: "visa.post_campaign",
+                    stage: ApprovalStage::FinalPublish,
+                    destination: "visa:taskmarket:post:campaign",
+                    payload_digest: &digest,
+                    max_cost_micro_usd: total,
+                    currency: "OUSD",
+                },
             )?;
             let now = Utc::now().timestamp();
             let rec = if let Some(op_id) = request.operation {
@@ -573,15 +575,18 @@ pub(crate) async fn manage_campaign(
     };
     let digest =
         crate::jcs::sha256_prefixed_jcs(&(action_name, &args)).map_err(|_| protocol_error())?;
+    let destination = format!("visa:taskmarket:{action_name}:{task_id}");
     revalidate_visa_binding(
         data_dir,
         request,
-        "visa.manage_campaign",
-        ApprovalStage::Execute,
-        &format!("visa:taskmarket:{action_name}:{task_id}"),
-        &digest,
-        0,
-        "OUSD",
+        &VisaBindingSpec {
+            op_kind: "visa.manage_campaign",
+            stage: ApprovalStage::Execute,
+            destination: &destination,
+            payload_digest: &digest,
+            max_cost_micro_usd: 0,
+            currency: "OUSD",
+        },
     )?;
     client.require_tool("act")?;
     let op_id = request.operation.unwrap_or_else(Uuid::new_v4);

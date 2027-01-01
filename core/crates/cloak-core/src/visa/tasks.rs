@@ -218,10 +218,18 @@ pub(crate) fn extract_action_props<'a>(
         .and_then(|s| s["properties"].as_object())
 }
 
+pub(crate) struct VisaBindingSpec<'a> {
+    pub(crate) op_kind: &'a str,
+    pub(crate) stage: ApprovalStage,
+    pub(crate) destination: &'a str,
+    pub(crate) payload_digest: &'a str,
+    pub(crate) max_cost_micro_usd: u64,
+    pub(crate) currency: &'a str,
+}
+
 /// Revalidates an exact `ApprovalBindingV3` for any Visa write operation against live `PolicyEpochStore`.
 pub(crate) fn revalidate_visa_binding(
-    data_dir: &Path, request: &Request, op_kind: &str, stage: ApprovalStage,
-    destination: &str, payload_digest: &str, max_cost_micro_usd: u64, currency: &str,
+    data_dir: &Path, request: &Request, spec: &VisaBindingSpec<'_>,
 ) -> io::Result<()> {
     let live_policy = live_policy_snapshot(data_dir, request.profile, request.offline);
     if request.expected_policy_epoch.is_some_and(|exp| live_policy.policy_epoch > 0 && exp != live_policy.policy_epoch) {
@@ -229,16 +237,16 @@ pub(crate) fn revalidate_visa_binding(
     }
     let now = Utc::now();
     let mut exec_binding = mint_pending_approval_binding(ApprovalBindingDraft {
-        approval_id: Uuid::new_v4(), operation_kind: op_kind, stage, destination,
-        artifact_or_args_sha256: payload_digest, max_cost_micro_usd, currency,
+        approval_id: Uuid::new_v4(), operation_kind: spec.op_kind, stage: spec.stage, destination: spec.destination,
+        artifact_or_args_sha256: spec.payload_digest, max_cost_micro_usd: spec.max_cost_micro_usd, currency: spec.currency,
         expires_at: now + Duration::minutes(5), policy_epoch: live_policy.policy_epoch,
         posture_hash: &live_policy.posture_hash,
     });
     exec_binding.approving_device_id = "local-owner-session".into();
     verify_approval_binding_for_execution(&exec_binding, &ExecutionRevalidationInput {
-        live_policy: &live_policy, expected_operation_kind: op_kind, expected_stage: stage,
-        expected_destination: destination, live_artifact_or_args_sha256: payload_digest,
-        actual_cost_micro_usd: max_cost_micro_usd, expected_currency: currency, now,
+        live_policy: &live_policy, expected_operation_kind: spec.op_kind, expected_stage: spec.stage,
+        expected_destination: spec.destination, live_artifact_or_args_sha256: spec.payload_digest,
+        actual_cost_micro_usd: spec.max_cost_micro_usd, expected_currency: spec.currency, now,
     }).map_err(|_| invalid("Could not verify live approval binding for this Visa action."))
 }
 
@@ -463,9 +471,12 @@ pub(crate) async fn settle_task(
     })?;
     let args = json!({"task_id": task_id});
     let digest = crate::jcs::sha256_prefixed_jcs(&("settle", &args)).map_err(|_| protocol_error())?;
+    let destination = format!("visa:taskmarket:settle:{task_id}");
     revalidate_visa_binding(
-        data_dir, request, "visa.settle_task", ApprovalStage::Execute,
-        &format!("visa:taskmarket:settle:{task_id}"), &digest, 0, "OUSD",
+        data_dir, request, &VisaBindingSpec {
+            op_kind: "visa.settle_task", stage: ApprovalStage::Execute, destination: &destination,
+            payload_digest: &digest, max_cost_micro_usd: 0, currency: "OUSD",
+        },
     )?;
     client.require_tool("act")?;
     let envelope = client.tool("act", json!({

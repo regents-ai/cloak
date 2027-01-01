@@ -817,10 +817,8 @@ pub(crate) fn checklist_lines(data: &Value) -> Option<Vec<String>> {
     };
     let lines: Vec<String> = if let Some(arr) = raw.as_array() {
         arr.iter().filter_map(Value::as_str).filter_map(clean).take(12).collect()
-    } else if let Some(text) = raw.as_str() {
-        text.lines().filter_map(clean).take(12).collect()
     } else {
-        return None;
+        raw.as_str()?.lines().filter_map(clean).take(12).collect()
     };
     (!lines.is_empty()).then_some(lines)
 }

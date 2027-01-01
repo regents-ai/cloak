@@ -1030,11 +1030,11 @@
           "windows/src-tauri/src/visa.rs",
           "windows/src/views/VisaView.tsx"
         ],
-        "liveFilesSha256": "sha256:881d103ca01eda7a615a7579dad6ec6e28725a67c87a777791b1754bc3fc1020",
+        "liveFilesSha256": "sha256:2e2ae42c5ccbfcbbfa2bb2f66e7bb454441a2c09f1cd3872529ea87618c03f02",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:881d103ca01eda7a615a7579dad6ec6e28725a67c87a777791b1754bc3fc1020",
+            "expectedFilesSha256": "sha256:2e2ae42c5ccbfcbbfa2bb2f66e7bb454441a2c09f1cd3872529ea87618c03f02",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1042,7 +1042,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:881d103ca01eda7a615a7579dad6ec6e28725a67c87a777791b1754bc3fc1020",
+            "expectedFilesSha256": "sha256:2e2ae42c5ccbfcbbfa2bb2f66e7bb454441a2c09f1cd3872529ea87618c03f02",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1050,7 +1050,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:881d103ca01eda7a615a7579dad6ec6e28725a67c87a777791b1754bc3fc1020",
+            "expectedFilesSha256": "sha256:2e2ae42c5ccbfcbbfa2bb2f66e7bb454441a2c09f1cd3872529ea87618c03f02",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1058,7 +1058,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:881d103ca01eda7a615a7579dad6ec6e28725a67c87a777791b1754bc3fc1020",
+            "expectedFilesSha256": "sha256:2e2ae42c5ccbfcbbfa2bb2f66e7bb454441a2c09f1cd3872529ea87618c03f02",
             "command": null,
             "suite": null,
             "configuration": null,
