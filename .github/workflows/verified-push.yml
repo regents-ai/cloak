@@ -1,0 +1,52 @@
+name: Reuse verified beta push
+
+on:
+  workflow_call:
+    inputs:
+      file:
+        required: true
+        type: string
+      expected:
+        required: true
+        type: string
+    outputs:
+      covered:
+        value: ${{ jobs.lookup.outputs.covered }}
+
+permissions: {}
+
+jobs:
+  lookup:
+    runs-on: ubuntu-24.04
+    outputs:
+      covered: ${{ steps.proof.outputs.covered }}
+    steps:
+      # Read public metadata only. Any miss, API failure or incomplete attempt leaves the original jobs enabled.
+      - id: proof
+        env:
+          FILE: ${{ inputs.file }}
+          EXPECTED: ${{ inputs.expected }}
+        run: |
+          set -o pipefail
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
+          get() { curl -fsS --max-time 10 "$api/$1"; }
+          query="branch=feat%2Fgpui-verify&event=push&head_sha=$GITHUB_SHA&per_page=1"
+          prior=$(get "workflows/$FILE/runs?$query" | jq -er '
+            .workflow_runs[0] | select(
+              .status == "completed" and .conclusion == "success" and
+              .repository.full_name == env.GITHUB_REPOSITORY and .head_repository.full_name == env.GITHUB_REPOSITORY and
+              .head_sha == env.GITHUB_SHA and .head_branch == "feat/gpui-verify" and .event == "push" and
+              .path == (".github/workflows/" + env.FILE) and (.created_at | fromdateiso8601 | . > now - 86400 and . <= now)
+            ) | [.id, .run_attempt] | @tsv') || exit 0
+          read -r id attempt <<< "$prior" || exit 0
+          [[ "$id" =~ ^[0-9]+$ && "$attempt" =~ ^[0-9]+$ ]] || exit 0
+          get "runs/$id/attempts/$attempt/jobs?per_page=100" | jq -e --argjson id "$id" --argjson attempt "$attempt" '
+            .total_count == (.jobs | length) and
+            all(.jobs[]; .run_id == $id and .run_attempt == $attempt and .head_sha == env.GITHUB_SHA) and
+            ([.jobs[] | select(.conclusion != "skipped")] |
+              (map(.name) | sort) == (env.EXPECTED | split("\n") | sort) and
+              all(.[]; .status == "completed" and .conclusion == "success")
+            )' >/dev/null || exit 0
+          echo "[All required jobs passed on the same commit]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$attempt)" \
+            >> "$GITHUB_STEP_SUMMARY"
+          echo "covered=true" >> "$GITHUB_OUTPUT"

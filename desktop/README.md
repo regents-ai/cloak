@@ -51,6 +51,29 @@ Check the outcome of each step independently. An Antseed offer can come from cac
 
 ## Build, Run & Test
 
+### Quick Mac UI check
+
+From the repository root, build the offline driver once per edit and reuse it for each window size and interaction.
+This uses one compiler job, reuses the same local cache across checkouts and leaves the installed app alone.
+
+```bash
+pilot=$(desktop/scripts/build_macos_pilot.sh) || exit 1
+proof=$(mktemp -d "${TMPDIR%/}/cloak-ui.XXXXXXXX")
+"$pilot" --fixture-pilot --db-dir "$proof/profile" --smoke-window-json "$proof/window.json"
+```
+
+The first offline build needs the locked dependencies. If any are missing, run `(cd desktop && cargo fetch --locked)` once.
+Keep `--fixture-pilot` on each launch. For a manual walkthrough, use `"$pilot" --fixture-pilot` with a fresh temporary profile.
+Use the full Dev bundle for helpers, permissions, signing and upgrade checks.
+
+### Verifying a beta change
+
+For an approved verification push, use `feat/gpui-verify`. Once the checks pass, fast-forward `beta` to that exact commit.
+Each platform workflow links its own completed results for 24 hours. A new commit, a missing result or a manual rerun
+runs the corresponding checks in full. Avoid pushing a second candidate while the first one is running.
+
+### Full workspace checks
+
 ```bash
 # Run full service recovery, lifecycle, failure-case, and GPUI Kit acceptance suites
 cd desktop

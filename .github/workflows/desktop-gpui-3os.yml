@@ -27,6 +27,7 @@ on:
       - "scripts/verify_prod_exclusion.py"
       - "reference/**"
       - ".github/workflows/desktop-gpui-3os.yml"
+      - ".github/workflows/verified-push.yml"
   pull_request:
     paths:
       - "desktop/**"
@@ -52,6 +53,7 @@ on:
       - "scripts/verify_prod_exclusion.py"
       - "reference/**"
       - ".github/workflows/desktop-gpui-3os.yml"
+      - ".github/workflows/verified-push.yml"
   workflow_dispatch:
 
 concurrency:
@@ -68,6 +70,20 @@ env:
   GPUI_LINUX_APT_PKGS: build-essential cmake pkg-config libclang-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libxcb-randr0-dev libx11-dev libx11-xcb-dev libwayland-dev libvulkan-dev libfontconfig1-dev libfreetype-dev libdbus-1-dev libssl-dev desktop-file-utils
 
 jobs:
+  verification:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/beta' && github.run_attempt == '1'
+    uses: ./.github/workflows/verified-push.yml
+    with:
+      file: desktop-gpui-3os.yml
+      expected: |-
+        Linux x64 Ubuntu 24.04 (GPUI Clippy & Tests)
+        Linux x64 Ubuntu 24.04 (Verification Build & Packaging)
+        Static Guards, Parity Inventory & Rustfmt
+        Windows x64 MSVC (GPUI Clippy & Tests)
+        Windows x64 MSVC (Verification Build & Packaging)
+        macOS arm64 (Dev Bundle, Helpers & Ad-Hoc Signing)
+        macOS arm64 (GPUI Clippy & Tests)
+
   local-report:
     name: Long-context example (${{ matrix.os }})
     if: github.event_name == 'pull_request'
@@ -139,6 +155,8 @@ jobs:
 
   macos-arm64-check:
     name: macOS arm64 (GPUI Clippy & Tests)
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     runs-on: macos-26
     timeout-minutes: 35
     env:
@@ -193,6 +211,8 @@ jobs:
 
   macos-arm64-bundle:
     name: macOS arm64 (Dev Bundle, Helpers & Ad-Hoc Signing)
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     runs-on: macos-26
     # Leave room for signing and the Rust cache upload after a cold build.
     timeout-minutes: 75
@@ -241,6 +261,8 @@ jobs:
 
   windows-x64-check:
     name: Windows x64 MSVC (GPUI Clippy & Tests)
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -296,6 +318,8 @@ jobs:
 
   windows-x64-bundle:
     name: Windows x64 MSVC (Verification Build & Packaging)
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -361,6 +385,8 @@ jobs:
 
   linux-x64-check:
     name: Linux x64 Ubuntu 24.04 (GPUI Clippy & Tests)
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -434,6 +460,8 @@ jobs:
 
   linux-x64-bundle:
     name: Linux x64 Ubuntu 24.04 (Verification Build & Packaging)
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:

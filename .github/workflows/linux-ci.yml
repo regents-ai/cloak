@@ -17,6 +17,7 @@ on:
       - "scripts/linux/**"
       - "reference/**"
       - ".github/workflows/linux-ci.yml"
+      - ".github/workflows/verified-push.yml"
   pull_request:
     paths:
       - "core/**"
@@ -32,6 +33,7 @@ on:
       - "scripts/linux/**"
       - "reference/**"
       - ".github/workflows/linux-ci.yml"
+      - ".github/workflows/verified-push.yml"
   workflow_dispatch:
 
 concurrency:
@@ -49,8 +51,24 @@ env:
   CORE_APT_PKGS: build-essential cmake pkg-config libssl-dev libdbus-1-dev bubblewrap file
 
 jobs:
+  verification:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/beta' && github.run_attempt == '1'
+    uses: ./.github/workflows/verified-push.yml
+    with:
+      file: linux-ci.yml
+      expected: |-
+        Linux (Ubuntu 24.04 x64) Installed .deb Runtime Smoke
+        Linux (arm64) Engines, Wallet & Go Companions
+        Linux (arm64) Rust Core & Keyring
+        Linux (arm64) Tauri Shell & Bundle Smoke
+        Linux (x64) Engines, Wallet & Go Companions
+        Linux (x64) Rust Core & Keyring
+        Linux (x64) Tauri Shell & Bundle Smoke
+
   linux-core:
     name: Linux (${{ matrix.arch }}) Rust Core & Keyring
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     # These runners have no OS keyring, so the tests opt in to the owner-only key file by name.
     # The installed-.deb job below runs with a real keyring and without this opt-in.
     # The model-sharing sandbox check also looks up one public name from inside the sandbox.
@@ -99,6 +117,8 @@ jobs:
 
   linux-engines-go:
     name: Linux (${{ matrix.arch }}) Engines, Wallet & Go Companions
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     env: { CLOAK_ALLOW_PLAINTEXT_KEYFILE: "1" }
     strategy:
       fail-fast: false
@@ -153,6 +173,8 @@ jobs:
 
   linux-tauri-smoke:
     name: Linux (${{ matrix.arch }}) Tauri Shell & Bundle Smoke
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     env: { CLOAK_ALLOW_PLAINTEXT_KEYFILE: "1" }
     strategy:
       fail-fast: false
@@ -214,6 +236,8 @@ jobs:
 
   linux-installed-smoke:
     name: Linux (Ubuntu 24.04 x64) Installed .deb Runtime Smoke
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

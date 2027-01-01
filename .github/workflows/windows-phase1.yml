@@ -12,6 +12,7 @@ on:
       - "guest/sender/**"
       - "reference/**"
       - ".github/workflows/windows-phase1.yml"
+      - ".github/workflows/verified-push.yml"
   pull_request:
     paths:
       - "core/**"
@@ -22,6 +23,7 @@ on:
       - "guest/sender/**"
       - "reference/**"
       - ".github/workflows/windows-phase1.yml"
+      - ".github/workflows/verified-push.yml"
   workflow_dispatch:
 
 concurrency:
@@ -37,8 +39,21 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
+  verification:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/beta' && github.run_attempt == '1'
+    uses: ./.github/workflows/verified-push.yml
+    with:
+      file: windows-phase1.yml
+      expected: |-
+        Windows Engines & Wallet (near, sender, wallet)
+        Windows Rust Core Workspace
+        Windows Tauri Frontend & Rust Shell
+        Windows cloak-handoff Companion Tests
+
   windows-core:
     name: Windows Rust Core Workspace
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -65,6 +80,8 @@ jobs:
 
   windows-engines-wallet:
     name: Windows Engines & Wallet (near, sender, wallet)
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/guest/near/target
     runs-on: windows-latest
@@ -103,6 +120,8 @@ jobs:
 
   windows-tauri-shell:
     name: Windows Tauri Frontend & Rust Shell
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -150,6 +169,8 @@ jobs:
 
   handoff-go-tests:
     name: Windows cloak-handoff Companion Tests
+    needs: verification
+    if: ${{ !cancelled() && needs.verification.outputs.covered != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
