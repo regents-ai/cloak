@@ -1975,7 +1975,20 @@ fn run_models(action: ModelsAction) -> CliRes {
         }
         ModelsAction::Ps { timeout_ms, json } => {
             let list = block_on_current_thread("cloak models ps", discover_loopback_servers(Duration::from_millis(timeout_ms.clamp(100, 5000))))?;
-            Ok(emit_json_or(json, &list, |l| if l.is_empty() { println!("No running local model servers."); } else { for s in l { println!("{} ({}): {}", s.kind, s.base_url, s.models.join(", ")); } }))
+            Ok(emit_json_or(json, &list, |l| {
+                if l.is_empty() {
+                    println!("No running local model servers.");
+                } else {
+                    for s in l {
+                        let detail = if s.models.is_empty() {
+                            format!("({})", s.health_status.as_deref().unwrap_or("loading"))
+                        } else {
+                            s.models.join(", ")
+                        };
+                        println!("{} ({}): {}", s.kind, s.base_url, detail);
+                    }
+                }
+            }))
         }
         ModelsAction::Load { model_id, auto, models_dir, ram_gib, kv_type, parallel, json } => {
             let (dir, spec) = (mdir(models_dir), find_curated_model(&model_id, None).ctx("cloak models load")?);

@@ -15,10 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use cloak_core::attachments::{
-    MUSE_INFERENCE_MAX_MEDIA_BYTES, extract_docx_text, extract_odt_text, extract_rtf_text,
-    has_wav_header, inspect_image_attachment, inspect_mp4_video_attachment,
+    MAX_VISION_IMAGE_BYTES, MUSE_INFERENCE_MAX_MEDIA_BYTES, extract_docx_text, extract_odt_text,
+    extract_rtf_text, has_wav_header, inspect_image_attachment, inspect_mp4_video_attachment,
     parse_pcm_wav_duration_secs, read_pdf_pages, validate_pdf_safety,
-    validate_quicktime_or_isobmff,
+    validate_quicktime_or_isobmff, validate_vision_image_dimensions,
 };
 use cloak_core::private_inbox::is_refused_secret_file;
 #[cfg(target_os = "macos")]
@@ -103,37 +103,37 @@ pub struct PreparedLocalAttachment {
     pub media_bytes: Option<Vec<u8>>,
 }
 
-pub(super) fn is_image_attachment(filename: &str) -> bool {
+fn has_ext(filename: &str, exts: &[&str]) -> bool {
     let lower = filename.to_ascii_lowercase();
-    IMAGE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
+    exts.iter().any(|ext| lower.ends_with(ext))
+}
+
+pub(super) fn is_image_attachment(filename: &str) -> bool {
+    has_ext(filename, IMAGE_EXTENSIONS)
 }
 
 pub(super) fn is_video_attachment(filename: &str) -> bool {
-    let lower = filename.to_ascii_lowercase();
-    VIDEO_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
+    has_ext(filename, VIDEO_EXTENSIONS)
 }
 
 pub(super) fn is_mp4_video_attachment(filename: &str) -> bool {
-    filename.to_ascii_lowercase().ends_with(".mp4")
+    has_ext(filename, &[".mp4"])
 }
 
 pub(super) fn is_audio_attachment(filename: &str) -> bool {
-    let lower = filename.to_ascii_lowercase();
-    AUDIO_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
+    has_ext(filename, AUDIO_EXTENSIONS)
 }
 
 pub(super) fn is_office_attachment(filename: &str) -> bool {
-    let lower = filename.to_ascii_lowercase();
-    OFFICE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
+    has_ext(filename, OFFICE_EXTENSIONS)
 }
 
 pub(super) fn is_non_agent_binary_or_rich(filename: &str) -> bool {
-    let lower = filename.to_ascii_lowercase();
-    lower.ends_with(".pdf")
-        || is_office_attachment(&lower)
-        || is_image_attachment(&lower)
-        || is_audio_attachment(&lower)
-        || is_video_attachment(&lower)
+    has_ext(filename, &[".pdf"])
+        || is_office_attachment(filename)
+        || is_image_attachment(filename)
+        || is_audio_attachment(filename)
+        || is_video_attachment(filename)
 }
 
 pub(super) fn local_media_warning(filename: &str) -> Option<&'static str> {
@@ -147,14 +147,7 @@ pub(super) fn local_media_warning(filename: &str) -> Option<&'static str> {
 }
 
 pub(super) fn is_supported_attachment(filename: &str) -> (bool, Option<String>) {
-    let lower = filename.to_ascii_lowercase();
-    let ok = lower.ends_with(".pdf")
-        || TEXT_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
-        || OFFICE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
-        || IMAGE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
-        || AUDIO_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
-        || VIDEO_EXTENSIONS.iter().any(|ext| lower.ends_with(ext));
-    if ok {
+    if is_non_agent_binary_or_rich(filename) || has_ext(filename, TEXT_EXTENSIONS) {
         (true, None)
     } else {
         (
@@ -302,31 +295,44 @@ fn prepare_image(
     bytes: &[u8],
     cancel: &AtomicBool,
 ) -> Result<ImagePreview, String> {
+    if bytes.len() > MAX_VISION_IMAGE_BYTES {
+        return Err("Image exceeds the 25 MiB limit.".into());
+    }
     let needs_jpeg = matches!(ext, "heic" | "heif" | "tif" | "tiff");
+    let prechecked_dims = if needs_jpeg {
+        None
+    } else {
+        Some(inspect_image_attachment(ext, bytes)?.1)
+    };
+    let local_photo_note = |w: u32, h: u32| {
+        format!(
+            "Local photo ({w}×{h}) — decoded on this device by vision-capable local models \
+             (never uploaded to cloud)."
+        )
+    };
     match cloak_platform::local_media::decode_and_ocr_image(ext, bytes, needs_jpeg, cancel) {
         Ok(decoded) => {
+            validate_vision_image_dimensions(decoded.width, decoded.height)?;
             let media_bytes = match decoded.jpeg_bytes {
                 Some(jpeg) => {
                     inspect_image_attachment("jpg", &jpeg)?;
                     jpeg
                 }
-                None => {
-                    inspect_image_attachment(ext, bytes)?;
-                    bytes.to_vec()
-                }
+                None => bytes.to_vec(),
             };
-            let dims = format!("{}×{}", decoded.width, decoded.height);
             if let Some(ocr) = decoded.ocr_text {
-                let raw =
-                    format!("Image: {filename} ({dims})\nExtracted text (on-device OCR):\n{ocr}");
+                let raw = format!(
+                    "Image: {filename} ({}×{})\nExtracted text (on-device OCR):\n{ocr}",
+                    decoded.width, decoded.height
+                );
                 let (text, trunc) = truncate_attachment_text(&raw, "photo OCR text");
                 Ok((Some(text), trunc, Some(media_bytes)))
             } else {
-                let note = format!(
-                    "Local photo ({dims}) — decoded on this device by vision-capable local models \
-                     (never uploaded to cloud)."
-                );
-                Ok((None, Some(note), Some(media_bytes)))
+                Ok((
+                    None,
+                    Some(local_photo_note(decoded.width, decoded.height)),
+                    Some(media_bytes),
+                ))
             }
         }
         Err(err) if err == "Cancelled." => Err(err),
@@ -336,12 +342,11 @@ fn prepare_image(
                     "Could not decode {ext} photo \"{filename}\" on this device ({err})."
                 ));
             }
-            let (_, (w, h), _) = inspect_image_attachment(ext, bytes)?;
-            let note = format!(
-                "Local photo ({w}×{h}) — decoded on this device by vision-capable local models \
-                 (never uploaded to cloud)."
-            );
-            Ok((None, Some(note), Some(bytes.to_vec())))
+            let (w, h) = match prechecked_dims {
+                Some(dims) => dims,
+                None => inspect_image_attachment(ext, bytes)?.1,
+            };
+            Ok((None, Some(local_photo_note(w, h)), Some(bytes.to_vec())))
         }
     }
 }

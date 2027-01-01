@@ -112,10 +112,14 @@ impl RedactionMap {
         sorted.sort_by_key(|s| (s.range.start, std::cmp::Reverse(s.range.end)));
         let (mut out, mut copied_up_to, mut alias_idx, mut count) = (String::new(), 0, 0, 0);
         for span in sorted {
-            let (start, end) = (span.range.start, span.range.end);
+            let slice = &text[span.range.start..span.range.end];
+            let trimmed_start = slice.trim_start();
+            if trimmed_start.is_empty() { continue; }
+            let start = span.range.start + (slice.len() - trimmed_start.len());
+            let val = trimmed_start.trim_end();
+            let end = start + val.len();
             if start < copied_up_to || overlaps_sorted_ranges(start, end, &alias_ranges, &mut alias_idx) { continue; }
-            let val = &text[start..end];
-            if val.chars().count() < 2 || is_alias_token(val) { continue; }
+            if val.chars().count() < 2 || is_alias_token(val) || val.contains('[') || val.contains(']') { continue; }
             if count == 0 { out.reserve(text.len()); }
             out.push_str(&text[copied_up_to..start]); out.push_str(&self.alias(val, span.kind, true, None));
             copied_up_to = end; count += 1;

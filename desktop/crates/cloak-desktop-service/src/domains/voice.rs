@@ -2499,7 +2499,13 @@ impl DesktopService {
             let srv = discover_loopback_servers(Duration::from_millis(600))
                 .await
                 .into_iter()
-                .find(|s| is_loopback_url(&s.base_url))
+                .find(|s| {
+                    is_loopback_url(&s.base_url)
+                        && cloak_door::is_discovered_server_ready(
+                            &s.models,
+                            s.health_status.as_deref(),
+                        )
+                })
                 .ok_or(NO_LOCAL_MODEL_MSG)?;
             (srv.base_url, srv.models.first().cloned())
         };

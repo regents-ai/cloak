@@ -55,12 +55,13 @@ use cloak_core::storage::{
 use cloak_core::task_grant::GrantCaller;
 use cloak_core::vault::WalletKind;
 use cloak_core::{
-    EncryptedCredentialStore, NormalizedTokenUsage, RedactionMap, SpendLedger, StreamingUnscrubber,
-    SurplusPaymentGuard, TorSocksResolver, VenicePays, is_strict_loopback_endpoint,
+    EncryptedCredentialStore, NormalizedTokenUsage, PrivacyShield, RedactionMap, SpendLedger,
+    StreamingUnscrubber, SurplusPaymentGuard, TorSocksResolver, VenicePays,
+    is_strict_loopback_endpoint, jcs::parse_strict_tool_arguments_json,
 };
 use cloak_door::local_server::{
-    LocalLoopbackClient, TargetEvidence, discover_loopback_servers_with_custom,
-    format_muse_inference_error, format_omlx_error, is_omlx_native_video_model_type,
+    LocalLoopbackClient, LocalServerError, TargetEvidence, discover_loopback_servers_with_custom,
+    format_local_request_error, is_discovered_server_ready, is_omlx_native_video_model_type,
     omlx_supports_v088, parse_target_evidence_from_models_list,
 };
 
@@ -2930,18 +2931,11 @@ impl AskFailure {
         if error.code == "local_unavailable" {
             return Self::NotSent("Local model unavailable. Your question was kept.".into());
         }
-        let reason = format_muse_inference_error(&error.message)
-            .or_else(|| format_omlx_error(&error.message))
-            .unwrap_or_else(|| {
-                format!(
-                    "Local server at {server} could not answer ({}).",
-                    error.message
-                )
-            });
-        Self::request(
-            reason,
-            !matches!(error.code, "non_loopback_rejected" | "route_unavailable"),
-        )
+        let status = error.status.as_u16();
+        let reason = format_local_request_error(server, status, &error.message);
+        let pre_send_rejected = matches!(error.code, "non_loopback_rejected" | "route_unavailable")
+            || matches!(status, 404 | 409 | 422 | 503);
+        Self::request(reason, !pre_send_rejected)
     }
 
     fn stream(partial: String, reason: String) -> Self {
@@ -3220,7 +3214,10 @@ fn match_discovered_loopback(
     requested_display: &str,
     wire_model: &str,
 ) -> Option<(String, String)> {
-    if let Some(pair) = found.iter().find_map(|srv| {
+    let is_ready = |srv: &cloak_door::local_server::DiscoveredLocalServer| {
+        is_discovered_server_ready(&srv.models, srv.health_status.as_deref())
+    };
+    if let Some(pair) = found.iter().filter(|srv| is_ready(srv)).find_map(|srv| {
         srv.models
             .iter()
             .find(|m| models_match(requested_display, wire_model, m))
@@ -3236,6 +3233,7 @@ fn match_discovered_loopback(
     }
     found
         .iter()
+        .filter(|srv| is_ready(srv))
         .find_map(|srv| {
             let is_omlx_088 = srv.kind.eq_ignore_ascii_case("oMLX")
                 && omlx_supports_v088(srv.server_version.as_deref());
@@ -3291,6 +3289,12 @@ async fn resolve_approved_external_endpoint(
         res = tokio::time::timeout(Duration::from_secs(2), client.fetch_models()) => {
             match res {
                 Ok(Ok(bytes)) => bytes,
+                Ok(Err(LocalServerError::InvalidStatus(503))) => {
+                    return Err(preserved_dash(format!(
+                        "Approved local server at {url} is still loading or unavailable \
+                         (HTTP 503). Wait until the model finishes loading and retry"
+                    )));
+                }
                 Ok(Err(e)) => {
                     return Err(preserved_dash(format!(
                         "Could not reach approved local server at {url} ({e}). \
@@ -3463,25 +3467,42 @@ async fn discover_matching_external_loopback(
         )
         .into());
     }
-    if is_placeholder_local_model(wire_model) {
-        let listing = found
+    let ready: Vec<_> = found
+        .iter()
+        .filter(|s| is_discovered_server_ready(&s.models, s.health_status.as_deref()))
+        .collect();
+    if ready.is_empty() {
+        let pending = found
             .iter()
-            .map(|s| format!("{} [{}]", s.base_url, s.models.join(", ")))
+            .map(|s| {
+                let st = s.health_status.as_deref().unwrap_or("loading");
+                format!("{} at {} ({st})", s.kind, s.base_url)
+            })
             .collect::<Vec<_>>()
             .join("; ");
         return Err(preserved_dash(format!(
-            "No external server is approved for routing yet (found: {listing}). \
-             Approve an endpoint in Local -> Models -> Local Servers or select a served model"
+            "Local server is not ready for dispatch yet ({pending}). \
+             Wait until /v1/models lists a loaded model and retry"
+        )));
+    }
+    let ready_listing = || {
+        ready
+            .iter()
+            .map(|s| format!("{} [{}]", s.base_url, s.models.join(", ")))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    if is_placeholder_local_model(wire_model) {
+        return Err(preserved_dash(format!(
+            "No external server is approved for routing yet (found: {}). \
+             Approve an endpoint in Local -> Models -> Local Servers or select a served model",
+            ready_listing()
         )));
     }
     if let Some(pair) = match_discovered_loopback(&found, requested_display, wire_model) {
         return Ok(pair);
     }
-    let listing = found
-        .iter()
-        .map(|s| format!("{} [{}]", s.base_url, s.models.join(", ")))
-        .collect::<Vec<_>>()
-        .join("; ");
+    let listing = ready_listing();
     Err(preserved_dash(format!(
         "No external loopback server serves '{requested_display}' (found: {listing}). \
          Select a served model"
@@ -5055,14 +5076,10 @@ async fn run_local_external_mcp_tool_loop(
                 return Err(AskFailure::interrupted(LocalAskMcp::UNAVAILABLE));
             }
             let args: Value = match func.get("arguments") {
-                Some(Value::String(s)) => serde_json::from_str(s)
-                    .ok()
-                    .filter(Value::is_object)
-                    .ok_or_else(|| {
-                        AskFailure::interrupted("The model returned invalid tool arguments.")
-                    })?,
+                Some(Value::String(s)) => parse_strict_tool_arguments_json(s).map_err(|_| {
+                    AskFailure::interrupted("The model returned invalid tool arguments.")
+                })?,
                 Some(v) if v.is_object() => v.clone(),
-                None => json!({}),
                 _ => {
                     return Err(AskFailure::interrupted(
                         "The model returned invalid tool arguments.",
@@ -5962,37 +5979,6 @@ fn force_non_stream_json(
     serde_json::to_vec(&val).map_err(|e| format!("Could not encode request JSON: {e}"))
 }
 
-fn restore_json_with_map(val: &mut Value, map: &RedactionMap) {
-    if map.is_empty() {
-        return;
-    }
-    let restore = |raw: &str| {
-        let mut u = StreamingUnscrubber::new(map.clone());
-        let mut out = u.push(raw);
-        out.push_str(&u.finish());
-        out
-    };
-    if let Some(choices) = val.get_mut("choices").and_then(Value::as_array_mut) {
-        for choice in choices {
-            if let Some(msg) = choice.get_mut("message").and_then(Value::as_object_mut) {
-                if let Some(Value::String(s)) = msg.get_mut("content") {
-                    *s = restore(s);
-                }
-                if let Some(calls) = msg.get_mut("tool_calls").and_then(Value::as_array_mut) {
-                    for call in calls {
-                        if let Some(Value::String(args)) = call
-                            .get_mut("function")
-                            .and_then(|f| f.get_mut("arguments"))
-                        {
-                            *args = restore(args);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 struct PassRevokeGuard {
     service: OffRuntimeServiceHandle,
     pass_id: Uuid,
@@ -6253,13 +6239,10 @@ impl UpstreamAdapter for CloudAgentUpstream {
             };
 
             self.record_turn(&raw_reply, protected.masked_count, net_cost, verification);
-            if !redaction_map.is_empty()
-                && let Ok(mut parsed) = serde_json::from_slice::<Value>(&raw_reply)
-            {
-                restore_json_with_map(&mut parsed, &redaction_map);
-                if let Ok(restored) = serde_json::to_vec(&parsed) {
-                    return Ok(restored);
-                }
+            if !redaction_map.is_empty() {
+                let (restored, _) =
+                    PrivacyShield::restore_completion_json(&raw_reply, &redaction_map);
+                return Ok(restored);
             }
             Ok(raw_reply)
         })

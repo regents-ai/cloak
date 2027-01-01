@@ -23,7 +23,11 @@ const MAX_RTF_BYTES: usize = 25 * 1024 * 1024;
 const MAX_RTF_DEPTH: usize = 256;
 const MAX_EXTRACTED_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_XML_TAG_CHARS: usize = 4_096;
-const MAX_VISION_IMAGE_PIXELS: u64 = 100_000_000;
+/// Maximum raw encoded byte size accepted for local vision image attachments (25 MiB).
+pub const MAX_VISION_IMAGE_BYTES: usize = 25 * 1024 * 1024;
+/// Maximum decoded pixel count accepted for local vision images (64 MiP = 256 MiB RGBA,
+/// matching `llama.cpp` b13871 `mtmd` bounds as pre-decode defense-in-depth).
+pub const MAX_VISION_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
 /// Combined encoded media limit enforced by Meta `muse-inference` (`20 MiB` across all attachments).
 pub const MUSE_INFERENCE_MAX_MEDIA_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_MP4_TOP_LEVEL_BOXES: usize = 4_096;
@@ -527,8 +531,25 @@ pub fn encode_image_data_uri(ext: &str, bytes: &[u8]) -> Result<(String, String)
     Ok((mime.clone(), format!("data:{mime};base64,{b64}")))
 }
 
+/// Validates positive `int32` image dimensions and the 64 MiP decoded pixel cap.
+pub fn validate_vision_image_dimensions(width: u32, height: u32) -> Result<(), String> {
+    if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
+        return Err("invalid image dimensions".into());
+    }
+    if u64::from(width).saturating_mul(u64::from(height)) > MAX_VISION_IMAGE_PIXELS {
+        return Err("over 64 megapixels".into());
+    }
+    Ok(())
+}
+
 /// Validates and base64-encodes a local image attachment for local vision models.
 pub fn inspect_image_attachment(ext: &str, bytes: &[u8]) -> Result<InspectedImage, String> {
+    if bytes.is_empty() {
+        return Err(format!("unreadable {ext} image"));
+    }
+    if bytes.len() > MAX_VISION_IMAGE_BYTES {
+        return Err("image exceeds 25 MiB limit".into());
+    }
     let (mime, dims) = if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         ("image/png", (bytes.len() >= 24).then(|| (be32(bytes, 16), be32(bytes, 20))))
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -538,14 +559,16 @@ pub fn inspect_image_attachment(ext: &str, bytes: &[u8]) -> Result<InspectedImag
     } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         ("image/webp", parse_webp_dimensions(bytes))
     } else if bytes.len() >= 26 && &bytes[0..2] == b"BM" {
-        ("image/bmp", Some(((le32(bytes, 18) as i32).unsigned_abs(), (le32(bytes, 22) as i32).unsigned_abs())))
+        let raw_w = le32(bytes, 18) as i32;
+        let raw_h = le32(bytes, 22) as i32;
+        let bmp_dims = (raw_w > 0 && raw_h != 0 && raw_h != i32::MIN)
+            .then(|| (raw_w as u32, raw_h.unsigned_abs()));
+        ("image/bmp", bmp_dims)
     } else {
         ("", None)
     };
     let (w, h) = dims.filter(|&(w, h)| w > 0 && h > 0).ok_or_else(|| format!("unreadable {ext} image"))?;
-    if u64::from(w) * u64::from(h) > MAX_VISION_IMAGE_PIXELS {
-        return Err("over 100 megapixels".into());
-    }
+    validate_vision_image_dimensions(w, h)?;
     Ok((mime.to_string(), (w, h), BASE64.encode(bytes)))
 }
 

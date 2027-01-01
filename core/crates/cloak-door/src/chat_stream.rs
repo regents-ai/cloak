@@ -119,7 +119,7 @@ fn validate_calls(calls: &[StreamToolCall], finish: Option<&str>) -> Result<(), 
     for call in calls {
         let id = call.id.as_deref().filter(|s| !s.trim().is_empty()).ok_or(ChatStreamError::Unfinished)?;
         if !ids.insert(id) || call.kind != "function" || call.name.trim().is_empty()
-            || !matches!(serde_json::from_str::<Value>(&call.arguments), Ok(Value::Object(_)))
+            || cloak_core::jcs::parse_strict_tool_arguments_json(&call.arguments).is_err()
         {
             return Err(ChatStreamError::Unreadable);
         }

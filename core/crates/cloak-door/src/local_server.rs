@@ -103,6 +103,33 @@ pub fn apply_omlx_models_metadata(evidence: &mut [TargetEvidence], root: &Value,
     }
 }
 
+/// Applies provider-specific static capability/metadata enrichment (`mlx-exl3`, `oMLX`,
+/// `muse-inference`) so `cloak-door` and `cloak-desktop-service` share one source of truth.
+pub fn apply_static_provider_evidence(
+    kind: &str,
+    evidence: &mut [TargetEvidence],
+    root: &Value,
+    version: Option<&str>,
+) {
+    match kind {
+        "mlx-exl3" => {
+            for ev in evidence {
+                ev.advertised_capabilities = vec!["chat".into()];
+                ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
+            }
+        }
+        "oMLX" => apply_omlx_models_metadata(evidence, root, version),
+        "muse-inference" => {
+            for ev in evidence {
+                let mut caps: BTreeSet<String> = ev.advertised_capabilities.iter().cloned().collect();
+                caps.extend(["chat", "vision", "video", "tools"].into_iter().map(str::to_string));
+                ev.advertised_capabilities = caps.into_iter().collect();
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Capability guard for external loopback runtimes before dispatch.
 /// Enforces text-only / no-`response_format` / no-tools on preview `mlx-exl3`.
 pub fn check_external_capability_guard(kind: &str, body: &Value) -> Result<(), LocalServerError> {
@@ -145,9 +172,28 @@ pub fn verify_strict_model_echo(requested_model: &str, echoed_model: Option<&str
 /// (e.g. LM Studio with LM Link or remote MCP forwarding).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum ExecutionLocality { VerifiedOnDevice, #[default]
     ExternalLoopbackUnverified, }
-pub fn external_loopback_locality_note(kind: &str) -> String { if kind.eq_ignore_ascii_case("LM Studio") {
-        "External loopback API — execution location is not verified by Cloak (LM Link or remote MCP tools may forward requests off-device).".into() } else {
-        "External loopback API — execution location is not verified by Cloak (remote plugins or proxies configured in this server may leave this device).".into() } }
+pub fn external_loopback_locality_note(kind: &str) -> String {
+    if kind.eq_ignore_ascii_case("LM Studio") {
+        concat!(
+            "External loopback API — execution location is not verified by Cloak ",
+            "(LM Link or remote MCP tools may forward requests off-device).",
+        )
+        .into()
+    } else if kind.eq_ignore_ascii_case("Darkbloom Local") {
+        concat!(
+            "External Darkbloom loopback API — loopback alone does not verify ",
+            "local-only media routing (full or corrupt GPU cache or daemon route ",
+            "settings may reject or forward media).",
+        )
+        .into()
+    } else {
+        concat!(
+            "External loopback API — execution location is not verified by Cloak ",
+            "(remote plugins or proxies configured in this server may leave this device).",
+        )
+        .into()
+    }
+}
 /// Network-scoped exposure consent guard modeled on Llama-macOS's
 /// `NetworkExposureGuard`: non-loopback serving requires explicit consent bound
 /// to the current network fingerprint and auto-revokes on any network change.
@@ -705,8 +751,23 @@ async fn server_metadata(http: &Client, base: &str, path: &str) -> Option<Value>
     http.get(format!("{base}/{path}")).send().await.ok()?.error_for_status().ok()?.json().await.ok()
 }
 
+/// Returns `true` when `/props` JSON identifies a `Basalt CUDA` server.
+pub fn is_cuda_basalt_props(props: &Value) -> bool {
+    props["basalt"]["capabilities"].is_array()
+        && props["model_alias"].is_string()
+        && props["is_sleeping"].is_boolean()
+}
+
+/// Returns the shared lowercase `owned_by` value when `/v1/models` has one uniform owner.
+pub fn uniform_models_owner(models: &Value) -> Option<String> {
+    let rows = models["data"].as_array().filter(|r| !r.is_empty())?;
+    let owner = rows[0]["owned_by"].as_str().unwrap_or_default().to_ascii_lowercase();
+    (!rows.iter().any(|row| !row["owned_by"].as_str().unwrap_or_default().eq_ignore_ascii_case(&owner)))
+        .then_some(owner)
+}
+
 fn cuda_basalt(props: &Value) -> bool {
-    props["basalt"]["capabilities"].is_array() && props["model_alias"].is_string() && props["is_sleeping"].is_boolean()
+    is_cuda_basalt_props(props)
 }
 
 async fn read_response_bounded(mut resp: reqwest::Response, max_bytes: usize) -> Vec<u8> {
@@ -724,36 +785,119 @@ pub struct HealthProbeInfo {
     pub status: Option<String>,
     pub version: Option<String>,
     pub body_json: Option<Value>,
+    pub server_header: Option<String>,
+}
+
+/// Parses a `/health` HTTP response without ever equating loading/warming/failed payloads
+/// (including `allow_loading=1` HTTP 200 responses) with readiness.
+pub fn parse_health_probe(
+    code: u16,
+    bytes: &[u8],
+    server_header: Option<String>,
+    mlx_version_header: Option<String>,
+) -> HealthProbeInfo {
+    let body_json = serde_json::from_slice::<Value>(bytes).ok();
+    let low = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    let json_state = body_json
+        .as_ref()
+        .and_then(|v| {
+            v.get("status")
+                .or_else(|| v.get("state"))
+                .or_else(|| v.pointer("/error/code"))
+                .and_then(Value::as_str)
+        })
+        .map(str::to_ascii_lowercase);
+    let json_not_ready = body_json
+        .as_ref()
+        .and_then(|v| v.get("loading"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        || body_json
+            .as_ref()
+            .and_then(|v| v.get("ready"))
+            .and_then(Value::as_bool)
+            == Some(false);
+    let non_ready = || match json_state.as_deref() {
+        Some(s) if s.contains("warm") => "warming",
+        Some(s) if s.contains("load") || s.contains("start") => "loading",
+        Some(s) if s.contains("fail") || s.contains("err") => "failed",
+        _ if low.contains("warming") => "warming",
+        _ if low.contains("model_loading") || low.contains("loading") => "loading",
+        _ if low.contains("model_failed") || low.contains("failed") || low.contains("error") => "failed",
+        _ => "unavailable",
+    };
+    let status = match code {
+        200 => match json_state.as_deref() {
+            Some(s) if s.contains("warm") => Some("warming"),
+            Some(s) if s.contains("load") || s.contains("start") => Some("loading"),
+            Some(s) if s.contains("fail") || s.contains("err") => Some("failed"),
+            _ if json_not_ready => Some("loading"),
+            _ => Some("ready"),
+        },
+        503 => Some(non_ready()),
+        _ => None,
+    }
+    .map(str::to_string);
+    let hdr_ver = mlx_version_header.as_deref().or(server_header.as_deref());
+    let version = body_json
+        .as_ref()
+        .and_then(|v| {
+            v.get("version")
+                .or_else(|| v.get("server_version"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| hdr_ver.and_then(|h| h.split('/').nth(1)).map(str::to_string));
+    HealthProbeInfo { status, version, body_json, server_header }
+}
+
+/// Resolves an explicit non-ready status when `/v1/models` returns 503 or no model list.
+/// Never reports `"ready"` before an actual non-empty `/v1/models` response.
+pub fn early_health_status(models_status: u16, models_body: &[u8], health: &HealthProbeInfo) -> Option<String> {
+    if matches!(health.status.as_deref(), Some("loading" | "warming" | "failed")) {
+        return health.status.clone();
+    }
+    if models_status == 503 {
+        let low = String::from_utf8_lossy(models_body).to_ascii_lowercase();
+        let state = if low.contains("warming") {
+            "warming"
+        } else if low.contains("model_loading") || low.contains("loading") {
+            "loading"
+        } else if low.contains("model_failed") || low.contains("failed") {
+            "failed"
+        } else {
+            "unavailable"
+        };
+        return Some(state.to_string());
+    }
+    match health.status.as_deref() {
+        Some("ready") | None => Some("unavailable".to_string()),
+        Some(other) => Some(other.to_string()),
+    }
+}
+
+/// Returns `true` only when a discovered server lists at least one model and is not loading/failed.
+pub fn is_discovered_server_ready(models: &[String], health_status: Option<&str>) -> bool {
+    !models.is_empty()
+        && !matches!(
+            health_status,
+            Some("loading" | "warming" | "failed" | "unavailable" | "no_models")
+        )
 }
 
 async fn probe_server_health(http: &Client, base: &str) -> HealthProbeInfo {
     let Ok(resp) = http.get(format!("{base}/health")).send().await else { return HealthProbeInfo::default(); };
     let code = resp.status().as_u16();
-    let header_ver = resp.headers().get("x-mlx-serve-version").or_else(|| resp.headers().get("server"))
-        .and_then(|v| v.to_str().ok()).map(str::to_string);
+    let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let server_header = header("server");
+    let mlx_version_header = header("x-mlx-serve-version");
     let bytes = read_response_bounded(resp, MAX_HEALTH_PROBE_BYTES).await;
-    let body_json = serde_json::from_slice::<Value>(&bytes).ok();
-    let low = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
-    let status = match code {
-        200 => Some("ready"),
-        503 if low.contains("loading") => Some("loading"),
-        503 if low.contains("warming") => Some("warming"),
-        503 => Some("unavailable"),
-        _ => None,
-    }.map(str::to_string);
-    let version = body_json.as_ref()
-        .and_then(|v| v.get("version").or_else(|| v.get("server_version")).and_then(Value::as_str).map(str::to_string))
-        .or_else(|| header_ver.as_deref().and_then(|h| h.split('/').nth(1)).map(str::to_string));
-    HealthProbeInfo { status, version, body_json }
+    parse_health_probe(code, &bytes, server_header, mlx_version_header)
 }
 
 // Both Basalt projects advertise owned_by=basalt. CUDA also emulates llama.cpp /props.
 async fn identify_server(http: &Client, base: &str, hint: &'static str, models: &Value) -> (&'static str, Option<Value>) {
-    let Some(rows) = models["data"].as_array().filter(|r| !r.is_empty()) else { return (hint, None); };
-    let owner = rows[0]["owned_by"].as_str().unwrap_or_default().to_ascii_lowercase();
-    if rows.iter().any(|row| !row["owned_by"].as_str().unwrap_or_default().eq_ignore_ascii_case(&owner)) {
-        return (hint, None);
-    }
+    let Some(owner) = uniform_models_owner(models) else { return (hint, None); };
     match owner.as_str() {
         "basalt" => {
             let props = server_metadata(http, base, "props").await;
@@ -785,8 +929,17 @@ pub fn classify_server_tag(raw: &str) -> Option<&'static str> {
 }
 
 pub fn identify_from_health(health: &HealthProbeInfo) -> Option<&'static str> {
-    let tag = health.body_json.as_ref()?.get("server").or_else(|| health.body_json.as_ref()?.get("engine"))?.as_str()?;
-    classify_server_tag(tag)
+    if let Some(tag) = health
+        .body_json
+        .as_ref()
+        .and_then(|v| v.get("server").or_else(|| v.get("engine")).or_else(|| v.get("service")))
+        .and_then(Value::as_str)
+        && let Some(kind) = classify_server_tag(tag)
+    {
+        return Some(kind);
+    }
+    let product = health.server_header.as_deref()?.split('/').next()?.trim();
+    classify_server_tag(product)
 }
 
 pub fn probes_health(kind: &str) -> bool {
@@ -809,13 +962,27 @@ pub fn qualify_server_caveats(kind: &str, root: &Value, health: &HealthProbeInfo
             caveats.push("Closed binary · Check INT8 settings in Ciru".into());
         }
         "TensorFold" => {
-            // Discovery never sends credentials. A successful model list proves only this route was open.
-            caveats.push("Model list accessible without a key".into());
+            match health.status.as_deref() {
+                Some("loading") => caveats.push("Loading model (HTTP 503) — wait until /v1/models is ready".into()),
+                Some("warming") => caveats.push("Warming model (HTTP 503) — wait until /v1/models is ready".into()),
+                Some("failed") => caveats.push("Startup failed (HTTP 503) — check TensorFold".into()),
+                _ => {}
+            }
+            // Discovery never sends credentials. Only report open listing when /v1/models returned rows.
+            if rows.is_some_and(|r| !r.is_empty()) {
+                caveats.push("Model list accessible without a key".into());
+            }
             if version.as_deref().and_then(parse_semver_triple).is_some_and(|v| v < (1, 4, 8)) {
                 caveats.push("Update TensorFold to 1.4.8+ for scoped access".into());
             }
             if hbool("recall") == Some(true) || hjson.and_then(|v| v.pointer("/recall/enabled")).and_then(Value::as_bool) == Some(true) {
                 caveats.push("Recall enabled · Prompts may be saved".into());
+            }
+            if hbool("session_dir_enabled") == Some(true)
+                || hbool("auto_park") == Some(true)
+                || hjson.and_then(|v| v.pointer("/sessions/enabled")).and_then(Value::as_bool) == Some(true)
+            {
+                caveats.push("Session persistence enabled · Prompts may be saved".into());
             }
             for format in ["EXL3", "oQ4", "oQ6", "oQ8", "NVFP4"] {
                 if reported("quantization", format) {
@@ -872,6 +1039,20 @@ pub fn qualify_server_caveats(kind: &str, root: &Value, health: &HealthProbeInfo
             {
                 caveats.push("No disk limit · Set a cache limit in oMLX".into());
             }
+            let compressed = hbool("cache_compression") == Some(true)
+                || hjson
+                    .and_then(|v| {
+                        v.pointer("/prefix_cache/cache_compression")
+                            .or_else(|| v.pointer("/prefix_cache/compression"))
+                    })
+                    .and_then(Value::as_bool)
+                    == Some(true);
+            if compressed && disk_cache != Some(false) {
+                caveats.push("Compressed disk KV cache (not encrypted)".into());
+            }
+            if hbool("model_fallback") == Some(true) {
+                caveats.push("Model fallback enabled (may substitute default model)".into());
+            }
             if let Some(ver) = version.as_deref() && let Some(triple) = parse_semver_triple(ver) {
                 if triple >= OMLX_MIN_V088 {
                     caveats.extend([
@@ -903,6 +1084,9 @@ pub fn qualify_server_caveats(kind: &str, root: &Value, health: &HealthProbeInfo
             "ExecuTorch · Local Video + Vision (MP4 ≤20 MiB with vision export)".into(),
             "DFlash2 · PNG/JPEG/MP4 only (no WebP)".into(),
         ]),
+        "Darkbloom Local" => {
+            caveats.push("Downstream route unverified · Check Darkbloom route & GPU cache posture".into());
+        }
         _ => {}
     }
     (version, caveats)
@@ -933,7 +1117,7 @@ pub fn format_muse_inference_error(raw: &str) -> Option<String> {
     Some(msg.into())
 }
 
-/// Translates `oMLX v0.8.8+` video, LoRA adapter, and `oQ` quantization errors into clear remedies.
+/// Translates `oMLX v0.8.8+` video, LoRA adapter, `409` loading/unload, and `oQ` quantization errors.
 pub fn format_omlx_error(raw: &str) -> Option<String> {
     let low = raw.to_ascii_lowercase();
     let msg = if low.contains("mixed") && low.contains("video")
@@ -943,6 +1127,12 @@ pub fn format_omlx_error(raw: &str) -> Option<String> {
          same request. Send the MP4 clip alone or split into separate turns."
     } else if low.contains("busy with oq quantization") {
         "oMLX is busy running oQ quantization (HTTP 503). Retry once quantization completes."
+    } else if low.contains("still loading") || low.contains("currently loading") || low.contains("is loading") {
+        "oMLX is still loading this model (HTTP 409). Wait for loading to finish and retry."
+    } else if low.contains("unloading") || low.contains("being unloaded") {
+        "oMLX is unloading this model (HTTP 409). Wait for unload to finish or select another model."
+    } else if (low.contains("not loaded") || low.contains("unloaded")) && low.contains("model") {
+        "The requested model is not loaded in oMLX. Load it in oMLX or select another served model."
     } else if low.contains("adapter") && ["unknown", "not found", "invalid"].iter().any(|k| low.contains(k)) {
         "oMLX could not find the requested LoRA adapter profile (`model:adapter`). Verify \
          the adapter name in oMLX Model Settings."
@@ -953,6 +1143,23 @@ pub fn format_omlx_error(raw: &str) -> Option<String> {
         return None;
     };
     Some(msg.into())
+}
+
+/// Formats a local loopback request error using runtime-specific remedies (`muse-inference`,
+/// `oMLX`, HTTP `409` load/unload conflicts) before falling back to a clear server message.
+pub fn format_local_request_error(server: &str, status: u16, raw: &str) -> String {
+    format_muse_inference_error(raw)
+        .or_else(|| format_omlx_error(raw))
+        .unwrap_or_else(|| {
+            if status == 409 {
+                format!(
+                    "Local server at {server} reported a model state conflict (HTTP 409: {raw}). \
+                     Wait for load or unload to finish and retry."
+                )
+            } else {
+                format!("Local server at {server} could not answer ({raw}).")
+            }
+        })
 }
 
 /// Probes standard loopback OpenAI-compatible local AI servers (`127.0.0.1` only).
@@ -978,16 +1185,55 @@ pub async fn discover_loopback_servers_with_custom(timeout: Duration, custom_end
         let http = client.clone();
         handles.push(tokio::spawn(async move {
             let resp = http.get(format!("{base}/v1/models")).send().await.ok()?;
-            if !resp.status().is_success() { return None; }
-            let root = serde_json::from_slice::<Value>(&read_response_bounded(resp, 2 * 1024 * 1024).await).ok()?;
+            let models_status = resp.status().as_u16();
+            let models_bytes = read_response_bounded(resp, 2 * 1024 * 1024).await;
+            let root_opt = (200..300)
+                .contains(&models_status)
+                .then(|| serde_json::from_slice::<Value>(&models_bytes).ok())
+                .flatten()
+                .filter(|v| v["data"].is_array());
+            let Some(root) = root_opt else {
+                if !(matches!(hint, "mlx-serve" | GENERIC_SERVER) || (hint == "Splash" && models_status == 503)) {
+                    return None;
+                }
+                let mut health = probe_server_health(&http, &base).await;
+                let tagged = identify_from_health(&health);
+                let status = early_health_status(models_status, &models_bytes, &health);
+                let early = matches!(status.as_deref(), Some("loading" | "warming" | "failed"));
+                if tagged.is_none() && !(hint == "mlx-serve" && early) {
+                    return None;
+                }
+                health.status = status;
+                let kind = tagged.unwrap_or(hint);
+                let empty = serde_json::json!({ "data": [] });
+                let (server_version, caveat_badges) = qualify_server_caveats(kind, &empty, &health);
+                return Some(DiscoveredLocalServer {
+                    kind: kind.to_string(),
+                    base_url: base,
+                    models: Vec::new(),
+                    model_capabilities: BTreeMap::new(),
+                    execution_locality: ExecutionLocality::ExternalLoopbackUnverified,
+                    locality_note: external_loopback_locality_note(kind),
+                    target_evidence: Vec::new(),
+                    health_status: health.status,
+                    server_version,
+                    caveat_badges,
+                });
+            };
             let (mut kind, props) = identify_server(&http, &base, hint, &root).await;
             let mut health = if probes_health(kind) {
                 probe_server_health(&http, &base).await
             } else { HealthProbeInfo::default() };
-            if kind == "oMLX" && health.version.is_none()
+            if kind == "oMLX"
+                && (health.version.is_none() || health.body_json.is_none())
                 && let Some(status) = server_metadata(&http, &base, "api/status").await
             {
-                health.version = status.get("version").and_then(Value::as_str).map(str::to_string);
+                if health.version.is_none() {
+                    health.version = status.get("version").and_then(Value::as_str).map(str::to_string);
+                }
+                if health.body_json.is_none() {
+                    health.body_json = Some(status);
+                }
             }
             if kind == GENERIC_SERVER && let Some(from_health) = identify_from_health(&health) { kind = from_health; }
             let now_unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -1008,17 +1254,7 @@ pub async fn discover_loopback_servers_with_custom(timeout: Duration, custom_end
                         apply_ollama_show_metadata(ev, &v);
                     }
                 },
-                "mlx-exl3" => for ev in &mut target_evidence {
-                    ev.advertised_capabilities = vec!["chat".into()];
-                    ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
-                },
-                "oMLX" => apply_omlx_models_metadata(&mut target_evidence, &root, health.version.as_deref()),
-                "muse-inference" => for ev in &mut target_evidence {
-                    let mut caps: BTreeSet<String> = ev.advertised_capabilities.iter().cloned().collect();
-                    caps.extend(["chat", "vision", "video", "tools"].into_iter().map(str::to_string));
-                    ev.advertised_capabilities = caps.into_iter().collect();
-                },
-                _ => {}
+                _ => apply_static_provider_evidence(kind, &mut target_evidence, &root, health.version.as_deref()),
             }
             let (server_version, caveat_badges) = qualify_server_caveats(kind, &root, &health);
             let models: Vec<String> = target_evidence.iter().map(|t| t.exact_model_id.clone()).collect();

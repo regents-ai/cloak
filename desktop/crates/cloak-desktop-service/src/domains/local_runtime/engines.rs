@@ -29,9 +29,9 @@ use cloak_core::storage::{
 pub use cloak_door::local_server::EvidenceSource;
 use cloak_door::local_server::{
     HealthProbeInfo, TargetEvidence, apply_llama_server_props_metadata,
-    apply_lm_studio_v0_metadata, apply_ollama_show_metadata, apply_omlx_models_metadata,
-    external_loopback_locality_note, identify_from_health, parse_target_evidence_from_models_list,
-    qualify_server_caveats,
+    apply_lm_studio_v0_metadata, apply_ollama_show_metadata, apply_static_provider_evidence,
+    early_health_status, external_loopback_locality_note, identify_from_health,
+    parse_target_evidence_from_models_list, qualify_server_caveats,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -160,24 +160,7 @@ fn enrich_provider_evidence(
                 }
             }
         }
-        "mlx-exl3" => {
-            for ev in evidence {
-                ev.advertised_capabilities = vec!["chat".into()];
-                ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
-            }
-        }
-        "oMLX" => {
-            apply_omlx_models_metadata(evidence, root, health.version.as_deref());
-        }
-        "muse-inference" => {
-            for ev in evidence {
-                let mut set: BTreeSet<String> =
-                    ev.advertised_capabilities.iter().cloned().collect();
-                set.extend(["chat", "vision", "video", "tools"].map(str::to_owned));
-                ev.advertised_capabilities = set.into_iter().collect();
-            }
-        }
-        _ => {}
+        _ => apply_static_provider_evidence(kind, evidence, root, health.version.as_deref()),
     }
     Some(())
 }
@@ -255,11 +238,12 @@ fn probe_single_server(
         {
             return None;
         }
-        let health = probe.health();
+        let mut health = probe.health();
         let tagged = identify_from_health(&health);
-        let warming =
-            hint == "mlx-serve" && matches!(health.status.as_deref(), Some("warming" | "loading"));
-        return (tagged.is_some() || warming).then(|| {
+        let status = early_health_status(resp.status, &resp.body, &health);
+        let early = matches!(status.as_deref(), Some("loading" | "warming" | "failed"));
+        return (tagged.is_some() || (hint == "mlx-serve" && early)).then(|| {
+            health.status = status;
             let k = tagged.unwrap_or(hint);
             let details = qualify_server_caveats(k, &json!({ "data": [] }), &health);
             server_snapshot(k, base, health.status, details, Vec::new())
@@ -276,10 +260,15 @@ fn probe_single_server(
         }
     };
     if kind == "oMLX"
-        && health.version.is_none()
+        && (health.version.is_none() || health.body_json.is_none())
         && let Some(st) = probe.json("/api/status", MAX_HEALTH_BODY_BYTES)
     {
-        health.version = st.get("version").and_then(Value::as_str).map(str::to_owned);
+        if health.version.is_none() {
+            health.version = st.get("version").and_then(Value::as_str).map(str::to_owned);
+        }
+        if health.body_json.is_none() {
+            health.body_json = Some(st);
+        }
     }
     if kind == GENERIC_SERVER
         && let Some(from_h) = identify_from_health(&health)
@@ -292,6 +281,9 @@ fn probe_single_server(
     let mut evidence = parse_target_evidence_from_models_list(kind, &base, &root, now_unix, 0);
     evidence.truncate(256);
     enrich_provider_evidence(kind, &probe, &root, props, &health, &mut evidence)?;
+    if evidence.is_empty() && matches!(health.status.as_deref(), None | Some("ready")) {
+        health.status = Some("no_models".into());
+    }
     let details = qualify_server_caveats(kind, &root, &health);
     let status = health.status.or_else(|| Some("ready".into()));
     Some(server_snapshot(kind, base, status, details, evidence))
