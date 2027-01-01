@@ -7,6 +7,9 @@ inputs:
   workspaces:
     description: Cargo workspaces for the regular cache
     default: desktop -> target
+  prefetch:
+    description: Fetch this manifest's locked dependencies while unpacking a build
+    default: ""
 
 outputs:
   save:
@@ -55,7 +58,12 @@ runs:
         DOWNLOAD: ${{ steps.download.outcome }}
         BUILD_NAME: ${{ steps.build.outputs.name }}
         JOB_KEY: ${{ inputs.key }}
+        PREFETCH: ${{ inputs.prefetch }}
       run: |
+        if [[ "$DOWNLOAD" == success && -n "$PREFETCH" ]]; then
+          (CARGO_NET_GIT_FETCH_WITH_CLI=true cargo fetch --locked --quiet --target host-tuple --manifest-path "$PREFETCH" ||
+            echo "Cargo will fetch missing sources during the build.") &
+        fi
         # Git Bash understands the runner's drive letter. Keep it out of tar's arguments.
         if [[ "$DOWNLOAD" == success ]] && (
           cd "$RUNNER_TEMP/cloak-restore" &&
@@ -66,6 +74,7 @@ runs:
         else
           echo "save=$BUILD_NAME" >> "$GITHUB_OUTPUT"
         fi
+        wait
         ${{ runner.os == 'Windows' && 'python' || 'python3' }} "$GITHUB_WORKSPACE/scripts/ci/cargo_source_times.py"
 
     # The first download is newer than the build script watching it. Let Cargo

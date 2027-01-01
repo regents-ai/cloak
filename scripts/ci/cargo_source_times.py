@@ -42,8 +42,9 @@ def main():
         print(f"CARGO_BUILD_BUILD_DIR={build}", file=env)
         if os.environ.get("RUNNER_OS") == "Windows":
             print(f"ORT_CACHE_DIR={build / 'ort'}", file=env)
-        # Linux smoke builds regenerate the shell's resources even when its code is unchanged.
-        incremental = os.environ.get("JOB_KEY", "").startswith(("linux-tauri-", "linux-installed-"))
+        # These jobs regenerate shell resources even when the Rust source is unchanged.
+        job = os.environ.get("JOB_KEY", "")
+        incremental = job == "windows-tauri-shell" or job.startswith(("linux-tauri-", "linux-installed-"))
         print(f"CARGO_INCREMENTAL={int(incremental)}", file=env)
         print("CARGO_NET_GIT_FETCH_WITH_CLI=true", file=env)
 
