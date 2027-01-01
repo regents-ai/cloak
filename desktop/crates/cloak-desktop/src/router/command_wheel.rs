@@ -968,7 +968,7 @@ impl WorkspaceWindow {
                     st.quick_bar.model.draft.clone_from(&question);
                 });
                 input.update(cx, |i, cx| i.set_value(question, w, cx));
-                if !this.service.workspace_agent_snapshot().missing_local_model {
+                if this.service.workspace_chat_route_status().1 {
                     this.submit_quick_bar_send(w, cx);
                 }
             });
@@ -2370,7 +2370,7 @@ impl WorkspaceWindow {
         let ctx = CommandWheelContext {
             profile: from_core_profile(profile),
             offline_session_enforced: offline,
-            local_ready: !self.service.workspace_agent_snapshot().missing_local_model,
+            local_ready: self.service.workspace_chat_route_status().1,
             connected_apps_count: usize::from(!sess.apps_paused && host.door_port > 0),
             apps_paused: sess.apps_paused,
             pending_proposals_count: self.inbox.read(cx).pending_count(),

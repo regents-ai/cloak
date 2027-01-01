@@ -2,7 +2,56 @@
 use super::{AGENT_TURN_OP_ID, ASSIGNMENT_OP_ID, CONSULT_OP_ID, JobRow, PEER_MESSAGE_OP_ID};
 use cloak_core::agent_home::DurableJob;
 use cloak_core::security_profile::DoorRoute;
-use cloak_ui_kit::Format;
+use cloak_ui_kit::{FormPageBuilder, Format, Row, UiSurface, VirtualList};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::*;
+use std::rc::Rc;
+
+pub(super) fn append_kv_section(
+    page: FormPageBuilder,
+    ids: (&'static str, &'static str, &'static str),
+    copy: (String, &'static str, &'static str),
+    items: Vec<(String, String, String)>,
+    cx: &App,
+) -> FormPageBuilder {
+    let (title, subtitle, empty) = copy;
+    if items.len() > 8 {
+        let count = items.len();
+        let data = Rc::new(items);
+        let row_id = ids.2;
+        let list = uniform_list(ids.1, count, move |range, _, cx| {
+            range
+                .map(|ix| {
+                    let (t, s, r) = &data[ix];
+                    VirtualList::row(
+                        (row_id, ix),
+                        52.,
+                        cx.theme().border,
+                        t.clone(),
+                        Some(s.clone().into()),
+                        UiSurface::quiet(r.clone(), cx),
+                        cx,
+                    )
+                })
+                .collect()
+        })
+        .size_full();
+        let frame = VirtualList::fixed(ids.0, (count.min(6) as f32) * 52. + 4., list, cx);
+        page.standalone(
+            UiSurface::section_header(title, Some(subtitle.into()), cx),
+            cx,
+        )
+        .standalone(frame, cx)
+    } else {
+        let rows: Vec<_> = items
+            .into_iter()
+            .map(|(t, s, r)| Row::kv_sub(t, s, r, cx))
+            .collect();
+        page.section_sub(ids.0, title, subtitle, cx)
+            .empty_fallback(empty)
+            .rows(rows)
+    }
+}
 
 pub(super) fn short_id(job: &JobRow) -> &str {
     let id = job.job_id.trim_start_matches("job-");

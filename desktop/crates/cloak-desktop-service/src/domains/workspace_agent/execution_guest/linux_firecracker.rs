@@ -111,7 +111,8 @@ mod imp {
     };
 
     const VSOCK_CONNECT_DEADLINE: Duration = Duration::from_secs(12);
-    const VSOCK_RETRY_INTERVAL: Duration = Duration::from_millis(65);
+    const VSOCK_RETRY_INITIAL: Duration = Duration::from_millis(2);
+    const VSOCK_RETRY_MAX: Duration = Duration::from_millis(25);
     const VSOCK_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(1);
     const GUEST_SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
 
@@ -182,14 +183,17 @@ mod imp {
             grace: Duration,
         ) -> Result<Option<ExitStatus>, String> {
             let deadline = Instant::now() + grace;
+            let mut backoff = Duration::from_millis(2);
             loop {
                 if let Some(status) = self.try_wait()? {
                     return Ok(Some(status));
                 }
-                if Instant::now() >= deadline {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
                     return Ok(None);
                 }
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                tokio::time::sleep(backoff.min(remaining)).await;
+                backoff = (backoff * 2).min(Duration::from_millis(25));
             }
         }
 
@@ -237,6 +241,7 @@ mod imp {
         uds_path: &Path,
     ) -> Result<UnixStream, String> {
         let deadline = Instant::now() + VSOCK_CONNECT_DEADLINE;
+        let mut backoff = VSOCK_RETRY_INITIAL;
         let connect_cmd = format!("CONNECT {EXECUTION_GUEST_VSOCK_PORT}\n");
         let check_alive = |vm: &mut ManagedFirecracker| -> Result<(), String> {
             if let Some(status) = vm.try_wait()? {
@@ -266,13 +271,15 @@ mod imp {
                 return Ok(stream);
             }
             check_alive(vm)?;
-            if Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return Err(
                     "Could not connect to the Firecracker Linux guest over vsock. No result was recorded."
                         .into(),
                 );
             }
-            tokio::time::sleep(VSOCK_RETRY_INTERVAL).await;
+            tokio::time::sleep(backoff.min(remaining)).await;
+            backoff = (backoff * 2).min(VSOCK_RETRY_MAX);
         }
     }
 

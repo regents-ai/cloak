@@ -80,7 +80,7 @@ pub(super) fn render_shield_mcp_popover(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Popover {
-    let (ctx, door) = (vc.ctx(), vc.service.door_gateway_snapshot());
+    let (ctx, door) = (vc.ctx(), vc.door);
     let mode = t.map_or(ChatMode::Ask, |t| t.mode);
     let isolated = t.is_some_and(|t| t.exclude_personal_context || t.return_destination.is_some());
     let has_grant = grant.is_some_and(|g| !g.revoked);

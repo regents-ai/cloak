@@ -7,7 +7,9 @@ use super::{ChatCtx, ChatViewCtx, attach_local_file};
 pub(crate) use cloak_desktop_service::domains::host_fs_ops::{
     ProjectRailEntry, scan_project_files_bounded,
 };
-use cloak_desktop_service::{ConversationThread, ProjectGrant, StagedFileStatus, StagedPatch};
+use cloak_desktop_service::{
+    ConversationThread, ProjectGrant, SaveAckScope, StagedFileStatus, StagedPatch,
+};
 use cloak_ui_kit::{
     BrandMark, Btn, EmptyState, Format, InspectorDrawer, LucideIcon, NavTreeRow, NoticeTone,
     ThemeTokens, UiSurface,
@@ -15,10 +17,60 @@ use cloak_ui_kit::{
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::path::Path;
+use std::sync::Arc;
 
 pub(crate) const PROJECT_RAIL_MIN_WIDTH_PX: f32 = 900.0;
 pub(crate) const MAX_RAIL_ENTRIES: usize = 120;
 pub(crate) const MAX_RAIL_DEPTH: usize = 3;
+const RAIL_VIRTUAL_THRESHOLD: usize = 16;
+const RAIL_ROW_HEIGHT_PX: f32 = 28.0;
+
+fn render_rail_entry(
+    ix: usize,
+    e: &ProjectRailEntry,
+    root_path: &Path,
+    attach_target: Option<&(SaveAckScope, u64)>,
+    ctx: &ChatCtx,
+    cx: &App,
+) -> Div {
+    let att = (!e.is_dir)
+        .then_some(attach_target)
+        .flatten()
+        .cloned()
+        .map(|tgt| {
+            let full = root_path.join(&e.rel_path);
+            let label = format!("Attach {}", e.rel_path);
+            let c = ctx.clone();
+            Btn::ghost(
+                ("chat-project-rail-attach-row", ix),
+                "+",
+                move |_, w, cx| {
+                    c.attach_files(tgt.clone(), vec![full.clone()], None, w, cx);
+                },
+            )
+            .accessibility_label(label.clone())
+            .tooltip(label)
+        });
+    let mut row = NavTreeRow::new(
+        ("chat-project-rail-entry", ix),
+        Format::middle_truncate(&e.name, 24),
+        e.depth,
+    )
+    .directory(e.is_dir, e.is_dir);
+    if e.is_dir {
+        row = row.meta("/");
+    } else if att.is_none() {
+        row = row.meta(Format::bytes(e.byte_len));
+    }
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap_1()
+        .child(div().flex_1().min_w_0().child(row.render(cx)))
+        .children(att)
+}
 
 pub(crate) fn should_auto_show_project_rail(vp_w: f32, compact: bool, narrow_320: bool) -> bool {
     !compact && !narrow_320 && vp_w >= PROJECT_RAIL_MIN_WIDTH_PX
@@ -215,8 +267,10 @@ pub(crate) fn render_project_rail(
         .min_w_0()
         .gap_1();
     if let Some(g) = active_grant {
-        let rail = &vc.ui.read(cx).rail;
+        let ui_read = vc.ui.read(cx);
+        let (rail, rail_scroll) = (&ui_read.rail, ui_read.rail_scroll.clone());
         let root_path = g.root_path.clone();
+        let attach_target = (!files_dis).then_some(target).flatten();
         let meta_box = inset_box(cx)
             .p_1p5()
             .gap_0p5()
@@ -229,43 +283,6 @@ pub(crate) fn render_project_rail(
                 "Read-only browse · Secrets hidden · Edits require approval",
                 cx,
             ));
-        let rows = rail.entries.iter().enumerate().map(|(ix, e)| {
-            let att = (!e.is_dir && !files_dis).then(|| {
-                let full = root_path.join(&e.rel_path);
-                let label = format!("Attach {}", e.rel_path);
-                let tgt = target.clone();
-                let c = ctx.clone();
-                Btn::ghost(
-                    ("chat-project-rail-attach-row", ix),
-                    "+",
-                    move |_, w, cx| {
-                        if let Some((s, r)) = tgt.clone() {
-                            c.attach_files((s, r), vec![full.clone()], None, w, cx);
-                        }
-                    },
-                )
-                .accessibility_label(label.clone())
-                .tooltip(label)
-            });
-            let mut row = NavTreeRow::new(
-                ("chat-project-rail-entry", ix),
-                Format::middle_truncate(&e.name, 24),
-                e.depth,
-            )
-            .directory(e.is_dir, e.is_dir);
-            if e.is_dir {
-                row = row.meta("/");
-            } else if att.is_none() {
-                row = row.meta(Format::bytes(e.byte_len));
-            }
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .gap_1()
-                .child(div().flex_1().min_w_0().child(row.render(cx)))
-                .children(att)
-        });
         list = list
             .child(meta_box)
             .when_some(rail.error.as_deref(), |el, e| {
@@ -280,14 +297,53 @@ pub(crate) fn render_project_rail(
                     ),
                     cx,
                 ))
-            })
-            .children(rows)
-            .when(rail.truncated, |el| {
-                el.child(UiSurface::quiet(
-                    format!("Showing first {MAX_RAIL_ENTRIES} entries (bounded view)."),
-                    cx,
-                ))
             });
+        if rail.entries.len() > RAIL_VIRTUAL_THRESHOLD {
+            let entries = Arc::clone(&rail.entries);
+            let count = entries.len();
+            let ctx_list = ctx.clone();
+            let vlist = uniform_list(
+                "chat-project-rail-uniform-list",
+                count,
+                move |range, _, cx| {
+                    range
+                        .map(|ix| {
+                            render_rail_entry(
+                                ix,
+                                &entries[ix],
+                                &root_path,
+                                attach_target.as_ref(),
+                                &ctx_list,
+                                cx,
+                            )
+                            .h(px(RAIL_ROW_HEIGHT_PX))
+                        })
+                        .collect()
+                },
+            )
+            .track_scroll(&rail_scroll)
+            .size_full();
+            let frame_h = (count.min(14) as f32) * RAIL_ROW_HEIGHT_PX + 4.0;
+            list = list.child(
+                div()
+                    .id("chat-project-rail-virtual-frame")
+                    .w_full()
+                    .min_w_0()
+                    .h(px(frame_h))
+                    .child(vlist),
+            );
+        } else {
+            let rows = rail.entries.iter().enumerate().map(|(ix, e)| {
+                render_rail_entry(ix, e, &root_path, attach_target.as_ref(), &ctx, cx)
+            });
+            list = list.children(rows);
+        }
+        list = list.when(rail.truncated, |el| {
+            el.child(UiSurface::quiet(
+                format!("Showing first {MAX_RAIL_ENTRIES} entries (bounded view)."),
+                cx,
+            ))
+        });
     } else {
         let cta = ctx.btn(
             "chat-project-rail-empty-connect",

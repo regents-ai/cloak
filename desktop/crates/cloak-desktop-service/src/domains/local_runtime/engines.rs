@@ -8,24 +8,35 @@ use super::{
     LoopbackProbe, MAX_HEALTH_BODY_BYTES, MAX_META_BODY_BYTES, canonicalize_loopback_to_numeric,
     parse_numeric_loopback, response_json, server_base, terminate_child_async,
 };
+use crate::LocalSpeculativeStrategy;
+use crate::domains::frontier_local_models::dflash2_draft_for_model;
 use crate::domains::host_fs_ops::{reject_windows_reparse_points, truncate_end};
 use cloak_core::app_platform::read_bounded_json;
 use cloak_core::local_ai_power::render_mlx_lora_config_yaml;
 use cloak_core::local_ai_wave2::{
     LoraJobStore, LoraMetricsPoint, LoraTrainingJob, LoraTrainingJobSpec, build_mlx_lora_argv,
-    lora_job_config_path, parse_mlx_lora_metric_line,
+    lora_job_config_path, parse_mlx_lora_metric_line, validate_speculative_pair,
 };
-use cloak_core::local_models_studio::is_apple_silicon_host;
-use cloak_core::models::{detect_gpu_backend, detect_system_memory_gib};
+use cloak_core::local_models_studio::{
+    ArtifactFormat, ArtifactProvenance, PinnedArtifactStore, is_apple_silicon_host,
+};
+use cloak_core::memory_governor::physical_usable_budget_bytes;
+use cloak_core::models::{
+    default_models_dir, default_user_overrides_path, detect_gpu_backend, detect_system_memory_gib,
+    find_curated_model, installed_model_dir, load_user_model_overrides,
+};
 use cloak_core::sidecar_integrity::{
     locate_bundled_manifest, resolve_sidecar_path, verify_sidecar_against_manifest,
     verify_sidecar_before_spawn,
 };
+use cloak_core::state::constant_time_eq;
 use cloak_core::storage::{
     ProcessJobObject, make_owner_only_dir, open_regular_file_no_follow,
     read_bounded_regular_file_if_present, reject_symlink_path, spawn_managed_child, user_home_dir,
     with_file_lock, write_owner_only_atomically,
 };
+use cloak_core::trust_bundle::sha256_file_hex;
+use cloak_door::ManagedLlamaConfig;
 pub use cloak_door::local_server::EvidenceSource;
 use cloak_door::local_server::{
     HealthProbeInfo, TargetEvidence, apply_llama_server_props_metadata,
@@ -35,14 +46,14 @@ use cloak_door::local_server::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const GENERIC_SERVER: &str = "Local server";
@@ -433,11 +444,47 @@ impl Drop for ActiveScanHandle {
     }
 }
 
+struct WakeCounter(Mutex<u64>, Condvar);
+
+impl WakeCounter {
+    fn new() -> Self {
+        Self(Mutex::new(0), Condvar::new())
+    }
+
+    fn notify(&self) {
+        let mut seq = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *seq = seq.wrapping_add(1);
+        self.1.notify_all();
+    }
+
+    fn wait_step(&self, step: Duration, seen: &mut u64) -> bool {
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard != *seen {
+            *seen = *guard;
+            return true;
+        }
+        let (guard, _) = self
+            .1
+            .wait_timeout(guard, step)
+            .unwrap_or_else(|e| e.into_inner());
+        let woke = *guard != *seen;
+        *seen = *guard;
+        woke
+    }
+}
+
+struct LoraStreamSignals {
+    cancel: Arc<AtomicBool>,
+    suppress: Arc<AtomicBool>,
+    wake: Arc<WakeCounter>,
+}
+
 /// Opaque owning handle for an active LoRA training child process.
 pub struct ActiveLoraRunHandle {
     data_dir: PathBuf,
     cancel: Arc<AtomicBool>,
     suppress_disk_persist: Arc<AtomicBool>,
+    wake: Arc<WakeCounter>,
     child: Arc<Mutex<Option<Child>>>,
     _job: Option<ProcessJobObject>,
 }
@@ -450,6 +497,7 @@ impl ActiveLoraRunHandle {
             data_dir,
             cancel: Arc::clone(&cancel),
             suppress_disk_persist: Arc::clone(&suppress),
+            wake: Arc::new(WakeCounter::new()),
             child: Arc::new(Mutex::new(None)),
             _job: None,
         };
@@ -480,8 +528,11 @@ impl ActiveLoraRunHandle {
             total_iters,
             self.data_dir.clone(),
             job_id,
-            Arc::clone(&self.cancel),
-            Arc::clone(&self.suppress_disk_persist),
+            LoraStreamSignals {
+                cancel: Arc::clone(&self.cancel),
+                suppress: Arc::clone(&self.suppress_disk_persist),
+                wake: Arc::clone(&self.wake),
+            },
         )
     }
 }
@@ -489,6 +540,7 @@ impl ActiveLoraRunHandle {
 impl Drop for ActiveLoraRunHandle {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
+        self.wake.notify();
         terminate_child_async(&self.child, None);
     }
 }
@@ -751,7 +803,7 @@ fn probe_single_python(
         })
     });
     let deadline = overall.min(Instant::now() + TOOLCHAIN_PROBE_TIMEOUT);
-    let mut step = Duration::from_millis(5);
+    let mut step = Duration::from_millis(2);
     let ok = loop {
         if cancel.load(Ordering::Acquire) || stop.is_stopped() || Instant::now() >= deadline {
             let _ = child.kill();
@@ -1500,13 +1552,22 @@ fn spawn_lora_streams(
     total_iters: u32,
     data_dir: PathBuf,
     job_id: String,
-    cancel: Arc<AtomicBool>,
-    suppress: Arc<AtomicBool>,
+    signals: LoraStreamSignals,
 ) -> smol::channel::Receiver<LoraRunEvent> {
+    let LoraStreamSignals {
+        cancel,
+        suppress,
+        wake,
+    } = signals;
     let (tx, rx) = smol::channel::bounded::<LoraRunEvent>(256);
     let last_metric: Arc<Mutex<Option<LoraMetricsPoint>>> = Arc::new(Mutex::new(None));
     let spawn_pipe = |stream: Box<dyn Read + Send>, prefix: &'static str| {
-        let (tx, cancel, metric) = (tx.clone(), Arc::clone(&cancel), Arc::clone(&last_metric));
+        let (tx, cancel, metric, wake) = (
+            tx.clone(),
+            Arc::clone(&cancel),
+            Arc::clone(&last_metric),
+            Arc::clone(&wake),
+        );
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stream);
             let mut step1_ms = None;
@@ -1536,6 +1597,7 @@ fn spawn_lora_streams(
                 }
                 let _ = tx.try_send(LoraRunEvent::Line(format!("{prefix}{line}")));
             }
+            wake.notify();
         });
     };
     if let Some(o) = stdout {
@@ -1545,6 +1607,8 @@ fn spawn_lora_streams(
         spawn_pipe(Box::new(e), "[err] ");
     }
     std::thread::spawn(move || {
+        let mut seen = 0u64;
+        let mut poll_step = Duration::from_millis(4);
         let (code, cancelled) = loop {
             if cancel.load(Ordering::Acquire) {
                 terminate_child_async(&child_slot, None);
@@ -1560,7 +1624,11 @@ fn spawn_lora_streams(
                 break (ex.code(), cancel.load(Ordering::Acquire));
             }
             drop(g);
-            std::thread::sleep(Duration::from_millis(80));
+            if wake.wait_step(poll_step, &mut seen) {
+                poll_step = Duration::from_millis(2);
+            } else {
+                poll_step = (poll_step * 2).min(Duration::from_millis(50));
+            }
         };
         let status = if cancelled {
             "cancelled"
@@ -1579,4 +1647,286 @@ fn spawn_lora_streams(
         let _ = tx.send_blocking(LoraRunEvent::Exited { code, status });
     });
     rx
+}
+
+// ============================================================================
+// Managed llama-server Speculative Decoding & Prefix-Reuse Configuration
+// ============================================================================
+
+const DEFAULT_LLAMA_CACHE_REUSE_TOKENS: u32 = 256;
+const MAX_VERIFIED_DRAFTER_CACHE_ENTRIES: usize = 32;
+
+type VerifiedDrafterEntry = (u64, Option<SystemTime>, String);
+
+fn verified_drafter_cache() -> &'static Mutex<BTreeMap<PathBuf, VerifiedDrafterEntry>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, VerifiedDrafterEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResolvedLlamaSpeculation {
+    pub draft_model_path: Option<PathBuf>,
+    pub draft_max: Option<u32>,
+    pub draft_min: Option<u32>,
+    pub spec_type: Option<String>,
+}
+
+fn verify_curated_drafter_file(
+    path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Option<PathBuf> {
+    let expected_hex = expected_sha256.trim().to_ascii_lowercase();
+    if expected_hex.len() != 64 || !expected_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    check_engine_path(path, "speculative draft model").ok()?;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    if expected_size > 0 && meta.len() != expected_size {
+        return None;
+    }
+    let canon = fs::canonicalize(path).ok()?;
+    check_engine_path(&canon, "speculative draft model").ok()?;
+    let canon_meta = fs::symlink_metadata(&canon).ok()?;
+    if canon_meta.file_type().is_symlink() || !canon_meta.is_file() {
+        return None;
+    }
+    if expected_size > 0 && canon_meta.len() != expected_size {
+        return None;
+    }
+    let mtime = canon_meta.modified().ok();
+    {
+        let cache = verified_drafter_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((sz, mt, hex)) = cache.get(&canon)
+            && *sz == canon_meta.len()
+            && *mt == mtime
+            && constant_time_eq(hex.as_bytes(), expected_hex.as_bytes())
+        {
+            return Some(canon);
+        }
+    }
+    let actual = sha256_file_hex(&canon).ok()?.trim().to_ascii_lowercase();
+    if !constant_time_eq(actual.as_bytes(), expected_hex.as_bytes()) {
+        return None;
+    }
+    let mut cache = verified_drafter_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= MAX_VERIFIED_DRAFTER_CACHE_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(canon.clone(), (canon_meta.len(), mtime, expected_hex));
+    Some(canon)
+}
+
+fn resolve_curated_dflash_or_mtp(
+    data_dir: &Path,
+    model_id: &str,
+    weights_path: &Path,
+    usable_ram: u64,
+) -> Option<ResolvedLlamaSpeculation> {
+    let spec = find_curated_model(model_id, None).ok()?;
+    let models_dir = default_models_dir(data_dir);
+    let model_dir = installed_model_dir(&models_dir, &spec);
+    let target_bytes = fs::metadata(weights_path).map(|m| m.len()).unwrap_or(0);
+    for drafter in &spec.drafters {
+        let candidates = [
+            model_dir.join(&drafter.path),
+            models_dir.join(&drafter.id).join(&drafter.path),
+        ];
+        let Some(canon) = candidates
+            .iter()
+            .find_map(|c| verify_curated_drafter_file(c, drafter.size, &drafter.sha256))
+        else {
+            continue;
+        };
+        let draft_bytes = fs::metadata(&canon)
+            .map(|m| m.len())
+            .unwrap_or(drafter.size);
+        let combined = ((target_bytes.saturating_add(draft_bytes)) as f64 * 1.18) as u64;
+        if usable_ram == 0 || combined > usable_ram {
+            continue;
+        }
+        let n_max = dflash2_draft_for_model(model_id)
+            .map(|p| u32::from(p.recommended_draft_n_max))
+            .unwrap_or_else(|| {
+                if drafter.spec_type.as_deref() == Some("draft-mtp") {
+                    4
+                } else {
+                    8
+                }
+            });
+        return Some(ResolvedLlamaSpeculation {
+            draft_model_path: Some(canon),
+            draft_max: Some(n_max),
+            draft_min: Some(1),
+            spec_type: drafter.spec_type.clone(),
+        });
+    }
+    None
+}
+
+fn resolve_pinned_artifact_gguf(
+    artifact: &cloak_core::local_models_studio::ModelArtifact,
+) -> Option<PathBuf> {
+    if artifact.format != ArtifactFormat::Gguf {
+        return None;
+    }
+    match &artifact.provenance {
+        ArtifactProvenance::LocalFile { path } => Some(PathBuf::from(path)),
+        ArtifactProvenance::HuggingFace { .. } => artifact.local_dir.as_deref().and_then(|dir| {
+            artifact
+                .files
+                .iter()
+                .find(|f| matches!(f.role.as_str(), "weights" | "shard"))
+                .map(|f| Path::new(dir).join(&f.path))
+        }),
+    }
+}
+
+fn resolve_external_draft(
+    data_dir: &Path,
+    model_id: &str,
+    weights_path: &Path,
+    host_ram_bytes: u64,
+    usable_ram: u64,
+) -> Option<ResolvedLlamaSpeculation> {
+    let mut candidate: Option<(PathBuf, Option<u32>)> = None;
+    let ov_path = default_user_overrides_path();
+    if check_engine_path(&ov_path, "user model overrides").is_ok()
+        && let Some(path) = load_user_model_overrides(&ov_path)
+            .overrides
+            .into_iter()
+            .find(|o| o.id == model_id)
+            .and_then(|o| o.spec_draft_model)
+    {
+        candidate = Some((path, None));
+    }
+    if candidate.is_none()
+        && check_engine_path(
+            &PinnedArtifactStore::default_path(data_dir),
+            "pinned models",
+        )
+        .is_ok()
+    {
+        let store = PinnedArtifactStore::open(data_dir);
+        let canon_weights = fs::canonicalize(weights_path).ok();
+        let profile = store.data.profiles.iter().find(|p| {
+            p.artifact_id == model_id
+                || canon_weights.as_ref().is_some_and(|w| {
+                    store
+                        .data
+                        .artifacts
+                        .iter()
+                        .find(|a| a.artifact_id == p.artifact_id)
+                        .and_then(resolve_pinned_artifact_gguf)
+                        .and_then(|p| fs::canonicalize(p).ok())
+                        .as_ref()
+                        == Some(w)
+                })
+        });
+        if let Some(prof) = profile
+            && !prof.native_speculation_active
+            && let Some(draft_id) = prof.speculative_draft_id.as_deref()
+            && let Some(draft_art) = store
+                .data
+                .artifacts
+                .iter()
+                .find(|a| a.artifact_id == draft_id)
+            && let Some(path) = resolve_pinned_artifact_gguf(draft_art)
+        {
+            candidate = Some((path, prof.speculative_depth));
+        }
+    }
+    let (raw_path, depth) = candidate?;
+    check_engine_path(&raw_path, "external draft model").ok()?;
+    let meta = fs::symlink_metadata(&raw_path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let canon = fs::canonicalize(&raw_path).ok()?;
+    check_engine_path(&canon, "external draft model").ok()?;
+    let validation = validate_speculative_pair(weights_path, &canon, host_ram_bytes);
+    if !validation.compatible || usable_ram == 0 || validation.combined_ram_bytes > usable_ram {
+        return None;
+    }
+    Some(ResolvedLlamaSpeculation {
+        draft_model_path: Some(canon),
+        draft_max: Some(depth.unwrap_or(8).clamp(1, 16)),
+        draft_min: Some(1),
+        spec_type: None,
+    })
+}
+
+/// Resolves validated local speculative decoding flags for `ManagedLlamaConfig`.
+pub fn resolve_managed_llama_speculation(
+    data_dir: &Path,
+    model_id: &str,
+    weights_path: &Path,
+    strategy: LocalSpeculativeStrategy,
+    memory_budget_bytes: Option<u64>,
+) -> ResolvedLlamaSpeculation {
+    let host_ram_bytes = detect_system_memory_gib()
+        .unwrap_or(16)
+        .saturating_mul(1_073_741_824);
+    let usable_ram =
+        memory_budget_bytes.unwrap_or_else(|| physical_usable_budget_bytes(host_ram_bytes, None));
+    match strategy {
+        LocalSpeculativeStrategy::Off => ResolvedLlamaSpeculation {
+            draft_model_path: None,
+            draft_max: Some(0),
+            draft_min: None,
+            spec_type: Some("none".into()),
+        },
+        LocalSpeculativeStrategy::DflashMtp => {
+            resolve_curated_dflash_or_mtp(data_dir, model_id, weights_path, usable_ram)
+                .unwrap_or_default()
+        }
+        LocalSpeculativeStrategy::ExternalDraft => {
+            resolve_external_draft(data_dir, model_id, weights_path, host_ram_bytes, usable_ram)
+                .unwrap_or_default()
+        }
+    }
+}
+
+/// Applies speculative decoding, RAM-aware slot sizing, `--slot-save-path`, and `--cache-reuse`
+/// onto a `ManagedLlamaConfig` prior to launching `llama-server`.
+pub fn configure_managed_llama_perf(
+    cfg: &mut ManagedLlamaConfig,
+    data_dir: &Path,
+    strategy: LocalSpeculativeStrategy,
+    slot_save_path: Option<PathBuf>,
+    memory_budget_bytes: Option<u64>,
+) {
+    let ram_gib = detect_system_memory_gib().unwrap_or(16);
+    cfg.parallel_slots = if ram_gib >= 24 {
+        4
+    } else if ram_gib >= 16 {
+        2
+    } else {
+        1
+    };
+    if cfg.fit_target_mib.is_none() {
+        cfg.fit_target_mib = Some(if ram_gib >= 24 { 2048 } else { 1024 });
+    }
+    let spec = resolve_managed_llama_speculation(
+        data_dir,
+        &cfg.model_id,
+        &cfg.weights_path,
+        strategy,
+        memory_budget_bytes,
+    );
+    cfg.draft_model_path = spec.draft_model_path;
+    cfg.draft_max = spec.draft_max;
+    cfg.draft_min = spec.draft_min;
+    cfg.spec_type = spec.spec_type;
+    cfg.slot_save_path = slot_save_path;
+    if cfg.cache_reuse.is_none() && !cfg.engram_ssd_streaming {
+        cfg.cache_reuse = Some(DEFAULT_LLAMA_CACHE_REUSE_TOKENS);
+    }
 }

@@ -118,10 +118,12 @@ impl WorkspaceWindow {
     pub(crate) fn render_chat_sphere(
         &self,
         pane_width: Pixels,
+        door: &DoorGatewaySnapshot,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         ChatSphereSurface {
             pane_width,
+            door: door.clone(),
             parent: cx.entity().clone(),
             service: self.service.clone(),
             chat_input: self.chat_input.clone(),
@@ -135,6 +137,7 @@ impl WorkspaceWindow {
 #[derive(IntoElement)]
 struct ChatSphereSurface {
     pane_width: Pixels,
+    door: DoorGatewaySnapshot,
     parent: Entity<WorkspaceWindow>,
     service: DesktopService,
     chat_input: Entity<TextareaState>,
@@ -195,6 +198,7 @@ pub(crate) struct ChatViewCtx<'a> {
     route: &'a str,
     model: String,
     shield_mcp: WorkspaceMcpTools,
+    pub door: &'a DoorGatewaySnapshot,
     pub ws: &'a WorkspaceAgentSnapshot,
     pub voice: &'a VoiceDomainSnapshot,
     pub sess: &'a AppSession,
@@ -362,7 +366,7 @@ impl ChatSphereSurface {
             move |u, res| {
                 let ok = u.rail.scan_gen == scan_gen;
                 if ok {
-                    u.rail.entries = res.entries;
+                    u.rail.entries = res.entries.into();
                     u.rail.truncated = res.truncated;
                     u.rail.error = res.error;
                     u.rail.scanning = false;
@@ -650,7 +654,7 @@ impl RenderOnce for ChatSphereSurface {
                     && !t.exclude_personal_context
                     && t.return_destination.is_none()
                     && matches!(route, "local" | "external_local")
-                    && !self.service.door_gateway_snapshot().paranoid.enabled
+                    && !self.door.paranoid.enabled
             })
             .map(|t| ShieldMcpKey {
                 session: sess.service_generation,
@@ -668,6 +672,7 @@ impl RenderOnce for ChatSphereSurface {
             route,
             model,
             shield_mcp,
+            door: &self.door,
             ws: &ws,
             voice: &voice,
             sess: &sess,
@@ -894,16 +899,13 @@ fn render_top_workspace_bar(
     let (ctx, sess, ui) = (vc.ctx(), vc.sess, vc.ui.read(cx));
     let tools = compact || ui.show_prefs_strip;
     let (det_open, sb_open, rail_open) = (ui.details_open, ui.sidebar_open, ui.project_rail_open);
-    let (win_id, door) = (
-        vc.parent.read(cx).window_id.clone(),
-        vc.service.door_gateway_snapshot(),
-    );
+    let (win_id, door) = (vc.parent.read(cx).window_id.clone(), vc.door);
     let (ptxt, ptone) = build_posture_summary_for(
         vc.route,
         grant,
         sess.security_profile,
         sess.offline_session_enforced,
-        &door,
+        door,
         compact,
     );
     let eff = vc.route;
@@ -1459,7 +1461,7 @@ fn collect_guidance_items(
         items.push(el.into_any_element());
     }
     if let Some(p) = (!f.in_break)
-        .then(|| vc.service.door_gateway_snapshot().paranoid)
+        .then_some(&vc.door.paranoid)
         .filter(|p| p.enabled)
     {
         let (tone, body) = match &p.status.missing_prerequisite {

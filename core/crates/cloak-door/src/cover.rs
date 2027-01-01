@@ -174,16 +174,22 @@ static COVER_OFFLINE_ROOTS: LazyLock<Arc<rustls::RootCertStore>> = LazyLock::new
     Arc::new(roots)
 });
 
+static COVER_OFFLINE_TLS: LazyLock<rustls::ClientConfig> = LazyLock::new(|| {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .expect("rustls protocol versions")
+        .with_root_certificates(Arc::clone(&COVER_OFFLINE_ROOTS))
+        .with_no_client_auth();
+    tls.resumption = rustls::client::Resumption::disabled();
+    tls
+});
+
 /// Strictly offline WebPKI TLS configuration with session resumption disabled
 /// so cover-traffic requests never invoke OS certificate AIA/OCSP clearnet
 /// verifiers or share TLS session tickets across Tor circuits.
 pub(crate) fn offline_cover_tls_config() -> rustls::ClientConfig {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(rustls::ALL_VERSIONS).expect("rustls protocol versions")
-        .with_root_certificates(Arc::clone(&COVER_OFFLINE_ROOTS)).with_no_client_auth();
-    tls.resumption = rustls::client::Resumption::disabled();
-    tls
+    COVER_OFFLINE_TLS.clone()
 }
 
 async fn fetch(tor: SocketAddr, url: &str) -> reqwest::Result<(u16, u64)> {

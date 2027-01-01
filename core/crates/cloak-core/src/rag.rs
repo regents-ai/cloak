@@ -65,12 +65,30 @@ pub fn is_allowed_rag_file(path: &Path) -> bool { let Some(name) = path.file_nam
         || (lower.contains("secret") && matches!(ext.as_str(), "json" | "yaml" | "yml" | "txt")) { return false; } INDEXABLE_EXTENSIONS.contains(&ext.as_str())
         || (ext.is_empty() && matches!(lower.as_str(), "readme" | "license" | "makefile" | "dockerfile" | "changelog")) }
 fn is_excluded_dir_name(name: &str) -> bool { let lower = name.to_ascii_lowercase(); lower.starts_with('.') || EXCLUDED_DIRS.contains(&lower.as_str()) }
-pub struct LocalFolderRagIndex { conn: Connection }
+pub struct LocalFolderRagIndex {
+    conn: Connection,
+    vector_cache: Mutex<Option<VectorSlabCache>>,
+}
 impl LocalFolderRagIndex {
     pub fn default_db_path() -> PathBuf { storage::default_data_dir().join("local-rag.sqlite3") }
-    pub fn open(db_path: &Path) -> Result<Self, RagError> { if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) { storage::make_owner_only_dir(parent)?; }
-        let conn = Connection::open(db_path)?; let _ = storage::set_owner_only_file_permissions(db_path); let index = Self { conn }; index.init_schema()?; Ok(index) }
-    pub fn in_memory() -> Result<Self, RagError> { let index = Self { conn: Connection::open_in_memory()? }; index.init_schema()?; Ok(index) }
+    pub fn open(db_path: &Path) -> Result<Self, RagError> {
+        if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            storage::make_owner_only_dir(parent)?;
+        }
+        let conn = Connection::open(db_path)?;
+        let _ = storage::set_owner_only_file_permissions(db_path);
+        let index = Self { conn, vector_cache: Mutex::new(None) };
+        index.init_schema()?;
+        Ok(index)
+    }
+    pub fn in_memory() -> Result<Self, RagError> {
+        let index = Self {
+            conn: Connection::open_in_memory()?,
+            vector_cache: Mutex::new(None),
+        };
+        index.init_schema()?;
+        Ok(index)
+    }
     fn init_schema(&self) -> Result<(), RagError> {
         self.conn.execute_batch(
             "PRAGMA busy_timeout = 5000;
@@ -151,9 +169,20 @@ impl LocalFolderRagIndex {
         let directory = open_approved_folder(Path::new(&folder_path_str))?; let cached_files: HashMap<String, (i64, i64, i64)> = {
             let mut stmt = self.conn.prepare("SELECT id, relative_path, mtime_secs, byte_size FROM files WHERE folder_id = ?1")?;
             let rows = stmt.query_map(params![folder_id], |r| Ok((r.get::<_, String>(1)?, (r.get(0)?, r.get(2)?, r.get(3)?))))?; rows.collect::<Result<_, _>>()? };
-        let discovered = walk_safe_files(&directory); let mut seen_rel = HashSet::new(); let tx = self.conn.transaction()?; for (rel_path, mtime_secs, byte_size) in discovered {
-            seen_rel.insert(rel_path.clone()); if let Some(&(old_id, prev_m, prev_s)) = cached_files.get(&rel_path) { if prev_m == mtime_secs && prev_s == byte_size { continue; }
-                delete_file_and_fts_in_tx(&tx, old_id)?; } let Ok(bytes) = read_source(&directory, &rel_path) else { continue };
+        let discovered = walk_safe_files(&directory);
+        let mut seen_rel = HashSet::new();
+        let mut vectors_dirty = false;
+        let tx = self.conn.transaction()?;
+        for (rel_path, mtime_secs, byte_size) in discovered {
+            seen_rel.insert(rel_path.clone());
+            if let Some(&(old_id, prev_m, prev_s)) = cached_files.get(&rel_path) {
+                if prev_m == mtime_secs && prev_s == byte_size {
+                    continue;
+                }
+                delete_file_and_fts_in_tx(&tx, old_id)?;
+                vectors_dirty = true;
+            }
+            let Ok(bytes) = read_source(&directory, &rel_path) else { continue };
             let (meta, chunks) = document_chunks(Path::new(&rel_path), &bytes); let tags_json = serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".into());
             let links_json = serde_json::to_string(&meta.wikilinks).unwrap_or_else(|_| "[]".into()); let (tags_flat, links_flat) = (meta.tags.join(" "), meta.wikilinks.join(" "));
             tx.execute("INSERT INTO files(folder_id, relative_path, mtime_secs, byte_size, title, tags_json, wikilinks_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -167,8 +196,17 @@ impl LocalFolderRagIndex {
             }
         }
         for (rel, &(file_id, _, _)) in &cached_files {
-            if !seen_rel.contains(rel) { delete_file_and_fts_in_tx(&tx, file_id)?; } } let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-        tx.execute("UPDATE folders SET last_indexed_at = ?1 WHERE id = ?2", params![now, folder_id])?; tx.commit()?;
+            if !seen_rel.contains(rel) {
+                delete_file_and_fts_in_tx(&tx, file_id)?;
+                vectors_dirty = true;
+            }
+        }
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        tx.execute("UPDATE folders SET last_indexed_at = ?1 WHERE id = ?2", params![now, folder_id])?;
+        tx.commit()?;
+        if vectors_dirty {
+            self.invalidate_vector_cache();
+        }
         self.folder_summary(folder_id)?.ok_or_else(|| RagError::FolderNotFound(folder_id.into())) }
     pub fn remove_folder(&mut self, folder_id: &str) -> Result<bool, RagError> {
         let tx = self.conn.transaction()?;
@@ -190,16 +228,26 @@ impl LocalFolderRagIndex {
         tx.execute("DELETE FROM files WHERE folder_id = ?1", params![folder_id])?;
         let deleted = tx.execute("DELETE FROM folders WHERE id = ?1", params![folder_id])?;
         tx.commit()?;
+        self.invalidate_vector_cache();
         Ok(deleted > 0)
     }
     pub fn index_size(&self) -> Result<RagIndexSize, RagError> { let file_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))?;
         let chunk_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?; let bytes = self.conn.path().filter(|p| !p.is_empty()).map_or(0, |path| {
             ["", "-wal", "-shm"].iter().filter_map(|s| fs::metadata(format!("{path}{s}")).ok()).map(|m| m.len()).sum() });
         Ok(RagIndexSize { file_count: file_count.max(0) as usize, chunk_count: chunk_count.max(0) as usize, bytes }) }
-    pub fn clear(&mut self) -> Result<(), RagError> { let tx = self.conn.transaction()?; tx.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all')", [])?;
-        tx.execute("DELETE FROM chunk_vectors", [])?; tx.execute("DELETE FROM chunks", [])?; tx.execute("DELETE FROM files", [])?;
-        tx.execute("UPDATE folders SET last_indexed_at = ''", [])?; tx.commit()?; self.conn.execute("VACUUM", [])?;
-        self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?; Ok(()) }
+    pub fn clear(&mut self) -> Result<(), RagError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all')", [])?;
+        tx.execute("DELETE FROM chunk_vectors", [])?;
+        tx.execute("DELETE FROM chunks", [])?;
+        tx.execute("DELETE FROM files", [])?;
+        tx.execute("UPDATE folders SET last_indexed_at = ''", [])?;
+        tx.commit()?;
+        self.invalidate_vector_cache();
+        self.conn.execute("VACUUM", [])?;
+        self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
     pub fn list_folders(&self) -> Result<Vec<RagFolderSummary>, RagError> {
         let mut stmt = self.conn.prepare(
             "SELECT f.id, f.path, f.name, f.last_indexed_at,
@@ -292,53 +340,180 @@ impl LocalFolderRagIndex {
             hits.push(RagHit { folder_id, relative_path, citation, snippet, score, title, tags, wikilinks }); }
         hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.relative_path.cmp(&b.relative_path))); hits.truncate(limit); Ok(hits)
     }
-    pub fn upsert_chunk_embedding(&mut self, chunk_id: i64, embedding: &[f32]) -> Result<(), RagError> { if embedding.is_empty() { return Ok(()); }
-        let (scale, quantized) = quantize_f32_to_i8(embedding); self.conn.execute(
+    fn invalidate_vector_cache(&mut self) {
+        *self
+            .vector_cache
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    fn db_data_version(&self) -> Result<i64, RagError> {
+        self.conn
+            .pragma_query_value(None, "data_version", |row| row.get(0))
+            .map_err(RagError::from)
+    }
+
+    fn load_vector_slab(&self, dim: usize, db_data_version: i64) -> Result<VectorSlabCache, RagError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM chunk_vectors WHERE dim = ?1",
+            params![dim as i64],
+            |row| row.get(0),
+        )?;
+        let cap = count.max(0) as usize;
+        let mut slab = VectorSlabCache::with_capacity(dim, db_data_version, cap);
+        if cap == 0 {
+            return Ok(slab);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT v.chunk_id, c.folder_id, v.scale, v.vec_i8
+             FROM chunk_vectors v
+             JOIN chunks c ON c.id = v.chunk_id
+             WHERE v.dim = ?1",
+        )?;
+        let mut rows = stmt.query(params![dim as i64])?;
+        while let Some(row) = rows.next()? {
+            let chunk_id: i64 = row.get(0)?;
+            let folder_id = row_str(row, 1)?;
+            let scale = row.get::<_, f64>(2)? as f32;
+            let raw = row_blob(row, 3)?;
+            if raw.len() == dim {
+                slab.push_raw(chunk_id, folder_id, scale, raw);
+            }
+        }
+        Ok(slab)
+    }
+
+    fn search_vector_slab(
+        &self,
+        folder: Option<&str>,
+        qvec: &[f32],
+        cand_limit: usize,
+    ) -> Result<BinaryHeap<TopVecCandidate>, RagError> {
+        let version = self.db_data_version()?;
+        let mut guard = self
+            .vector_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let needs_reload = guard
+            .as_ref()
+            .is_none_or(|slab| slab.dim != qvec.len() || slab.db_data_version != version);
+        if needs_reload {
+            *guard = Some(self.load_vector_slab(qvec.len(), version)?);
+        }
+        Ok(guard
+            .as_ref()
+            .map_or_else(BinaryHeap::new, |slab| slab.search(folder, qvec, cand_limit)))
+    }
+
+    fn sync_cache_after_upsert(
+        &mut self,
+        chunk_id: i64,
+        dim: usize,
+        scale: f32,
+        quantized: &[u8],
+    ) -> Result<(), RagError> {
+        let cache_slot = self
+            .vector_cache
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (cached_ver, cached_dim, has_chunk) = match cache_slot.as_ref() {
+            Some(slab) => (
+                slab.db_data_version,
+                slab.dim,
+                slab.chunk_slots.contains_key(&chunk_id),
+            ),
+            None => return Ok(()),
+        };
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "data_version", |row| row.get(0))?;
+        if cached_ver != version {
+            *cache_slot = None;
+            return Ok(());
+        }
+        if cached_dim != dim {
+            if has_chunk {
+                *cache_slot = None;
+            }
+            return Ok(());
+        }
+        if let Some(slab) = cache_slot.as_mut()
+            && slab.update_existing(chunk_id, scale, quantized)
+        {
+            return Ok(());
+        }
+        let folder_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT folder_id FROM chunks WHERE id = ?1",
+                params![chunk_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match folder_id {
+            Some(fid) => {
+                if let Some(slab) = cache_slot.as_mut() {
+                    slab.push_raw(chunk_id, &fid, scale, quantized);
+                }
+            }
+            None => *cache_slot = None,
+        }
+        Ok(())
+    }
+
+    pub fn upsert_chunk_embedding(&mut self, chunk_id: i64, embedding: &[f32]) -> Result<(), RagError> {
+        if embedding.is_empty() {
+            return Ok(());
+        }
+        let (scale, quantized) = quantize_f32_to_i8(embedding);
+        self.conn.execute(
             "INSERT INTO chunk_vectors(chunk_id, dim, scale, vec_i8) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(chunk_id) DO UPDATE SET dim = excluded.dim, scale = excluded.scale, vec_i8 = excluded.vec_i8",
-            params![chunk_id, embedding.len() as i64, f64::from(scale), quantized],)?; Ok(()) }
+            params![chunk_id, embedding.len() as i64, f64::from(scale), quantized],
+        )?;
+        self.sync_cache_after_upsert(chunk_id, embedding.len(), scale, &quantized)?;
+        Ok(())
+    }
     pub fn chunks_missing_embeddings(&self, limit: usize) -> Result<Vec<(i64, String)>, RagError> {
         let mut stmt = self.conn.prepare("SELECT c.id, c.content FROM chunks c LEFT JOIN chunk_vectors v ON v.chunk_id = c.id WHERE v.chunk_id IS NULL ORDER BY c.id ASC LIMIT ?1")?;
         stmt.query_map(params![limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>().map_err(RagError::from) }
-    pub fn hybrid_search(&self, folder: Option<&str>, query: &str, query_embedding: Option<&[f32]>, limit: usize) -> Result<Vec<RagHit>, RagError> {
-        if limit == 0 { return Ok(Vec::new()); } let Some(qvec) = query_embedding.filter(|v| !v.is_empty()) else { return self.scoped_search(folder, query, limit); };
-        let (terms, cand) = (extract_safe_query_terms(query), (limit.saturating_mul(6)).max(32) as i64); let mut bm25_ranks = HashMap::new(); if !terms.is_empty() {
-            let fts = search_expression(&terms);
-            let mut stmt = self.conn.prepare("SELECT c.id FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid WHERE chunks_fts MATCH ?1 AND (?3 IS NULL OR c.folder_id = ?3) ORDER BY bm25(chunks_fts, 2.5, 2.0, 1.5, 1.5, 1.0) ASC LIMIT ?2")?;
-            for (rank, id) in stmt.query_map(params![fts, cand, folder], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?.into_iter().enumerate() {
-                bm25_ranks.insert(id, rank + 1);
-            }
+    pub fn hybrid_search(
+        &self,
+        folder: Option<&str>,
+        query: &str,
+        query_embedding: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<Vec<RagHit>, RagError> {
+        if limit == 0 {
+            return Ok(Vec::new());
         }
-        let cand_usize = cand as usize;
-        let mut top_vecs: BinaryHeap<TopVecCandidate> =
-            BinaryHeap::with_capacity(cand_usize.min(256));
-        {
-            let mut stmt = self.conn.prepare(
-                "SELECT v.chunk_id, v.scale, v.vec_i8
-                 FROM chunk_vectors v
-                 JOIN chunks c ON c.id = v.chunk_id
-                 WHERE v.dim = ?1 AND (?2 IS NULL OR c.folder_id = ?2)",
-            )?;
-            let mut rows = stmt.query(params![qvec.len() as i64, folder])?;
-            while let Some(row) = rows.next()? {
-                let chunk_id: i64 = row.get(0)?;
-                let scale: f64 = row.get(1)?;
-                let raw = row_blob(row, 2)?;
-                let score = cosine_similarity_i8(qvec, scale as f32, raw);
-                if score > 0.05 {
-                    let candidate = TopVecCandidate { chunk_id, score };
-                    if top_vecs.len() < cand_usize {
-                        top_vecs.push(candidate);
-                    } else if let Some(mut worst) = top_vecs.peek_mut()
-                        && candidate < *worst
-                    {
-                        *worst = candidate;
-                    }
-                }
-            }
-        }
+        let Some(qvec) = query_embedding.filter(|v| !v.is_empty()) else {
+            return self.scoped_search(folder, query, limit);
+        };
+        let (terms, cand) = (
+            extract_safe_query_terms(query),
+            (limit.saturating_mul(6)).max(32) as i64,
+        );
+        let top_vecs = self.search_vector_slab(folder, qvec, cand as usize)?;
         if top_vecs.is_empty() {
             return self.scoped_search(folder, query, limit);
+        }
+        let mut bm25_ranks = HashMap::new();
+        if !terms.is_empty() {
+            let fts = search_expression(&terms);
+            let mut stmt = self.conn.prepare(
+                "SELECT c.id FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid \
+                 WHERE chunks_fts MATCH ?1 AND (?3 IS NULL OR c.folder_id = ?3) \
+                 ORDER BY bm25(chunks_fts, 2.5, 2.0, 1.5, 1.5, 1.0) ASC LIMIT ?2",
+            )?;
+            for (rank, id) in stmt
+                .query_map(params![fts, cand, folder], |r| r.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .enumerate()
+            {
+                bm25_ranks.insert(id, rank + 1);
+            }
         }
         let vec_ranks: HashMap<i64, usize> = top_vecs
             .into_sorted_vec()
@@ -346,16 +521,57 @@ impl LocalFolderRagIndex {
             .enumerate()
             .map(|(r, c)| (c.chunk_id, r + 1))
             .collect();
-        let all_ids: HashSet<i64> = bm25_ranks.keys().chain(vec_ranks.keys()).copied().collect(); let mut fused: Vec<(i64, f64)> = all_ids.into_iter().map(|id| {
-            (id, bm25_ranks.get(&id).map_or(0.0, |&r| 1.0 / (60.0 + r as f64)) + vec_ranks.get(&id).map_or(0.0, |&r| 1.0 / (60.0 + r as f64))) }).collect();
-        fused.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0))); fused.truncate(limit);
-        let mut stmt = self.conn.prepare("SELECT c.folder_id, c.relative_path, c.start_line, c.end_line, c.title, f.tags_json, f.wikilinks_json, c.content FROM chunks c JOIN files f ON f.id = c.file_id WHERE c.id = ?1")?;
-        let mut hits = Vec::with_capacity(fused.len()); for (cid, score) in fused { if let Some(h) = stmt.query_row(params![cid], |r| {
-                let (rel, sl, el, content): (String, i64, i64, String) = (r.get(1)?, r.get(2)?, r.get(3)?, r.get(7)?);
-                let citation = document_citation(&rel, sl as usize, el as usize);
-                let snippet = if folder.is_some() { content } else { make_focused_snippet(&content, &terms, 720) }; Ok(RagHit {
-                    folder_id: r.get(0)?, relative_path: rel, citation, snippet, score, title: r.get(4)?, tags: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
-                    wikilinks: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(), }) }).optional()? { hits.push(h); } } Ok(hits) }
+        let all_ids: HashSet<i64> = bm25_ranks.keys().chain(vec_ranks.keys()).copied().collect();
+        let mut fused: Vec<(i64, f64)> = all_ids
+            .into_iter()
+            .map(|id| {
+                let bm25_rrf = bm25_ranks.get(&id).map_or(0.0, |&r| 1.0 / (60.0 + r as f64));
+                let vec_rrf = vec_ranks.get(&id).map_or(0.0, |&r| 1.0 / (60.0 + r as f64));
+                (id, bm25_rrf + vec_rrf)
+            })
+            .collect();
+        fused.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        fused.truncate(limit);
+        let mut stmt = self.conn.prepare(
+            "SELECT c.folder_id, c.relative_path, c.start_line, c.end_line, c.title, \
+                    f.tags_json, f.wikilinks_json, c.content \
+             FROM chunks c JOIN files f ON f.id = c.file_id WHERE c.id = ?1",
+        )?;
+        let mut hits = Vec::with_capacity(fused.len());
+        for (cid, score) in fused {
+            if let Some(h) = stmt
+                .query_row(params![cid], |r| {
+                    let (rel, sl, el, content): (String, i64, i64, String) =
+                        (r.get(1)?, r.get(2)?, r.get(3)?, r.get(7)?);
+                    let citation = document_citation(&rel, sl as usize, el as usize);
+                    let snippet = if folder.is_some() {
+                        content
+                    } else {
+                        make_focused_snippet(&content, &terms, 720)
+                    };
+                    Ok(RagHit {
+                        folder_id: r.get(0)?,
+                        relative_path: rel,
+                        citation,
+                        snippet,
+                        score,
+                        title: r.get(4)?,
+                        tags: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+                        wikilinks: serde_json::from_str(&r.get::<_, String>(6)?)
+                            .unwrap_or_default(),
+                    })
+                })
+                .optional()?
+            {
+                hits.push(h);
+            }
+        }
+        Ok(hits)
+    }
     pub fn format_context_block(hits: &[RagHit], max_chars: usize) -> String { if hits.is_empty() || max_chars == 0 { return String::new(); }
         let mut out = String::from("Local Workspace Context (cited snippets):\n"); for hit in hits {
             let mut block = format!("\n--- {} ({}) ---\n", hit.relative_path, hit.citation); if let Some(ref title) = hit.title { block.push_str(&format!("Title: {title}\n")); }
@@ -514,9 +730,234 @@ fn chunk_text_lines(text: &str) -> Vec<(usize, usize, String)> { let lines: Vec<
 pub fn quantize_f32_to_i8(vec: &[f32]) -> (f32, Vec<u8>) { let max_abs = vec.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
     if max_abs <= f32::EPSILON { return (1.0, vec![0u8; vec.len()]); } let scale = max_abs / 127.0;
     let bytes = vec.iter().map(|&v| ((v / scale).round().clamp(-127.0, 127.0) as i8) as u8).collect(); (scale, bytes) }
-pub fn cosine_similarity_i8(query: &[f32], scale: f32, stored: &[u8]) -> f64 { if query.len() != stored.len() || query.is_empty() || scale <= 0.0 { return 0.0; }
-    let (mut dot, mut qn, mut vn) = (0.0f64, 0.0f64, 0.0f64); for (&q, &b) in query.iter().zip(stored.iter()) { let v = f64::from(b as i8) * f64::from(scale);
-        let qf = f64::from(q); dot += qf * v; qn += qf * qf; vn += v * v; } let denom = qn.sqrt() * vn.sqrt(); if denom <= f64::EPSILON { 0.0 } else { dot / denom } }
+struct VectorSlabCache {
+    dim: usize,
+    db_data_version: i64,
+    folder_ids: HashMap<String, u32>,
+    chunk_ids: Vec<i64>,
+    chunk_folder_idxs: Vec<u32>,
+    scales: Vec<f32>,
+    norms: Vec<f32>,
+    chunk_slots: HashMap<i64, usize>,
+    vectors: Vec<i8>,
+}
+
+impl VectorSlabCache {
+    fn with_capacity(dim: usize, db_data_version: i64, cap: usize) -> Self {
+        Self {
+            dim,
+            db_data_version,
+            folder_ids: HashMap::new(),
+            chunk_ids: Vec::with_capacity(cap),
+            chunk_folder_idxs: Vec::with_capacity(cap),
+            scales: Vec::with_capacity(cap),
+            norms: Vec::with_capacity(cap),
+            chunk_slots: HashMap::with_capacity(cap),
+            vectors: Vec::with_capacity(cap.checked_mul(dim).unwrap_or(0)),
+        }
+    }
+
+    fn intern_folder(&mut self, folder_id: &str) -> u32 {
+        if let Some(&idx) = self.folder_ids.get(folder_id) {
+            return idx;
+        }
+        let next = self.folder_ids.len() as u32;
+        self.folder_ids.insert(folder_id.to_owned(), next);
+        next
+    }
+
+    fn push_raw(&mut self, chunk_id: i64, folder_id: &str, scale: f32, raw: &[u8]) {
+        if raw.len() != self.dim {
+            return;
+        }
+        let folder_idx = self.intern_folder(folder_id);
+        let start = self.vectors.len();
+        self.vectors.extend(raw.iter().map(|&b| b as i8));
+        let raw_norm = raw_norm_i8(&self.vectors[start..start + self.dim]);
+        let slot = self.chunk_ids.len();
+        self.chunk_ids.push(chunk_id);
+        self.chunk_folder_idxs.push(folder_idx);
+        self.scales.push(scale);
+        self.norms.push(raw_norm);
+        self.chunk_slots.insert(chunk_id, slot);
+    }
+
+    fn update_existing(&mut self, chunk_id: i64, scale: f32, raw: &[u8]) -> bool {
+        let Some(&slot) = self.chunk_slots.get(&chunk_id) else {
+            return false;
+        };
+        if raw.len() != self.dim {
+            return false;
+        }
+        let start = slot * self.dim;
+        let slice = &mut self.vectors[start..start + self.dim];
+        for (dst, &b) in slice.iter_mut().zip(raw) {
+            *dst = b as i8;
+        }
+        self.scales[slot] = scale;
+        self.norms[slot] = raw_norm_i8(slice);
+        true
+    }
+
+    fn search(
+        &self,
+        folder: Option<&str>,
+        qvec: &[f32],
+        cand_limit: usize,
+    ) -> BinaryHeap<TopVecCandidate> {
+        let mut top_vecs = BinaryHeap::with_capacity(cand_limit.min(256));
+        if self.chunk_ids.is_empty() || self.dim == 0 || self.dim != qvec.len() || cand_limit == 0 {
+            return top_vecs;
+        }
+        let target_folder = match folder {
+            Some(fid) => {
+                let Some(&idx) = self.folder_ids.get(fid) else {
+                    return top_vecs;
+                };
+                Some(idx)
+            }
+            None => None,
+        };
+        let q_norm = l2_norm_f32(qvec);
+        if !q_norm.is_finite() || q_norm <= f64::EPSILON {
+            return top_vecs;
+        }
+        let inv_q = 1.0 / q_norm;
+        let q_unit: Vec<f32> = qvec.iter().map(|&q| (f64::from(q) * inv_q) as f32).collect();
+        let meta_iter = self
+            .chunk_ids
+            .iter()
+            .zip(self.chunk_folder_idxs.iter())
+            .zip(self.scales.iter().zip(self.norms.iter()));
+        for (vec_slice, ((&chunk_id, &folder_idx), (&scale, &raw_norm))) in
+            self.vectors.chunks_exact(self.dim).zip(meta_iter)
+        {
+            if target_folder.is_some_and(|want| folder_idx != want) {
+                continue;
+            }
+            let (scale_f64, raw_norm_f64) = (f64::from(scale), f64::from(raw_norm));
+            let denom = q_norm * raw_norm_f64 * scale_f64;
+            if scale_f64 <= 0.0 || raw_norm_f64 <= 0.0 || !denom.is_finite() || denom <= f64::EPSILON {
+                continue;
+            }
+            let score = dot_f32_i8(&q_unit, vec_slice) / raw_norm_f64;
+            if score > 0.05 {
+                push_top_candidate(&mut top_vecs, cand_limit, TopVecCandidate { chunk_id, score });
+            }
+        }
+        top_vecs
+    }
+}
+
+#[inline]
+fn push_top_candidate(
+    heap: &mut BinaryHeap<TopVecCandidate>,
+    cand_limit: usize,
+    candidate: TopVecCandidate,
+) {
+    if heap.len() < cand_limit {
+        heap.push(candidate);
+    } else if let Some(mut worst) = heap.peek_mut()
+        && candidate < *worst
+    {
+        *worst = candidate;
+    }
+}
+
+#[inline]
+fn dot_f32_i8(query: &[f32], stored: &[i8]) -> f64 {
+    let mut acc = [0.0f32; 16];
+    let (q_chunks, q_rem) = query.as_chunks::<16>();
+    let (s_chunks, s_rem) = stored.as_chunks::<16>();
+    for (qc, sc) in q_chunks.iter().zip(s_chunks.iter()) {
+        for ((a, &q), &s) in acc.iter_mut().zip(qc).zip(sc) {
+            *a += q * f32::from(s);
+        }
+    }
+    let mut sum: f64 = acc.into_iter().map(f64::from).sum();
+    for (&q, &s) in q_rem.iter().zip(s_rem.iter()) {
+        sum += f64::from(q) * f64::from(s);
+    }
+    sum
+}
+
+#[inline]
+fn raw_norm_i8(stored: &[i8]) -> f32 {
+    let mut acc = [0i64; 8];
+    let (chunks, rem) = stored.as_chunks::<8>();
+    for chunk in chunks {
+        for (a, &b) in acc.iter_mut().zip(chunk) {
+            let v = i64::from(b);
+            *a += v * v;
+        }
+    }
+    let mut sum: i64 = acc.into_iter().sum();
+    for &b in rem {
+        let v = i64::from(b);
+        sum += v * v;
+    }
+    (sum as f64).sqrt() as f32
+}
+
+#[inline]
+fn l2_norm_f32(query: &[f32]) -> f64 {
+    let mut acc = [0.0f64; 8];
+    let (chunks, rem) = query.as_chunks::<8>();
+    for chunk in chunks {
+        for (a, &q) in acc.iter_mut().zip(chunk) {
+            let qf = f64::from(q);
+            *a += qf * qf;
+        }
+    }
+    let mut sum: f64 = acc.into_iter().sum();
+    for &q in rem {
+        let qf = f64::from(q);
+        sum += qf * qf;
+    }
+    sum.sqrt()
+}
+
+pub fn cosine_similarity_i8(query: &[f32], scale: f32, stored: &[u8]) -> f64 {
+    if query.len() != stored.len() || query.is_empty() || scale <= 0.0 || !scale.is_finite() {
+        return 0.0;
+    }
+    let (mut dot_acc, mut qn_acc, mut vn_acc) = ([0.0f64; 8], [0.0f64; 8], [0i64; 8]);
+    let (q_chunks, q_rem) = query.as_chunks::<8>();
+    let (s_chunks, s_rem) = stored.as_chunks::<8>();
+    for (qc, sc) in q_chunks.iter().zip(s_chunks.iter()) {
+        for (((d, qn), vn), (&q, &b)) in dot_acc
+            .iter_mut()
+            .zip(qn_acc.iter_mut())
+            .zip(vn_acc.iter_mut())
+            .zip(qc.iter().zip(sc.iter()))
+        {
+            let qf = f64::from(q);
+            let bi = b as i8;
+            let bv = i64::from(bi);
+            *d += qf * f64::from(bi);
+            *qn += qf * qf;
+            *vn += bv * bv;
+        }
+    }
+    let mut dot: f64 = dot_acc.into_iter().sum();
+    let mut qn: f64 = qn_acc.into_iter().sum();
+    let mut vn: i64 = vn_acc.into_iter().sum();
+    for (&q, &b) in q_rem.iter().zip(s_rem.iter()) {
+        let qf = f64::from(q);
+        let bi = b as i8;
+        let bv = i64::from(bi);
+        dot += qf * f64::from(bi);
+        qn += qf * qf;
+        vn += bv * bv;
+    }
+    let scale_f64 = f64::from(scale);
+    let denom = qn.sqrt() * ((vn as f64).sqrt() * scale_f64);
+    if !denom.is_finite() || denom <= f64::EPSILON {
+        0.0
+    } else {
+        (dot * scale_f64) / denom
+    }
+}
 const INSERT_SEARCH_ROW: &str =
     "INSERT INTO chunks_fts(rowid, relative_path, title, tags, wikilinks, content) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 const DELETE_SEARCH_ROW: &str =

@@ -22,8 +22,16 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::{collections::BTreeMap, ops::Range, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
+
+const STREAM_REFRESH_COALESCE: Duration = Duration::from_millis(16);
 
 // Only unsent local edits live here. The service owns the transcript and saved queue.
 #[derive(Clone)]
@@ -273,6 +281,8 @@ pub(crate) struct SavedWork {
     quill: quill::QuillState,
     temporary_only: bool,
     last_event: Option<u64>,
+    last_stream_refresh: Option<Instant>,
+    stream_refresh_task: Option<Task<()>>,
     window_key: Uuid,
     locked: bool,
     refresh_after_ime: bool,
@@ -370,6 +380,8 @@ impl SavedWork {
                 quill: quill::QuillState::default(),
                 temporary_only,
                 last_event: None,
+                last_stream_refresh: None,
+                stream_refresh_task: None,
                 window_key: Uuid::new_v4(),
                 locked,
                 refresh_after_ime: false,
@@ -397,6 +409,7 @@ impl SavedWork {
     ) {
         let mut refresh = batch.is_err();
         let mut lifecycle = refresh;
+        let mut has_save_ack = false;
         for ev in batch.unwrap_or_default() {
             match ev.kind {
                 ServiceEventKind::WorkspaceUpdated {
@@ -411,7 +424,9 @@ impl SavedWork {
                     refresh |= gap || thread_id.as_deref().is_none_or(|id| id == self.thread_id);
                 }
                 ServiceEventKind::SaveAck { ack } => {
-                    refresh |= self.view.as_ref().is_some_and(|v| v.scope == ack.scope)
+                    let matched = self.view.as_ref().is_some_and(|v| v.scope == ack.scope);
+                    has_save_ack |= matched;
+                    refresh |= matched;
                 }
                 ServiceEventKind::LifecycleChanged { .. }
                 | ServiceEventKind::SnapshotResync { .. } => {
@@ -437,6 +452,7 @@ impl SavedWork {
                 self.capture(w, cx);
                 self.view = None;
                 self.debounce = None;
+                self.stream_refresh_task = None;
                 self.cancel_pending_sends();
                 self.clear_quill_state();
                 self.closing = None;
@@ -453,7 +469,37 @@ impl SavedWork {
             self.temporary_only = self.service.door_gateway_snapshot().paranoid.enabled;
         }
         if refresh {
-            self.refresh(w, cx);
+            let can_coalesce = !lifecycle
+                && !has_save_ack
+                && !resume
+                && !self.locked
+                && self
+                    .service
+                    .workspace_thread_by_id(&self.thread_id)
+                    .is_some_and(|t| {
+                        t.run_state.is_active() && t.messages.last().is_some_and(|m| m.streaming)
+                    });
+            let wait = self
+                .last_stream_refresh
+                .filter(|_| can_coalesce)
+                .and_then(|last| {
+                    STREAM_REFRESH_COALESCE
+                        .checked_sub(last.elapsed())
+                        .filter(|rem| !rem.is_zero())
+                });
+            if let Some(rem) = wait {
+                if self.stream_refresh_task.is_none() {
+                    self.stream_refresh_task = Some(cx.spawn_in(w, async move |weak, cx| {
+                        cx.background_executor().timer(rem).await;
+                        let _ = weak.update_in(cx, |ed, w, cx| {
+                            ed.stream_refresh_task = None;
+                            ed.refresh(w, cx);
+                        });
+                    }));
+                }
+            } else {
+                self.refresh(w, cx);
+            }
         }
         if resume {
             self.write_next(w, cx);
@@ -500,6 +546,8 @@ impl SavedWork {
     }
 
     pub(super) fn refresh(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.stream_refresh_task = None;
+        self.last_stream_refresh = Some(Instant::now());
         self.capture(w, cx);
         self.refresh_after_ime = false;
         if self.locked {

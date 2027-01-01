@@ -253,6 +253,7 @@ fn wait_for_proof(
     current: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     let started = Instant::now();
+    let mut backoff = Duration::from_millis(5);
     loop {
         current()?;
         if started.elapsed() >= TIMEOUT {
@@ -277,7 +278,11 @@ fn wait_for_proof(
         match done {
             Some(true) => return Ok(()),
             Some(false) => return Err("Ziren could not prove and verify this block.".into()),
-            None => std::thread::sleep(Duration::from_millis(150)),
+            None => {
+                let remaining = TIMEOUT.saturating_sub(started.elapsed());
+                std::thread::sleep(backoff.min(remaining));
+                backoff = (backoff * 2).min(Duration::from_millis(100));
+            }
         }
     }
 }

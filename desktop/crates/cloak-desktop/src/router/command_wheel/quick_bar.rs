@@ -272,7 +272,7 @@ pub(super) fn render_quick_bar_strip(
         && has_draft
         && !listening
         && !preparing
-        && win.service.workspace_agent_snapshot().missing_local_model;
+        && !win.service.workspace_chat_route_status().1;
     let selection_bar = qb.attached_selection.as_ref().map(|sel| {
         h_flex()
             .gap_2()

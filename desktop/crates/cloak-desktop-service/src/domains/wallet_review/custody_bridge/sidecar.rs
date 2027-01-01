@@ -664,10 +664,13 @@ pub(super) struct ServiceCustodySlot {
     attached_session_gen: AtomicU64,
     attached_policy_epoch: AtomicU64,
     watchdog_running: AtomicBool,
+    watchdog_wake_tx: smol::channel::Sender<()>,
+    watchdog_wake_rx: smol::channel::Receiver<()>,
 }
 
 impl ServiceCustodySlot {
     fn new(data_dir: PathBuf) -> Self {
+        let (watchdog_wake_tx, watchdog_wake_rx) = smol::channel::bounded(1);
         Self {
             data_dir,
             sidecars: [Mutex::new(None), Mutex::new(None)],
@@ -679,6 +682,8 @@ impl ServiceCustodySlot {
             attached_session_gen: AtomicU64::new(0),
             attached_policy_epoch: AtomicU64::new(0),
             watchdog_running: AtomicBool::new(false),
+            watchdog_wake_tx,
+            watchdog_wake_rx,
         }
     }
 
@@ -734,12 +739,14 @@ impl ServiceCustodySlot {
         }
         #[cfg(unix)]
         clear_opt(&self.tor_resolver);
+        let _ = self.watchdog_wake_tx.try_send(());
     }
 
     fn clear_cached_tor(&self) {
         clear_opt(&self.cached_tor_endpoint);
         #[cfg(unix)]
         clear_opt(&self.tor_resolver);
+        let _ = self.watchdog_wake_tx.try_send(());
     }
 
     pub(super) fn resolve_tor_proxy_url(
@@ -821,26 +828,49 @@ fn ensure_custody_watchdog(svc: &DesktopService, slot: &Arc<ServiceCustodySlot>)
         return;
     }
     let (svc_weak, slot_weak) = (Arc::downgrade(&svc.inner), Arc::downgrade(slot));
+    let slot_wake_rx = slot.watchdog_wake_rx.clone();
     let sub = svc.subscribe(8);
     let wakeup_rx = sub.lock().map(|s| s.wakeup_receiver()).ok();
     let spawned = std::thread::Builder::new()
         .name("cloak-custody-watchdog".into())
         .spawn(move || {
             let _keep_sub = sub;
+            let mut poll_interval = Duration::from_millis(25);
             loop {
+                let woke = smol::block_on(smol::future::race(
+                    async {
+                        match &wakeup_rx {
+                            Some(rx) => {
+                                smol::future::race(
+                                    async {
+                                        let _ = rx.recv().await;
+                                    },
+                                    async {
+                                        let _ = slot_wake_rx.recv().await;
+                                    },
+                                )
+                                .await;
+                            }
+                            None => {
+                                let _ = slot_wake_rx.recv().await;
+                            }
+                        }
+                        true
+                    },
+                    async {
+                        smol::Timer::after(poll_interval).await;
+                        false
+                    },
+                ));
                 if let Some(ref rx) = wakeup_rx {
-                    smol::block_on(smol::future::race(
-                        async {
-                            let _ = rx.recv().await;
-                        },
-                        async {
-                            smol::Timer::after(Duration::from_millis(25)).await;
-                        },
-                    ));
                     while rx.try_recv().is_ok() {}
-                } else {
-                    std::thread::sleep(Duration::from_millis(25));
                 }
+                while slot_wake_rx.try_recv().is_ok() {}
+                poll_interval = if woke {
+                    Duration::from_millis(25)
+                } else {
+                    (poll_interval * 2).min(Duration::from_millis(250))
+                };
                 let Some(slot_s) = slot_weak.upgrade() else {
                     break;
                 };

@@ -962,7 +962,8 @@ impl WorkspaceWindow {
         }
         let dis = sess.locked || sess.os_auth_in_progress;
         let empty = items.is_empty();
-        let rows = items.into_iter().map(|it| {
+        let build_item = move |it: &wallet_clear_sign_core::InboxProposalRef,
+                               cx: &mut Context<Self>| {
             let pid = it.proposal_id.clone();
             let title = format!(
                 "Proposal ID {pid} · {}",
@@ -984,20 +985,40 @@ impl WorkspaceWindow {
                     dis,
                     cx.listener(move |t, _, w, cx| t.open_proposal_review(&pid, w, cx)),
                 ))
-        });
-        cards.push(
-            UiSurface::card("agent-home-inbox-card", cx)
-                .child(UiSurface::quiet(
-                    if empty {
-                        "No wallet requests to review."
-                    } else {
-                        "Open a request to review details."
-                    },
-                    cx,
-                ))
-                .children(rows)
-                .into_any_element(),
-        );
+        };
+        let inbox_card = UiSurface::card("agent-home-inbox-card", cx).child(UiSurface::quiet(
+            if empty {
+                "No wallet requests to review."
+            } else {
+                "Open a request to review details."
+            },
+            cx,
+        ));
+        let inbox_card = if items.len() > 12 {
+            let count = items.len();
+            let data = std::rc::Rc::new(items);
+            let rows = cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|ix| {
+                        div()
+                            .pb_1p5()
+                            .h(px(86.))
+                            .child(build_item(&data[ix], cx).h_full().overflow_hidden())
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let list = uniform_list("agent-home-inbox-list", count, rows).size_full();
+            inbox_card.child(
+                div()
+                    .w_full()
+                    .h(px((count.min(8) as f32) * 86. + 4.))
+                    .child(list),
+            )
+        } else {
+            let rows: Vec<_> = items.iter().map(|it| build_item(it, cx)).collect();
+            inbox_card.children(rows)
+        };
+        cards.push(inbox_card.into_any_element());
         SidebarShell::new("agent-home-inbox-column")
             .title("Review inbox")
             .width(196.0)

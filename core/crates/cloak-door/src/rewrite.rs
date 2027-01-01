@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::ops::Range;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use reqwest::StatusCode;
@@ -91,16 +92,31 @@ fn pinned_model() -> Option<String> {
     pin.pins_grammar(GRAMMAR_FILE, GRAMMAR).then_some(pin.name)
 }
 
+fn rewrite_client() -> Result<&'static reqwest::Client, RewriteStop> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(Policy::none())
+                .pool_max_idle_per_host(4)
+                .pool_idle_timeout(Duration::from_secs(60))
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|_| RewriteStop::Stopped)
+}
+
 async fn ask(texts: &[String], model: &str, worker: impl Future<Output = Option<String>>) -> Result<Vec<String>, RewriteStop> {
     let base = worker.await.ok_or(RewriteStop::Stopped)?;
     let url = endpoint(&base).ok_or(RewriteStop::Stopped)?;
-    let client = reqwest::Client::builder()
-        .no_proxy().redirect(Policy::none()).pool_max_idle_per_host(0).build()
-        .map_err(|_| RewriteStop::Stopped)?;
+    let client = rewrite_client()?;
     let mut resp = client.post(url).header(CONTENT_TYPE, "application/json").body(request(model, texts))
         .send().await.map_err(|_| RewriteStop::Stopped)?;
     if resp.status() != StatusCode::OK { return Err(RewriteStop::Refused); }
-    let mut reply = Vec::new();
+    let cap = resp.content_length().map_or(0, |n| usize::try_from(n).unwrap_or(MAX_REPLY).min(MAX_REPLY));
+    let mut reply = Vec::with_capacity(cap);
     while let Some(chunk) = resp.chunk().await.map_err(|_| RewriteStop::Stopped)? {
         if reply.len() + chunk.len() > MAX_REPLY { return Err(RewriteStop::Refused); }
         reply.extend_from_slice(&chunk);
@@ -115,31 +131,72 @@ fn endpoint(base: &str) -> Option<Url> {
         .flatten()
 }
 
+fn quoted_system() -> &'static str {
+    static QUOTED: OnceLock<String> = OnceLock::new();
+    QUOTED.get_or_init(|| quote(SYSTEM)).as_str()
+}
+
+fn quoted_grammar_one() -> &'static str {
+    static QUOTED: OnceLock<String> = OnceLock::new();
+    QUOTED.get_or_init(|| quote(&grammar(1))).as_str()
+}
+
 fn request(model: &str, texts: &[String]) -> Vec<u8> {
-    let quoted: Vec<String> = texts.iter().map(|t| quote(t)).collect();
-    let user = format!(r#"{{"texts":[{}]}}"#, quoted.join(","));
-    format!(
-        r#"{{"grammar":{},"max_tokens":16384,"messages":[{{"content":{},"role":"system"}},{{"content":{},"role":"user"}}],"model":{},"stream":false,"temperature":0}}"#,
-        quote(&grammar(texts.len())), quote(SYSTEM), quote(&user), quote(model),
-    ).into_bytes()
+    let user_cap = 12 + texts.iter().map(|t| t.len() + 4).sum::<usize>();
+    let mut user = String::with_capacity(user_cap);
+    user.push_str(r#"{"texts":["#);
+    for (idx, text) in texts.iter().enumerate() {
+        if idx > 0 {
+            user.push(',');
+        }
+        push_quoted(&mut user, text);
+    }
+    user.push_str("]}");
+    let sys = quoted_system();
+    let g1 = quoted_grammar_one();
+    let mut out = String::with_capacity(g1.len() + sys.len() + user.len() + model.len() + 160);
+    out.push_str(r#"{"grammar":"#);
+    if texts.len() == 1 {
+        out.push_str(g1);
+    } else {
+        push_quoted(&mut out, &grammar(texts.len()));
+    }
+    out.push_str(r#","max_tokens":16384,"messages":[{"content":"#);
+    out.push_str(sys);
+    out.push_str(r#","role":"system"},{"content":"#);
+    push_quoted(&mut out, &user);
+    out.push_str(r#","role":"user"}],"model":"#);
+    push_quoted(&mut out, model);
+    out.push_str(r#","stream":false,"temperature":0}"#);
+    out.into_bytes()
 }
 
 fn grammar(count: usize) -> String { format!("{GRAMMAR}texts ::= item{}\n", r#" "," item"#.repeat(count - 1)) }
 
 fn quote(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
+    push_quoted(&mut out, text);
+    out
+}
+
+fn push_quoted(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {
         match c {
-            '"' => out.push_str(r#"\""#), '\\' => out.push_str(r"\\"),
-            '\u{08}' => out.push_str(r"\b"), '\u{0C}' => out.push_str(r"\f"),
-            '\n' => out.push_str(r"\n"), '\r' => out.push_str(r"\r"), '\t' => out.push_str(r"\t"),
-            '\u{00}'..='\u{1F}' | '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => { let _ = write!(out, r"\u{:04x}", u32::from(c)); }
+            '"' => out.push_str(r#"\""#),
+            '\\' => out.push_str(r"\\"),
+            '\u{08}' => out.push_str(r"\b"),
+            '\u{0C}' => out.push_str(r"\f"),
+            '\n' => out.push_str(r"\n"),
+            '\r' => out.push_str(r"\r"),
+            '\t' => out.push_str(r"\t"),
+            '\u{00}'..='\u{1F}' | '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
+                let _ = write!(out, r"\u{:04x}", u32::from(c));
+            }
             _ => out.push(c),
         }
     }
     out.push('"');
-    out
 }
 
 fn reply_texts(body: &[u8], count: usize) -> Option<Vec<String>> {

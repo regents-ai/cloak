@@ -499,17 +499,65 @@ impl MeshPeerRegistry {
     fn save(&self, peers: &[MeshPeerConfig]) -> Result<(), LocalServerError> {
         let bytes = serde_json::to_vec_pretty(peers).map_err(|e| LocalServerError::MeshConfigInvalid(e.to_string()))?;
         write_owner_only_atomically(&self.path, &bytes).map_err(|e| LocalServerError::MeshConfigInvalid(e.to_string())) } }
+fn shared_mesh_http_client() -> Result<&'static Client, LocalServerError> {
+    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(600))
+                .pool_max_idle_per_host(8)
+                .pool_idle_timeout(Duration::from_secs(90))
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| LocalServerError::Unreachable(e.clone()))
+}
+
+fn shared_loopback_client() -> Result<&'static Client, LocalServerError> {
+    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .connect_timeout(Duration::from_secs(5))
+                .read_timeout(Duration::from_secs(600))
+                .pool_max_idle_per_host(8)
+                .pool_idle_timeout(Duration::from_secs(90))
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| LocalServerError::Unreachable(e.clone()))
+}
+
+/// Shared pooled loopback HTTP client for short-lived health/discovery probes
+/// (callers attach per-request `.timeout(...)`; never follows redirects or uses proxies).
+pub(crate) fn pooled_loopback_probe_client() -> Result<&'static Client, String> {
+    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .pool_max_idle_per_host(8)
+                .pool_idle_timeout(Duration::from_secs(60))
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(String::clone)
+}
+
 #[derive(Debug, Clone)] pub struct CloakMeshClient { peer: MeshPeerConfig, http: Client } type HmacSha256 = Hmac<Sha256>;
 impl CloakMeshClient {
     pub fn new(peer: MeshPeerConfig) -> Result<Self, LocalServerError> {
         peer.validate()?;
-        let http = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(600))
-            .build()
-            .map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
+        let http = shared_mesh_http_client()?.clone();
         Ok(Self { peer, http })
     }
     pub fn peer(&self) -> &MeshPeerConfig { &self.peer }
@@ -574,14 +622,21 @@ impl LocalLoopbackClient {
         let trimmed = base_url.trim().trim_end_matches('/').to_string();
         let canonical = canonicalize_loopback_to_numeric(&trimmed)
             .ok_or(LocalServerError::NonLoopbackRejected(trimmed))?;
-        let mut client = Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy();
-        if let Some(auth) = auth {
-            let mut headers = reqwest::header::HeaderMap::new();
-            headers.insert(reqwest::header::AUTHORIZATION, auth);
-            client = client.default_headers(headers);
-        }
-        let http = client.connect_timeout(Duration::from_secs(5)).read_timeout(Duration::from_secs(600))
-            .build().map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
+        let http = match auth {
+            None => shared_loopback_client()?.clone(),
+            Some(auth) => {
+                let mut headers = reqwest::header::HeaderMap::new();
+                headers.insert(reqwest::header::AUTHORIZATION, auth);
+                Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .no_proxy()
+                    .default_headers(headers)
+                    .connect_timeout(Duration::from_secs(5))
+                    .read_timeout(Duration::from_secs(600))
+                    .build()
+                    .map_err(|e| LocalServerError::Unreachable(e.to_string()))?
+            }
+        };
         Ok(Self { base_url: canonical, http, affinity: None })
     }
     pub(crate) fn with_local_identity(mut self, identity: &str) -> Self {
@@ -712,7 +767,13 @@ async fn cached_basalt_props(http: &Client, base_url: &str) -> Option<BasaltProp
     {
         return cached.clone();
     }
-    let fetched = tokio::time::timeout(Duration::from_millis(500), server_metadata(http, base_url, "props")).await.ok().flatten();
+    let fetched = tokio::time::timeout(
+        Duration::from_millis(500),
+        server_metadata(http, base_url, "props", Duration::from_millis(500)),
+    )
+    .await
+    .ok()
+    .flatten();
     let parsed = fetched.as_ref().and_then(basalt_props_from_value);
     cache_basalt_props(base_url, parsed.clone());
     parsed
@@ -747,8 +808,8 @@ pub const WELL_KNOWN_LOCAL_SERVERS: &[(&str, u16, &str)] = &[
 
 const MAX_HEALTH_PROBE_BYTES: usize = 64 * 1024;
 
-async fn server_metadata(http: &Client, base: &str, path: &str) -> Option<Value> {
-    http.get(format!("{base}/{path}")).send().await.ok()?.error_for_status().ok()?.json().await.ok()
+async fn server_metadata(http: &Client, base: &str, path: &str, timeout: Duration) -> Option<Value> {
+    http.get(format!("{base}/{path}")).timeout(timeout).send().await.ok()?.error_for_status().ok()?.json().await.ok()
 }
 
 /// Returns `true` when `/props` JSON identifies a `Basalt CUDA` server.
@@ -885,8 +946,10 @@ pub fn is_discovered_server_ready(models: &[String], health_status: Option<&str>
         )
 }
 
-async fn probe_server_health(http: &Client, base: &str) -> HealthProbeInfo {
-    let Ok(resp) = http.get(format!("{base}/health")).send().await else { return HealthProbeInfo::default(); };
+async fn probe_server_health(http: &Client, base: &str, timeout: Duration) -> HealthProbeInfo {
+    let Ok(resp) = http.get(format!("{base}/health")).timeout(timeout).send().await else {
+        return HealthProbeInfo::default();
+    };
     let code = resp.status().as_u16();
     let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
     let server_header = header("server");
@@ -896,20 +959,28 @@ async fn probe_server_health(http: &Client, base: &str) -> HealthProbeInfo {
 }
 
 // Both Basalt projects advertise owned_by=basalt. CUDA also emulates llama.cpp /props.
-async fn identify_server(http: &Client, base: &str, hint: &'static str, models: &Value) -> (&'static str, Option<Value>) {
+async fn identify_server(
+    http: &Client,
+    base: &str,
+    hint: &'static str,
+    models: &Value,
+    timeout: Duration,
+) -> (&'static str, Option<Value>) {
     let Some(owner) = uniform_models_owner(models) else { return (hint, None); };
     match owner.as_str() {
         "basalt" => {
-            let props = server_metadata(http, base, "props").await;
+            let props = server_metadata(http, base, "props", timeout).await;
             let cached = props.as_ref().and_then(basalt_props_from_value);
             cache_basalt_props(base, cached.clone());
             if cached.is_some() { return ("Basalt CUDA", props); }
-            if let Some(ready) = server_metadata(http, base, "health/ready").await
+            if let Some(ready) = server_metadata(http, base, "health/ready", timeout).await
                 && ready["status"] == "ready" && ready["waiting"].is_array()
             { return ("Basalt Mac", None); }
             ("Basalt", None)
         }
-        "llamacpp" | "llama.cpp" | "llama-server" => ("llama-server", server_metadata(http, base, "props").await),
+        "llamacpp" | "llama.cpp" | "llama-server" => {
+            ("llama-server", server_metadata(http, base, "props", timeout).await)
+        }
         _ => (classify_server_tag(&owner).unwrap_or(hint), None),
     }
 }
@@ -1177,14 +1248,14 @@ pub async fn discover_loopback_servers_with_custom(timeout: Duration, custom_end
     for canon in custom_endpoints.iter().take(8).filter_map(|r| canonicalize_loopback_to_numeric(r)) {
         if seen_urls.insert(canon.clone()) { targets.push((GENERIC_SERVER, canon)); }
     }
-    let Ok(client) = Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().timeout(timeout).build() else {
+    let Ok(client) = pooled_loopback_probe_client() else {
         return Vec::new();
     };
     let mut handles = Vec::with_capacity(targets.len());
     for (hint, base) in targets {
         let http = client.clone();
         handles.push(tokio::spawn(async move {
-            let resp = http.get(format!("{base}/v1/models")).send().await.ok()?;
+            let resp = http.get(format!("{base}/v1/models")).timeout(timeout).send().await.ok()?;
             let models_status = resp.status().as_u16();
             let models_bytes = read_response_bounded(resp, 2 * 1024 * 1024).await;
             let root_opt = (200..300)
@@ -1196,7 +1267,7 @@ pub async fn discover_loopback_servers_with_custom(timeout: Duration, custom_end
                 if !(matches!(hint, "mlx-serve" | GENERIC_SERVER) || (hint == "Splash" && models_status == 503)) {
                     return None;
                 }
-                let mut health = probe_server_health(&http, &base).await;
+                let mut health = probe_server_health(&http, &base, timeout).await;
                 let tagged = identify_from_health(&health);
                 let status = early_health_status(models_status, &models_bytes, &health);
                 let early = matches!(status.as_deref(), Some("loading" | "warming" | "failed"));
@@ -1220,13 +1291,13 @@ pub async fn discover_loopback_servers_with_custom(timeout: Duration, custom_end
                     caveat_badges,
                 });
             };
-            let (mut kind, props) = identify_server(&http, &base, hint, &root).await;
+            let (mut kind, props) = identify_server(&http, &base, hint, &root, timeout).await;
             let mut health = if probes_health(kind) {
-                probe_server_health(&http, &base).await
+                probe_server_health(&http, &base, timeout).await
             } else { HealthProbeInfo::default() };
             if kind == "oMLX"
                 && (health.version.is_none() || health.body_json.is_none())
-                && let Some(status) = server_metadata(&http, &base, "api/status").await
+                && let Some(status) = server_metadata(&http, &base, "api/status", timeout).await
             {
                 if health.version.is_none() {
                     health.version = status.get("version").and_then(Value::as_str).map(str::to_string);
@@ -1240,7 +1311,7 @@ pub async fn discover_loopback_servers_with_custom(timeout: Duration, custom_end
             let mut target_evidence = parse_target_evidence_from_models_list(kind, &base, &root, now_unix, 300);
             if target_evidence.is_empty() { return None; }
             match kind {
-                "LM Studio" => if let Some(v) = server_metadata(&http, &base, "api/v0/models").await {
+                "LM Studio" => if let Some(v) = server_metadata(&http, &base, "api/v0/models", timeout).await {
                     apply_lm_studio_v0_metadata(&mut target_evidence, &v);
                 },
                 "llama-server" | "Basalt CUDA" => if let Some(props) = props {
@@ -1248,7 +1319,7 @@ pub async fn discover_loopback_servers_with_custom(timeout: Duration, custom_end
                 },
                 "Ollama" => for ev in target_evidence.iter_mut().take(12) {
                     let body = serde_json::json!({ "name": ev.exact_model_id });
-                    if let Ok(r) = http.post(format!("{base}/api/show")).json(&body).send().await
+                    if let Ok(r) = http.post(format!("{base}/api/show")).timeout(timeout).json(&body).send().await
                         && r.status().is_success() && let Ok(v) = r.json::<Value>().await
                     {
                         apply_ollama_show_metadata(ev, &v);

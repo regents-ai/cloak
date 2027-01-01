@@ -18,9 +18,44 @@ use cloak_platform::{
     write_widget_snapshot,
 };
 use gpui_kit::{Context, Window};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const REWRITE_SERVICE_PROMPT: &str = "Fix any issues and rewrite clearly:";
+const WIDGET_TELEMETRY_DEBOUNCE: Duration = Duration::from_millis(500);
+
+static LAST_PUBLISHED_WIDGET: Mutex<Option<(WidgetSnapshotPayload, Instant)>> = Mutex::new(None);
+
+fn commit_widget_snapshot(is_dev: bool, payload: WidgetSnapshotPayload, urgent: bool) {
+    if is_dev {
+        return;
+    }
+    let now = Instant::now();
+    let mut slot = LAST_PUBLISHED_WIDGET
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if let Some((prev, at)) = slot.as_ref() {
+        if *prev == payload {
+            return;
+        }
+        let posture_changed = prev.phase_raw != payload.phase_raw
+            || prev.phase_title != payload.phase_title
+            || prev.active_mode != payload.active_mode
+            || prev.cover_enabled != payload.cover_enabled
+            || prev.local_ready != payload.local_ready
+            || prev.serving_active != payload.serving_active;
+        if !urgent
+            && !posture_changed
+            && now.saturating_duration_since(*at) < WIDGET_TELEMETRY_DEBOUNCE
+        {
+            return;
+        }
+    }
+    *slot = Some((payload.clone(), now));
+    drop(slot);
+    write_widget_snapshot(is_dev, &payload);
+    reload_os_widgets_and_controls(is_dev);
+}
 
 fn build_widget_snapshot_from_door(
     door: &DoorGatewaySnapshot,
@@ -127,8 +162,7 @@ pub(crate) fn publish_snapshot_for_window(
             .deposit_expires
             .map(|expiry| (expiry.saturating_sub(now) / 86_400) as i64);
     }
-    write_widget_snapshot(is_dev, &payload);
-    reload_os_widgets_and_controls(is_dev);
+    commit_widget_snapshot(is_dev, payload, locked);
 }
 
 /// Lightweight variant used when only the door snapshot and lock state are in scope.
@@ -146,8 +180,7 @@ pub fn publish_widget_snapshot_after_lock(
         return;
     }
     let payload = build_widget_snapshot_from_door(door, locked, offline, "local", false, false);
-    write_widget_snapshot(is_dev, &payload);
-    reload_os_widgets_and_controls(is_dev);
+    commit_widget_snapshot(is_dev, payload, true);
 }
 
 /// Applies a background widget/Control Center operational command against `DesktopService`.

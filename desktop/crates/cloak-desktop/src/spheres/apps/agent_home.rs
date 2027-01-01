@@ -54,6 +54,7 @@ use gpui_kit::component::{ActiveTheme as _, button::Button, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use uuid::Uuid;
 use wallet_clear_sign_core::InboxProposalRef;
 
@@ -984,29 +985,28 @@ impl WorkspaceWindow {
             ))
             .maybe_right(clear_btn)
             .render(cx);
-        let pack_rows: Vec<_> = packs
+        let packs_len = packs.len();
+        let pack_entries: Vec<_> = packs
             .iter()
             .map(|p| {
-                let t = format!(
-                    "{} · {} · v{}",
-                    p.title,
-                    Format::middle_truncate(&p.id, 18),
-                    p.version
-                );
-                let s = format!(
-                    "{} · {}",
-                    Format::middle_truncate(&p.sha256, 36),
-                    p.scopes_summary
-                );
-                Row::kv_sub(
-                    t,
-                    s,
+                (
+                    format!(
+                        "{} · {} · v{}",
+                        p.title,
+                        Format::middle_truncate(&p.id, 18),
+                        p.version
+                    ),
+                    format!(
+                        "{} · {}",
+                        Format::middle_truncate(&p.sha256, 36),
+                        p.scopes_summary
+                    ),
                     Format::plural(p.handoff_count, "handoff", "handoffs"),
-                    cx,
                 )
             })
             .collect();
-        let rcpt_rows: Vec<_> = receipts
+        let receipts_len = receipts.len();
+        let rcpt_entries: Vec<_> = receipts
             .iter()
             .map(|e| {
                 let p = &e.receipt.payload;
@@ -1015,16 +1015,14 @@ impl WorkspaceWindow {
                 } else {
                     "Invalid signature"
                 };
-                let t = format!(
-                    "{} · {}",
-                    Format::middle_truncate(&p.receipt_id.to_string(), 16),
-                    p.op_id
-                );
-                Row::kv_sub(
-                    t,
+                (
+                    format!(
+                        "{} · {}",
+                        Format::middle_truncate(&p.receipt_id.to_string(), 16),
+                        p.op_id
+                    ),
                     format!("Policy Epoch {} · {sig}", p.policy_epoch),
                     format_relative_age(p.recorded_at, now),
-                    cx,
                 )
             })
             .collect();
@@ -1082,7 +1080,31 @@ impl WorkspaceWindow {
             )
         });
         let active_rows = self.job_journal_rows(&active, can_mut, mode, cx);
-        let job_rows = self.job_journal_rows(&jobs, can_mut, mode, cx);
+        let jobs_len = jobs.len();
+        let (jobs_virtual, job_rows) = if jobs_len > 8 {
+            let estimate = window.rem_size() * if compact { 5.5 } else { 3.5 };
+            let scroll = window
+                .use_keyed_state("agent-home-jobs-scroll", cx, |_, _| {
+                    ListState::new(0, ListAlignment::Top, estimate)
+                })
+                .read(cx)
+                .clone();
+            let data = Rc::new(jobs);
+            let row = cx.processor(move |this, ix: usize, _, cx| {
+                this.render_job_row(&data[ix], can_mut, mode, cx)
+            });
+            let el = Self::quill_list(
+                UiSurface::group_box("agent-home-job-journal", cx).h(rems(16.25)),
+                scroll,
+                jobs_len,
+                estimate,
+                row,
+            )
+            .into_any_element();
+            (Some(el), Vec::new())
+        } else {
+            (None, self.job_journal_rows(&jobs, can_mut, mode, cx))
+        };
         let draft_el = ui
             .draft_preview
             .clone()
@@ -1168,57 +1190,81 @@ impl WorkspaceWindow {
             .when(show_filters, |b| b.standalone(chips, cx))
             .when_some(draft_el, |b, el| b.standalone(el, cx))
             .when(focus.is_none() || len > 0, |b| b.standalone(prop_list, cx));
-        page.when(!peers.is_empty(), |b| {
-            b.section_sub(
-                "agent-home-peer-bridge",
-                peer::heading(&snap.peers),
-                "Share masked messages with local agents and run sandboxed Gemini CLI subagents.",
-                cx,
-            )
-            .rows(peers)
-        })
-        .when_some(store_notice(&snap.packs_error, normal, cx), |b, n| {
-            b.standalone(n, cx)
-        })
-        .section_sub(
-            "agent-home-context-packs",
-            grp("Project Context Packs", packs.len(), "pack", "packs"),
-            "Project details prepared for another agent.",
+        let page = page
+            .when(!peers.is_empty(), |b| {
+                b.section_sub(
+                    "agent-home-peer-bridge",
+                    peer::heading(&snap.peers),
+                    "Share masked messages with local agents and run sandboxed Gemini CLI subagents.",
+                    cx,
+                )
+                .rows(peers)
+            })
+            .when_some(store_notice(&snap.packs_error, normal, cx), |b, n| {
+                b.standalone(n, cx)
+            });
+        let page = jobs::append_kv_section(
+            page,
+            (
+                "agent-home-context-packs",
+                "agent-home-packs-list",
+                "agent-home-pack-row",
+            ),
+            (
+                grp("Project Context Packs", packs_len, "pack", "packs"),
+                "Project details prepared for another agent.",
+                "No saved packs.",
+            ),
+            pack_entries,
             cx,
         )
-        .empty_fallback("No saved packs.")
-        .rows(pack_rows)
         .when_some(store_notice(&snap.jobs_error, normal, cx), |b, n| {
             b.standalone(n, cx)
         })
         .when(normal && snap.abandoned_job_count > 0, |b| {
             b.banner(NoticeTone::SecurityOrange, abandoned_msg, None, cx)
         })
-        .when(!jobs.is_empty() || active.is_empty(), |b| {
-            b.section(
-                "agent-home-job-journal",
-                grp("History and recovery", jobs.len(), "job", "jobs"),
-                cx,
-            )
-            .empty_fallback("No tasks yet.")
-            .rows(job_rows)
+        .when(jobs_len > 0 || active.is_empty(), |b| {
+            if let Some(el) = jobs_virtual {
+                let hdr = UiSurface::section_header(
+                    grp("History and recovery", jobs_len, "job", "jobs"),
+                    None,
+                    cx,
+                );
+                b.standalone(hdr, cx).standalone(el, cx)
+            } else {
+                b.section(
+                    "agent-home-job-journal",
+                    grp("History and recovery", jobs_len, "job", "jobs"),
+                    cx,
+                )
+                .empty_fallback("No tasks yet.")
+                .rows(job_rows)
+            }
         })
         .when_some(store_notice(&snap.receipts_error, normal, cx), |b, n| {
             b.standalone(n, cx)
-        })
-        .section_sub(
-            "agent-home-receipts",
-            grp(
-                "Verified Execution Receipts",
-                receipts.len(),
-                "receipt",
-                "receipts",
+        });
+        jobs::append_kv_section(
+            page,
+            (
+                "agent-home-receipts",
+                "agent-home-receipts-list",
+                "agent-home-rcpt-row",
             ),
-            "Inspect the record of a completed action.",
+            (
+                grp(
+                    "Verified Execution Receipts",
+                    receipts_len,
+                    "receipt",
+                    "receipts",
+                ),
+                "Inspect the record of a completed action.",
+                "No execution receipts recorded yet.",
+            ),
+            rcpt_entries,
             cx,
         )
-        .empty_fallback("No execution receipts recorded yet.")
-        .rows(rcpt_rows)
         .finish_scroll(cx)
     }
 
@@ -1230,104 +1276,111 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         jobs.iter()
-            .map(|job| {
-                let mut label = job.state.label();
-                if job.op_id == ASSIGNMENT_OP_ID
-                    && let Some(AgentHomeOp::StopAgentTurn {
-                        job_id,
-                        run_generation,
-                    }) = &job.stop_op
-                {
-                    let thread =
-                        cloak_desktop_service::domains::agent_home::connected_task_thread(*job_id);
-                    if let Some(pacing) = self
-                        .service
-                        .skycloak_thread_pacing(&thread, *run_generation)
-                    {
-                        label = pacing.activity_label(label);
-                    }
-                }
-                let status = if job.op_id == PEER_MESSAGE_OP_ID {
-                    job.updated_label.clone()
-                } else {
-                    format!("{label} · {}", job.updated_label)
-                };
-                let mut right = UiSurface::row_wrap()
-                    .gap_1()
-                    .child(UiSurface::quiet(status, cx));
-                if mode == BreakUiMode::Normal {
-                    if job.op_id == ASSIGNMENT_OP_ID
-                        && (job.stop_op.is_some() || job.state == JobState::Reconciling)
-                    {
-                        let (label, target) = if job.stop_op.is_some() {
-                            (
-                                "Guide",
-                                CloakDestination::Quill {
-                                    sub: QuillSubRoute::Controls,
-                                },
-                            )
-                        } else {
-                            (
-                                "Activity",
-                                CloakDestination::Apps {
-                                    sub: AppsSubRoute::LiveActivity,
-                                },
-                            )
-                        };
-                        let focused = job.stop_op.as_ref().and_then(|_| job.job_id.parse().ok());
-                        right = right.child(Btn::v_win_act(
-                            format!("ah-open-{}", job.job_id),
-                            label,
-                            Btn::Ghost,
-                            move |t, w, cx| {
-                                t.navigate_with_return(
-                                    "Agents",
-                                    CloakDestination::Quill {
-                                        sub: QuillSubRoute::Agents,
-                                    },
-                                    target.clone(),
-                                    w,
-                                    cx,
-                                );
-                                t.update_local_ui(cx, |ui| ui.quill_focus_task = focused);
-                            },
-                            cx,
-                        ));
-                    }
-                    if job.can_recover_handoff
-                        && let Some(pid) = job.proposal_id
-                    {
-                        let op = VerifiedAgentHomeOp::RecoverHandoff {
-                            proposal_id: pid,
-                            job_short: jobs::short_id(job).into(),
-                        };
-                        right = right.child(v_btn(
-                            format!("ah-recover-{}", job.job_id),
-                            "Recover",
-                            op,
-                            can_mut,
-                            cx,
-                        ));
-                    }
-                    if let Some(op) = job.stop_op.clone() {
-                        let (pfx, lbl) = if matches!(op, AgentHomeOp::ConfirmJobStop { .. }) {
-                            ("ah-confirm-stop", "Confirm Stop")
-                        } else {
-                            ("ah-stop", "Stop")
-                        };
-                        right = right.child(s_btn(
-                            format!("{pfx}-{}", job.job_id),
-                            lbl,
-                            Btn::Ghost,
-                            op,
-                            can_mut,
-                            cx,
-                        ));
-                    }
-                }
-                Row::sub(jobs::title(job), job.summary.clone(), right, cx)
-            })
+            .map(|job| self.render_job_row(job, can_mut, mode, cx))
             .collect()
+    }
+
+    fn render_job_row(
+        &self,
+        job: &JobRow,
+        can_mut: bool,
+        mode: BreakUiMode,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut label = job.state.label();
+        if job.op_id == ASSIGNMENT_OP_ID
+            && let Some(AgentHomeOp::StopAgentTurn {
+                job_id,
+                run_generation,
+            }) = &job.stop_op
+        {
+            let thread = cloak_desktop_service::domains::agent_home::connected_task_thread(*job_id);
+            if let Some(pacing) = self
+                .service
+                .skycloak_thread_pacing(&thread, *run_generation)
+            {
+                label = pacing.activity_label(label);
+            }
+        }
+        let status = if job.op_id == PEER_MESSAGE_OP_ID {
+            job.updated_label.clone()
+        } else {
+            format!("{label} · {}", job.updated_label)
+        };
+        let mut right = UiSurface::row_wrap()
+            .gap_1()
+            .child(UiSurface::quiet(status, cx));
+        if mode == BreakUiMode::Normal {
+            if job.op_id == ASSIGNMENT_OP_ID
+                && (job.stop_op.is_some() || job.state == JobState::Reconciling)
+            {
+                let (label, target) = if job.stop_op.is_some() {
+                    (
+                        "Guide",
+                        CloakDestination::Quill {
+                            sub: QuillSubRoute::Controls,
+                        },
+                    )
+                } else {
+                    (
+                        "Activity",
+                        CloakDestination::Apps {
+                            sub: AppsSubRoute::LiveActivity,
+                        },
+                    )
+                };
+                let focused = job.stop_op.as_ref().and_then(|_| job.job_id.parse().ok());
+                right = right.child(Btn::v_win_act(
+                    format!("ah-open-{}", job.job_id),
+                    label,
+                    Btn::Ghost,
+                    move |t, w, cx| {
+                        t.navigate_with_return(
+                            "Agents",
+                            CloakDestination::Quill {
+                                sub: QuillSubRoute::Agents,
+                            },
+                            target.clone(),
+                            w,
+                            cx,
+                        );
+                        t.update_local_ui(cx, |ui| ui.quill_focus_task = focused);
+                    },
+                    cx,
+                ));
+            }
+            if job.can_recover_handoff
+                && let Some(pid) = job.proposal_id
+            {
+                let op = VerifiedAgentHomeOp::RecoverHandoff {
+                    proposal_id: pid,
+                    job_short: jobs::short_id(job).into(),
+                };
+                right = right.child(v_btn(
+                    format!("ah-recover-{}", job.job_id),
+                    "Recover",
+                    op,
+                    can_mut,
+                    cx,
+                ));
+            }
+            if let Some(op) = job.stop_op.clone() {
+                let (pfx, lbl) = if matches!(op, AgentHomeOp::ConfirmJobStop { .. }) {
+                    ("ah-confirm-stop", "Confirm Stop")
+                } else {
+                    ("ah-stop", "Stop")
+                };
+                right = right.child(s_btn(
+                    format!("{pfx}-{}", job.job_id),
+                    lbl,
+                    Btn::Ghost,
+                    op,
+                    can_mut,
+                    cx,
+                ));
+            }
+        }
+        Row::sub(jobs::title(job), job.summary.clone(), right, cx)
     }
 }
 

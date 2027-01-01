@@ -9,8 +9,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use cloak_core::darkbloom_mcp::{LoopbackHttpLimits, loopback_http_request_raw};
 use cloak_core::encrypted_kv_cache::{
     DEFAULT_KV_CACHE_MAX_BYTES, EncryptedKvCache, KvCacheKeyMode, ShredReport,
 };
@@ -34,9 +36,11 @@ use cloak_core::secrets_broker::{
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::{
-    FileAccess, SecretStore, open_verified_regular_file, read_bounded_regular_file_if_present,
-    reject_symlink_path, remove_verified_file, write_owner_only_atomically,
+    FileAccess, SecretStore, make_owner_only_dir, open_verified_regular_file,
+    read_bounded_regular_file_if_present, reject_symlink_path, remove_verified_file,
+    write_owner_only_atomically,
 };
+use cloak_door::ManagedLlamaRuntime;
 use cloak_platform::OwnerPresenceAuth;
 use rand::RngCore;
 use rusqlite::{Connection, params};
@@ -44,10 +48,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::domains::host_fs_ops::{
     inspect_approved_folder_safe, inspect_kv_cache_readonly, open_owner_sqlite, with_immediate_tx,
 };
+use crate::domains::local_runtime::parse_numeric_loopback;
 use crate::domains::model_share::{
     AdoptedLocalModelEntry, AdoptedSwarmModel, CommittedInstallRecord, available_volume_bytes,
     compute_imported_model_key, load_valid_adopted_local_models_readonly,
@@ -65,7 +71,14 @@ use crate::service::{DesktopService, ServiceInner, broadcast_workspace_update, w
 
 const KV_MODE_FILE: &str = "kv-cache-mode.txt";
 const KV_SEALED_KEY_FILE: &str = "kv-cache.key.sealed";
+const KV_SLOT_STAGE_DIR: &str = "kv-cache-stage";
 const MAX_SEALED_KEY_BYTES: u64 = 16 * 1024;
+const MAX_KV_SLOT_BLOB_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_SLOT_HTTP_BODY_BYTES: usize = 64 * 1024;
+const SLOT_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+const SLOT_HTTP_IO_TIMEOUT: Duration = Duration::from_secs(8);
+const SLOT_HTTP_READ_SLICE: Duration = Duration::from_millis(250);
+const KV_SLOT_MIN_SAVE_CHARS: usize = 1_500;
 const KV_SEALED_KEY_AAD: &[u8] = b"regents-cloak/kv-cache-key/v1";
 const INFERENCE_POLICY_FILE: &str = "local-inference-policy.json";
 const IMPORTED_MODELS_FILE: &str = "imported-local-models.json";
@@ -74,12 +87,20 @@ const RECIPES_DB_FILE: &str = "recipes.sqlite3";
 
 // Per-DesktopService isolated runtime registry
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveLlamaSlot {
+    base_url: String,
+    thread_id: String,
+    model_id: String,
+}
+
 struct KvCacheOwnerState {
     data_dir: PathBuf,
     requested_sealed_persist: bool,
     active_mode: KvCacheMode,
     cache: Option<Arc<EncryptedKvCache>>,
     session_key_generation: u64,
+    active_llama_slot: Option<ActiveLlamaSlot>,
     last_error: Option<String>,
 }
 
@@ -108,9 +129,10 @@ impl Drop for SecretsBrokerSlot {
 }
 
 struct ServiceKvSlot {
-    // Serialize mode changes/shreds with kv_op_lock; release kv before blob shred or OS keystore.
+    // Lock order: slot_io_lock -> kv_op_lock -> kv (release kv before disk/HTTP/OS keystore).
     kv: Mutex<KvCacheOwnerState>,
     kv_op_lock: Mutex<()>,
+    slot_io_lock: Mutex<()>,
     shred_in_flight: AtomicBool,
     inference_policy_lock: Mutex<()>,
     inference_policy: Mutex<Option<LocalInferencePolicy>>,
@@ -118,6 +140,13 @@ struct ServiceKvSlot {
     secrets_broker: Mutex<Option<SecretsBrokerSlot>>,
     broker_watchdog_active: AtomicBool,
     broker_watchdog_notify: Arc<Notify>,
+}
+
+impl Drop for ServiceKvSlot {
+    fn drop(&mut self) {
+        let data_dir = lock_slot(&self.kv).data_dir.clone();
+        shred_kv_staging_dir(&data_dir);
+    }
 }
 
 fn lock_slot<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -140,9 +169,11 @@ fn kv_slot_for_service(svc: &DesktopService) -> Arc<ServiceKvSlot> {
                 active_mode: KvCacheMode::Ephemeral,
                 cache: None,
                 session_key_generation: 1,
+                active_llama_slot: None,
                 last_error: None,
             }),
             kv_op_lock: Mutex::new(()),
+            slot_io_lock: Mutex::new(()),
             shred_in_flight: AtomicBool::new(false),
             inference_policy_lock: Mutex::new(()),
             inference_policy: Mutex::new(None),
@@ -258,6 +289,328 @@ fn remove_sealed_kv_key(data_dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("Could not clear the sealed cache key: {e}"))?;
     remove_verified_file(&key_path, file)
         .map_err(|e| format!("Could not remove the sealed cache key: {e}"))
+}
+
+/// Private owner-only (`0700`) staging directory used transiently with `llama-server --slot-save-path`.
+pub fn kv_slot_staging_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(KV_SLOT_STAGE_DIR)
+}
+
+fn shred_verified_staging_file(path: &Path) {
+    let Ok(Some(mut file)) =
+        open_verified_regular_file(path, FileAccess::WriteForRemoval, "KV slot staging file")
+    else {
+        return;
+    };
+    if let Ok(meta) = file.metadata() {
+        let zeros = vec![0u8; 64 * 1024];
+        let mut remaining = meta.len().min(MAX_KV_SLOT_BLOB_BYTES);
+        while remaining > 0 {
+            let chunk = (remaining as usize).min(zeros.len());
+            if file.write_all(&zeros[..chunk]).is_err() {
+                break;
+            }
+            remaining -= chunk as u64;
+        }
+        let _ = file.flush();
+    }
+    let _ = remove_verified_file(path, file);
+}
+
+fn shred_kv_staging_dir(data_dir: &Path) {
+    let dir = kv_slot_staging_dir(data_dir);
+    if reject_symlink_path(&dir).is_err() {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(&dir) else { return };
+    for entry in rd.flatten().take(256) {
+        shred_verified_staging_file(&entry.path());
+    }
+}
+
+struct StagingFileShredGuard(PathBuf);
+
+impl Drop for StagingFileShredGuard {
+    fn drop(&mut self) {
+        shred_verified_staging_file(&self.0);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SlotHttpAction {
+    Save,
+    Restore,
+}
+
+impl SlotHttpAction {
+    const fn path(self) -> &'static str {
+        match self {
+            Self::Save => "/slots/0?action=save",
+            Self::Restore => "/slots/0?action=restore",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SlotLockMode {
+    Blocking,
+    TryNonBlocking,
+}
+
+struct LlamaSlotTarget<'a> {
+    base_url: &'a str,
+    staging_dir: &'a Path,
+    thread_id: &'a str,
+    model_id: &'a str,
+}
+
+fn is_safe_slot_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 96
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && !name.contains("..")
+}
+
+fn llama_slot_http_post(
+    base_url: &str,
+    action: SlotHttpAction,
+    filename: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<bool, String> {
+    if !is_safe_slot_filename(filename) {
+        return Err("Refusing unsafe KV slot staging filename.".into());
+    }
+    let (addr, _) = parse_numeric_loopback(base_url)
+        .ok_or_else(|| "Refusing non-loopback KV slot endpoint.".to_owned())?;
+    let body = serde_json::to_vec(&serde_json::json!({ "filename": filename }))
+        .map_err(|e| format!("Could not encode KV slot request: {e}"))?;
+    let limits = LoopbackHttpLimits {
+        max_header_bytes: 16 * 1024,
+        max_body_bytes: MAX_SLOT_HTTP_BODY_BYTES,
+        connect_timeout: SLOT_HTTP_CONNECT_TIMEOUT,
+        read_slice: SLOT_HTTP_READ_SLICE,
+        reject_redirects: true,
+        deadline: Instant::now() + SLOT_HTTP_IO_TIMEOUT,
+    };
+    let resp = loopback_http_request_raw(
+        addr,
+        "POST",
+        action.path(),
+        &[("Accept", "application/json")],
+        &body,
+        limits,
+        cancel,
+    )
+    .map_err(|e| format!("Loopback KV slot request failed: {e:?}"))?;
+    Ok((200..300).contains(&resp.status))
+}
+
+fn check_kv_slot_allowed_weak(
+    inner: &Weak<Mutex<ServiceInner>>,
+    expected_gen: Option<u64>,
+) -> Result<u64, String> {
+    let arc = inner
+        .upgrade()
+        .ok_or_else(|| "Cloak desktop service stopped.".to_owned())?;
+    let g = lock_slot(&arc);
+    if g.meta.locked {
+        return Err("Unlock Cloak before accessing the encrypted KV cache.".into());
+    }
+    if g.fixture_mode || g.workspace_agent.paranoid_mode {
+        return Err("Encrypted KV slot swap is disabled in this mode.".into());
+    }
+    if let Some(exp) = expected_gen
+        && g.meta.service_generation != exp
+    {
+        return Err("Cloak session changed during KV slot operation.".into());
+    }
+    Ok(g.meta.service_generation)
+}
+
+fn verify_staging_dir_matches(data_dir: &Path, staging_dir: &Path) -> Result<PathBuf, String> {
+    let expected = kv_slot_staging_dir(data_dir);
+    reject_symlink_path(&expected)
+        .map_err(|e| format!("Refusing symlink KV staging directory: {e}"))?;
+    reject_symlink_path(staging_dir)
+        .map_err(|e| format!("Refusing symlink KV staging directory: {e}"))?;
+    make_owner_only_dir(&expected)
+        .map_err(|e| format!("Could not prepare KV staging directory: {e}"))?;
+    let canon_expected = fs::canonicalize(&expected)
+        .map_err(|e| format!("Could not resolve KV staging directory: {e}"))?;
+    let canon_provided = fs::canonicalize(staging_dir)
+        .map_err(|e| format!("Could not resolve provided KV staging directory: {e}"))?;
+    if canon_expected != canon_provided {
+        return Err("Provided KV slot staging path does not match Cloak's staging dir.".into());
+    }
+    Ok(canon_expected)
+}
+
+fn ensure_open_kv_cache_in_slot(
+    inner: &Weak<Mutex<ServiceInner>>,
+    slot: &ServiceKvSlot,
+    data_dir: &Path,
+    expected_gen: u64,
+) -> Result<(Arc<EncryptedKvCache>, u64), String> {
+    if slot.shred_in_flight.load(Ordering::Acquire) {
+        return Err("Encrypted KV cache shred is in progress.".into());
+    }
+    let _op_guard = lock_slot(&slot.kv_op_lock);
+    check_kv_slot_allowed_weak(inner, Some(expected_gen))?;
+    if slot.shred_in_flight.load(Ordering::Acquire) {
+        return Err("Encrypted KV cache shred is in progress.".into());
+    }
+    let requested_sealed = {
+        let st = lock_slot(&slot.kv);
+        if let Some(cache) = &st.cache {
+            return Ok((Arc::clone(cache), st.session_key_generation));
+        }
+        st.requested_sealed_persist
+    };
+    let kv_dir = EncryptedKvCache::default_dir(data_dir);
+    reject_symlink_path(&kv_dir).map_err(|e| format!("Refusing symlink KV cache dir: {e}"))?;
+    let (opened, mode) = if requested_sealed {
+        let key = load_or_create_sealed_kv_key(data_dir)?;
+        let cache = open_kv_cache(&kv_dir, KvCacheKeyMode::Sealed(key))?;
+        (cache, KvCacheMode::Sealed)
+    } else {
+        let cache = open_kv_cache(&kv_dir, KvCacheKeyMode::Ephemeral)?;
+        (cache, KvCacheMode::Ephemeral)
+    };
+    let mut st = lock_slot(&slot.kv);
+    st.cache = Some(Arc::clone(&opened));
+    st.active_mode = mode;
+    st.last_error = None;
+    Ok((opened, st.session_key_generation))
+}
+
+fn save_llama_slot_inner(
+    inner: &Weak<Mutex<ServiceInner>>,
+    slot: &ServiceKvSlot,
+    data_dir: &Path,
+    target: &LlamaSlotTarget<'_>,
+    cancel: Option<&AtomicBool>,
+    lock_mode: SlotLockMode,
+) -> Result<bool, String> {
+    if target.thread_id.trim().is_empty() || target.model_id.trim().is_empty() {
+        return Ok(false);
+    }
+    let expected_gen = check_kv_slot_allowed_weak(inner, None)?;
+    let canon_stage = verify_staging_dir_matches(data_dir, target.staging_dir)?;
+    let _io_guard = match lock_mode {
+        SlotLockMode::Blocking => lock_slot(&slot.slot_io_lock),
+        SlotLockMode::TryNonBlocking => match slot.slot_io_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => return Ok(false),
+        },
+    };
+    let (cache, key_gen) = ensure_open_kv_cache_in_slot(inner, slot, data_dir, expected_gen)?;
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Ok(false);
+    }
+    let file_name = format!("slot-{}.bin", Uuid::new_v4().simple());
+    let guard = StagingFileShredGuard(canon_stage.join(&file_name));
+    if !llama_slot_http_post(target.base_url, SlotHttpAction::Save, &file_name, cancel)? {
+        return Ok(false);
+    }
+    let raw_opt = read_bounded_regular_file_if_present(
+        &guard.0,
+        MAX_KV_SLOT_BLOB_BYTES,
+        "KV slot staging file",
+    )
+    .map_err(|e| format!("Could not read staged KV slot: {e}"))?;
+    drop(guard);
+    let Some(raw) = raw_opt.filter(|b| !b.is_empty()) else {
+        return Ok(false);
+    };
+    let plaintext = Zeroizing::new(raw);
+    check_kv_slot_allowed_weak(inner, Some(expected_gen))?;
+    if slot.shred_in_flight.load(Ordering::Acquire)
+        || lock_slot(&slot.kv).session_key_generation != key_gen
+    {
+        return Ok(false);
+    }
+    let ns = format!("llama-slot-v1:{}", target.model_id);
+    cache
+        .put(&ns, target.thread_id.as_bytes(), &plaintext)
+        .map_err(|e| e.to_string())?;
+    lock_slot(&slot.kv).active_llama_slot = Some(ActiveLlamaSlot {
+        base_url: target.base_url.to_owned(),
+        thread_id: target.thread_id.to_owned(),
+        model_id: target.model_id.to_owned(),
+    });
+    Ok(true)
+}
+
+fn is_active_llama_slot(
+    slot: &ServiceKvSlot,
+    base_url: &str,
+    thread_id: &str,
+    model_id: &str,
+) -> bool {
+    lock_slot(&slot.kv)
+        .active_llama_slot
+        .as_ref()
+        .is_some_and(|a| {
+            a.base_url == base_url && a.thread_id == thread_id && a.model_id == model_id
+        })
+}
+
+fn restore_llama_slot_inner(
+    inner: &Weak<Mutex<ServiceInner>>,
+    slot: &ServiceKvSlot,
+    data_dir: &Path,
+    target: &LlamaSlotTarget<'_>,
+    cancel: Option<&AtomicBool>,
+) -> Result<bool, String> {
+    if target.thread_id.trim().is_empty() || target.model_id.trim().is_empty() {
+        return Ok(false);
+    }
+    let expected_gen = check_kv_slot_allowed_weak(inner, None)?;
+    if is_active_llama_slot(slot, target.base_url, target.thread_id, target.model_id) {
+        return Ok(false);
+    }
+    let canon_stage = verify_staging_dir_matches(data_dir, target.staging_dir)?;
+    let _io_guard = lock_slot(&slot.slot_io_lock);
+    if is_active_llama_slot(slot, target.base_url, target.thread_id, target.model_id) {
+        return Ok(false);
+    }
+    let (cache, key_gen) = ensure_open_kv_cache_in_slot(inner, slot, data_dir, expected_gen)?;
+    let ns = format!("llama-slot-v1:{}", target.model_id);
+    let Some(raw) = cache
+        .get(&ns, target.thread_id.as_bytes())
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(false);
+    };
+    let plaintext = Zeroizing::new(raw);
+    if plaintext.is_empty() || (plaintext.len() as u64) > MAX_KV_SLOT_BLOB_BYTES {
+        return Ok(false);
+    }
+    check_kv_slot_allowed_weak(inner, Some(expected_gen))?;
+    if slot.shred_in_flight.load(Ordering::Acquire)
+        || lock_slot(&slot.kv).session_key_generation != key_gen
+        || cancel.is_some_and(|c| c.load(Ordering::Acquire))
+    {
+        return Ok(false);
+    }
+    let file_name = format!("slot-{}.bin", Uuid::new_v4().simple());
+    let guard = StagingFileShredGuard(canon_stage.join(&file_name));
+    write_owner_only_atomically(&guard.0, &plaintext)
+        .map_err(|e| format!("Could not stage decrypted KV slot: {e}"))?;
+    drop(plaintext);
+    let restored =
+        llama_slot_http_post(target.base_url, SlotHttpAction::Restore, &file_name, cancel)?;
+    drop(guard);
+    if restored {
+        lock_slot(&slot.kv).active_llama_slot = Some(ActiveLlamaSlot {
+            base_url: target.base_url.to_owned(),
+            thread_id: target.thread_id.to_owned(),
+            model_id: target.model_id.to_owned(),
+        });
+    }
+    Ok(restored)
 }
 
 fn snapshot_from_kv_state(st: &KvCacheOwnerState, shred_in_flight: bool) -> KvCacheRuntimeSnapshot {
@@ -1884,8 +2237,10 @@ impl DesktopService {
             }
             (cache, error)
         };
+        shred_kv_staging_dir(&data_dir);
         let mut st = lock_slot(&slot.kv);
         st.cache = next_cache;
+        st.active_llama_slot = None;
         let snap = Self::commit_kv_state(
             &mut st,
             persist,
@@ -1962,14 +2317,247 @@ impl DesktopService {
         if let Err(err) = mode_res {
             record_failure(format!("kv-cache-mode.txt: {err}"));
         }
-        let snapshot = Self::commit_kv_state(
-            &mut lock_slot(&slot.kv),
-            read_requested_kv_sealed_readonly(&data_dir),
-            KvCacheMode::Ephemeral,
-            report.first_error.clone(),
-            false,
-        );
+        shred_kv_staging_dir(&data_dir);
+        let snapshot = {
+            let mut st = lock_slot(&slot.kv);
+            st.active_llama_slot = None;
+            Self::commit_kv_state(
+                &mut st,
+                read_requested_kv_sealed_readonly(&data_dir),
+                KvCacheMode::Ephemeral,
+                report.first_error.clone(),
+                false,
+            )
+        };
         Ok(KvCacheShredOutcome { report, snapshot })
+    }
+
+    /// Returns the owner-only (`0700`) staging dir for `llama-server --slot-save-path` when unlocked
+    /// and not in paranoid/fixture mode.
+    pub(crate) fn kv_slot_staging_dir_if_allowed(&self) -> Option<PathBuf> {
+        let g = lock_slot(&self.inner);
+        if g.meta.locked || g.fixture_mode || g.workspace_agent.paranoid_mode {
+            return None;
+        }
+        drop(g);
+        Some(kv_slot_staging_dir(&self.data_dir()))
+    }
+
+    /// Shreds any transient plaintext KV slot staging files and forgets the active slot marker.
+    pub(crate) fn kv_cache_cleanup_staging(&self) {
+        let slot = kv_slot_for_service(self);
+        lock_slot(&slot.kv).active_llama_slot = None;
+        shred_kv_staging_dir(&self.data_dir());
+    }
+
+    /// Saves `llama-server` slot 0 via loopback staging directly into `EncryptedKvCache`,
+    /// immediately shredding the staging file on disk.
+    pub fn kv_cache_save_llama_slot(
+        &self,
+        base_url: &str,
+        staging_dir: &Path,
+        thread_id: &str,
+        model_id: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<bool, String> {
+        let slot = kv_slot_for_service(self);
+        let target = LlamaSlotTarget {
+            base_url,
+            staging_dir,
+            thread_id,
+            model_id,
+        };
+        save_llama_slot_inner(
+            &Arc::downgrade(&self.inner),
+            &slot,
+            &self.data_dir(),
+            &target,
+            cancel,
+            SlotLockMode::Blocking,
+        )
+    }
+
+    /// Decrypts a cached `(thread_id, model_id)` slot from `EncryptedKvCache`, restores it into
+    /// `llama-server` slot 0 over loopback, and immediately shreds the staging file.
+    pub fn kv_cache_restore_llama_slot(
+        &self,
+        base_url: &str,
+        staging_dir: &Path,
+        thread_id: &str,
+        model_id: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<bool, String> {
+        let slot = kv_slot_for_service(self);
+        let target = LlamaSlotTarget {
+            base_url,
+            staging_dir,
+            thread_id,
+            model_id,
+        };
+        restore_llama_slot_inner(
+            &Arc::downgrade(&self.inner),
+            &slot,
+            &self.data_dir(),
+            &target,
+            cancel,
+        )
+    }
+
+    /// Best-effort async restore before local `llama-server` inference when returning to a cached
+    /// `(thread_id, model_id)` after switching threads or restarting in Sealed mode.
+    pub(crate) async fn kv_cache_prepare_managed_llama_slot(
+        &self,
+        runtime: &ManagedLlamaRuntime,
+        resolved_url: &str,
+        thread_id: &str,
+        cancel: &Arc<AtomicBool>,
+    ) {
+        let status = runtime.status();
+        if !status.running || status.base_url.as_deref() != Some(resolved_url) {
+            return;
+        }
+        let (Some(model_id), Some(staging_dir)) = (status.model_id, runtime.slot_save_path())
+        else {
+            return;
+        };
+        let inner_weak = Arc::downgrade(&self.inner);
+        if check_kv_slot_allowed_weak(&inner_weak, None).is_err() {
+            return;
+        }
+        let slot = kv_slot_for_service(self);
+        if is_active_llama_slot(&slot, resolved_url, thread_id, &model_id) {
+            return;
+        }
+        let data_dir = self.data_dir();
+        let url = resolved_url.to_owned();
+        let tid = thread_id.to_owned();
+        let cancel_bg = Arc::clone(cancel);
+        let slot_bg = Arc::clone(&slot);
+        let restored = tokio::task::spawn_blocking(move || {
+            let target = LlamaSlotTarget {
+                base_url: &url,
+                staging_dir: &staging_dir,
+                thread_id: &tid,
+                model_id: &model_id,
+            };
+            restore_llama_slot_inner(&inner_weak, &slot_bg, &data_dir, &target, Some(&cancel_bg))
+                .unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false);
+        if !restored {
+            let mut st = lock_slot(&slot.kv);
+            if st
+                .active_llama_slot
+                .as_ref()
+                .is_some_and(|a| a.base_url == resolved_url && a.thread_id != thread_id)
+            {
+                st.active_llama_slot = None;
+            }
+        }
+    }
+
+    /// Non-blocking best-effort KV slot save after a long or multi-turn local completion.
+    pub(crate) fn kv_cache_schedule_save_managed_llama_slot(
+        &self,
+        runtime: &ManagedLlamaRuntime,
+        resolved_url: &str,
+        thread_id: &str,
+        context_chars: usize,
+        message_count: usize,
+    ) {
+        let status = runtime.status();
+        if !status.running || status.base_url.as_deref() != Some(resolved_url) {
+            return;
+        }
+        let (Some(model_id), Some(staging_dir)) = (status.model_id, runtime.slot_save_path())
+        else {
+            return;
+        };
+        let slot = kv_slot_for_service(self);
+        lock_slot(&slot.kv).active_llama_slot = Some(ActiveLlamaSlot {
+            base_url: resolved_url.to_owned(),
+            thread_id: thread_id.to_owned(),
+            model_id: model_id.clone(),
+        });
+        if context_chars < KV_SLOT_MIN_SAVE_CHARS && message_count < 3 {
+            return;
+        }
+        let inner_weak = Arc::downgrade(&self.inner);
+        if check_kv_slot_allowed_weak(&inner_weak, None).is_err() {
+            return;
+        }
+        let data_dir = self.data_dir();
+        let url = resolved_url.to_owned();
+        let tid = thread_id.to_owned();
+        drop(self.runtime_bridge().handle().spawn_blocking(move || {
+            let target = LlamaSlotTarget {
+                base_url: &url,
+                staging_dir: &staging_dir,
+                thread_id: &tid,
+                model_id: &model_id,
+            };
+            let _ = save_llama_slot_inner(
+                &inner_weak,
+                &slot,
+                &data_dir,
+                &target,
+                None,
+                SlotLockMode::TryNonBlocking,
+            );
+        }));
+    }
+
+    /// Best-effort KV slot save for the active thread before tearing down `llama-server` on model switch.
+    pub(crate) async fn kv_cache_save_before_model_switch(
+        &self,
+        runtime: &ManagedLlamaRuntime,
+        cancel: &Arc<AtomicBool>,
+    ) {
+        let status = runtime.status();
+        let (Some(base_url), Some(staging_dir)) = (
+            status.running.then_some(status.base_url).flatten(),
+            runtime.slot_save_path(),
+        ) else {
+            return;
+        };
+        let slot = kv_slot_for_service(self);
+        let prev = {
+            let mut st = lock_slot(&slot.kv);
+            let matched = st
+                .active_llama_slot
+                .as_ref()
+                .filter(|a| a.base_url == base_url)
+                .cloned();
+            st.active_llama_slot = None;
+            matched
+        };
+        let Some(prev) = prev else { return };
+        let inner_weak = Arc::downgrade(&self.inner);
+        if check_kv_slot_allowed_weak(&inner_weak, None).is_err() {
+            return;
+        }
+        let data_dir = self.data_dir();
+        let cancel_bg = Arc::clone(cancel);
+        let slot_bg = Arc::clone(&slot);
+        let _ = tokio::task::spawn_blocking(move || {
+            let target = LlamaSlotTarget {
+                base_url: &prev.base_url,
+                staging_dir: &staging_dir,
+                thread_id: &prev.thread_id,
+                model_id: &prev.model_id,
+            };
+            let _ = save_llama_slot_inner(
+                &inner_weak,
+                &slot_bg,
+                &data_dir,
+                &target,
+                Some(&cancel_bg),
+                SlotLockMode::TryNonBlocking,
+            );
+            lock_slot(&slot_bg.kv).active_llama_slot = None;
+        })
+        .await;
     }
 
     // --- Local Inference Policy ---
@@ -2744,6 +3332,9 @@ impl DesktopService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> bool {
+        if locked {
+            self.kv_cache_cleanup_staging();
+        }
         let stop_tunnel = !broker_posture_allowed(locked, profile, offline_session_enforced, true);
         let stop_broker = !broker_posture_allowed(locked, profile, offline_session_enforced, false);
         if !stop_tunnel && !stop_broker {

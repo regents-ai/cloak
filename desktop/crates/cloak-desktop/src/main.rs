@@ -72,10 +72,17 @@ struct MainWindowRegistry {
     config: MainWindowConfig,
     active: Option<(AnyWindowHandle, WeakEntity<WorkspaceWindow>)>,
     opening: bool,
+    opening_waiters: Vec<smol::channel::Sender<()>>,
     quitting: bool,
     quit_flush_reopen_requested: bool,
     pending_actions: Vec<PendingWindowAction>,
     _close_sub: Subscription,
+}
+
+fn wake_opening_waiters(registry: &mut MainWindowRegistry) {
+    for tx in registry.opening_waiters.drain(..) {
+        let _ = tx.try_send(());
+    }
 }
 
 fn apply_pending_window_action(
@@ -177,6 +184,7 @@ fn finish_open_main_window(
             if cx.has_global::<MainWindowRegistry>() {
                 let registry = cx.global_mut::<MainWindowRegistry>();
                 registry.opening = false;
+                wake_opening_waiters(registry);
                 registry.pending_actions.clear();
             }
             if reopen {
@@ -200,6 +208,7 @@ fn finish_open_main_window(
     }
     let registry = cx.global_mut::<MainWindowRegistry>();
     registry.opening = false;
+    wake_opening_waiters(registry);
     registry.quit_flush_reopen_requested = false;
     registry.active = Some((win_handle, view_entity.downgrade()));
     let service = registry.config.service.clone();
@@ -474,10 +483,26 @@ mod macos_automation {
         if focused_chat {
             return Ok(Reply::Done);
         }
-        while automation::pending(ticket)
-            && cx.update(|cx| cx.global::<MainWindowRegistry>().opening)
-        {
-            smol::Timer::after(Duration::from_millis(25)).await;
+        while automation::pending(ticket) {
+            let waiter = cx.update(|cx| {
+                let registry = cx.global_mut::<MainWindowRegistry>();
+                if !registry.opening || registry.quitting {
+                    return None;
+                }
+                let (tx, rx) = smol::channel::bounded::<()>(1);
+                registry.opening_waiters.push(tx);
+                Some(rx)
+            });
+            let Some(rx) = waiter else { break };
+            let _ = smol::future::or(
+                async move {
+                    let _ = rx.recv().await;
+                },
+                async {
+                    smol::Timer::after(Duration::from_millis(100)).await;
+                },
+            )
+            .await;
         }
         if !automation::pending(ticket) {
             return Err(UNAVAILABLE);
@@ -1284,6 +1309,9 @@ async fn wait_for_probe(
     interval_ms: u64,
     mut ready: impl FnMut() -> bool,
 ) -> bool {
+    if ready() {
+        return true;
+    }
     for _ in 0..attempts {
         smol::Timer::after(Duration::from_millis(interval_ms)).await;
         if ready() {
@@ -1449,6 +1477,8 @@ fn main() {
                 if cx.has_global::<MainWindowRegistry>() {
                     cx.update_global::<MainWindowRegistry, _>(|g, _| {
                         g.quitting = true;
+                        g.opening = false;
+                        wake_opening_waiters(g);
                         g.quit_flush_reopen_requested = false;
                         g.pending_actions.clear();
                     });
@@ -1518,6 +1548,7 @@ fn main() {
             config: win_cfg.clone(),
             active: None,
             opening: true,
+            opening_waiters: Vec::new(),
             quitting: false,
             quit_flush_reopen_requested: false,
             pending_actions: Vec::new(),
@@ -1635,12 +1666,19 @@ fn main() {
                 let rx = sub.lock().expect("subscriber lock").wakeup_receiver();
                 cx.spawn(async move |cx| {
                     while rx.recv().await.is_ok() {
-                        let _ = service.drain_subscriber(&sub);
-                        if !launch_is_dev && cx.update(|cx| {
-                            let registry = cx.global::<MainWindowRegistry>();
-                            !registry.quitting && !registry.opening && registry.active.is_none()
-                        }) {
-                            cloak_desktop::macos_shell_bridge::publish_widget_snapshot(&service, launch_is_dev);
+                        let drained = service.drain_subscriber(&sub);
+                        let has_events = !matches!(&drained, Ok(evs) if evs.is_empty());
+                        if has_events
+                            && !launch_is_dev
+                            && cx.update(|cx| {
+                                let registry = cx.global::<MainWindowRegistry>();
+                                !registry.quitting && !registry.opening && registry.active.is_none()
+                            })
+                        {
+                            cloak_desktop::macos_shell_bridge::publish_widget_snapshot(
+                                &service,
+                                launch_is_dev,
+                            );
                         }
                         if instance_lock.has_pending_activation_signals() {
                             cx.update(|cx| {

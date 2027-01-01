@@ -126,9 +126,12 @@ pub struct ManagedLlamaConfig {
     pub router_mode_memory_margin_mib: Option<u32>,
     pub draft_model_path: Option<PathBuf>,
     pub draft_max: Option<u32>,
+    pub draft_min: Option<u32>,
     pub spec_type: Option<String>,
     pub native_speculation_active: bool,
     pub vocab_fingerprint: Option<u64>,
+    pub slot_save_path: Option<PathBuf>,
+    pub cache_reuse: Option<u32>,
     pub tensor_override: Option<String>,
     pub reasoning_effort: Option<String>,
     pub engram_ssd_streaming: bool,
@@ -149,10 +152,94 @@ impl ManagedLlamaConfig {
             binary_override: None, sleep_idle: Some(Duration::from_secs(120)), lora_path: None, lora_scale: None,
             chat_template: None, kv_cache_type: Some("q8_0".into()), flash_attn: true, parallel_slots: 4,
             kv_unified: true, fit_target_mib: None, router_mode_memory_margin_mib: None, draft_model_path: None,
-            draft_max: None, spec_type: None, native_speculation_active: false, vocab_fingerprint: None,
+            draft_max: None, draft_min: None, spec_type: None, native_speculation_active: false,
+            vocab_fingerprint: None, slot_save_path: None, cache_reuse: None,
             tensor_override: None, reasoning_effort: None, engram_ssd_streaming: false,
             preferred_device: None, split_mode: None,
         }
+    }
+}
+
+const ALLOWED_SPEC_TYPES: &[&str] = &[
+    "none",
+    "draft-simple",
+    "draft-eagle3",
+    "draft-mtp",
+    "draft-dflash",
+    "draft-dspark",
+    "draft-dflash2",
+    "draft-lilicorr",
+    "ngram-simple",
+    "ngram-map-k",
+    "ngram-map-k4v",
+    "ngram-mod",
+    "ngram-cache",
+];
+
+fn is_safe_cli_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    !s.is_empty() && !s.starts_with('-') && !s.bytes().any(|b| matches!(b, 0 | b'\n' | b'\r'))
+}
+
+fn validate_canonical_regular_file(path: &Path) -> std::io::Result<PathBuf> {
+    cloak_core::storage::reject_symlink_path(path)?;
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "path must be a regular non-symlink file",
+        ));
+    }
+    let canon = std::fs::canonicalize(path)?;
+    if !is_safe_cli_path(&canon) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path contains unsafe CLI characters",
+        ));
+    }
+    Ok(canon)
+}
+
+fn prepare_canonical_slot_dir(dir: &Path) -> std::io::Result<PathBuf> {
+    cloak_core::storage::reject_symlink_path(dir)?;
+    cloak_core::storage::make_owner_only_dir(dir)?;
+    let canon = std::fs::canonicalize(dir)?;
+    if !is_safe_cli_path(&canon) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "slot directory contains unsafe CLI characters",
+        ));
+    }
+    Ok(canon)
+}
+
+fn wipe_slot_staging_files(dir: &Path) {
+    if cloak_core::storage::reject_symlink_path(dir).is_err() {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let zeros = vec![0u8; 64 * 1024];
+    for entry in rd.flatten().take(256) {
+        let path = entry.path();
+        let Ok(Some(mut file)) = cloak_core::storage::open_verified_regular_file(
+            &path,
+            cloak_core::storage::FileAccess::WriteForRemoval,
+            "KV slot staging file",
+        ) else {
+            continue;
+        };
+        if let Ok(meta) = file.metadata() {
+            let mut rem = meta.len().min(256 * 1024 * 1024);
+            while rem > 0 {
+                let n = (rem as usize).min(zeros.len());
+                if std::io::Write::write_all(&mut file, &zeros[..n]).is_err() {
+                    break;
+                }
+                rem -= n as u64;
+            }
+            let _ = std::io::Write::flush(&mut file);
+        }
+        let _ = cloak_core::storage::remove_verified_file(&path, file);
     }
 }
 
@@ -235,9 +322,34 @@ pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend:
             .is_some_and(|s| s.eq_ignore_ascii_case("none"))
         || (is_nemochonk && gpu_backend == GpuBackend::Cuda);
     if !spec_disabled {
-        if let Some(draft) = &cfg.draft_model_path { flag(&mut args, "--model-draft", draft.to_string_lossy().into_owned()); }
-        if let Some(dmax) = cfg.draft_max { flag(&mut args, "--spec-draft-n-max", dmax.max(1).to_string()); }
-        if let Some(spec) = &cfg.spec_type { flag(&mut args, "--spec-type", spec.clone()); }
+        if let Some(draft) = &cfg.draft_model_path
+            && is_safe_cli_path(draft)
+        {
+            flag(&mut args, "--model-draft", draft.to_string_lossy().into_owned());
+        }
+        if let Some(dmax) = cfg.draft_max {
+            flag(&mut args, "--spec-draft-n-max", dmax.max(1).to_string());
+        }
+        if let Some(dmin) = cfg.draft_min.filter(|&m| m > 0) {
+            let bounded = cfg.draft_max.map_or(dmin, |mx| dmin.min(mx.max(1)));
+            flag(&mut args, "--spec-draft-n-min", bounded.to_string());
+        }
+        if let Some(spec) = cfg
+            .spec_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| ALLOWED_SPEC_TYPES.contains(s))
+        {
+            flag(&mut args, "--spec-type", spec.to_owned());
+        }
+    }
+    if let Some(slot_dir) = &cfg.slot_save_path
+        && is_safe_cli_path(slot_dir)
+    {
+        flag(&mut args, "--slot-save-path", slot_dir.to_string_lossy().into_owned());
+    }
+    if let Some(reuse) = cfg.cache_reuse.filter(|&n| n > 0) {
+        flag(&mut args, "--cache-reuse", reuse.to_string());
     }
     if let Some(ot) = &cfg.tensor_override { flag(&mut args, "-ot", ot.clone()); }
     if let Some(effort) = cfg.reasoning_effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -471,12 +583,14 @@ struct ActiveLlamaInner {
     binary_path: Option<PathBuf>,
     gpu_backend: GpuBackend,
     command: Option<Vec<String>>,
+    slot_save_path: Option<PathBuf>,
 }
 
 impl ActiveLlamaInner {
     fn clear(&mut self) {
         self.job = None;
         if let Some(mut child) = self.child.take() { let _ = child.kill(); let _ = child.wait(); }
+        if let Some(dir) = self.slot_save_path.take() { wipe_slot_staging_files(&dir); }
         (self.ready, self.model_id, self.model_name, self.base_url, self.has_vision_mmproj) = (false, None, None, None, false);
     }
     fn status(&self) -> ManagedLlamaStatus {
@@ -513,15 +627,35 @@ impl ManagedLlamaRuntime {
             inner: Mutex::new(ActiveLlamaInner {
                 generation: 0, ready: false, child: None, job: None, model_id: None, model_name: None, base_url: None,
                 has_vision_mmproj: false, binary_path: locate_llama_server(), gpu_backend: default_cpu_backend(), command: None,
+                slot_save_path: None,
             }),
         }
     }
     fn lock_inner(&self) -> std::sync::MutexGuard<'_, ActiveLlamaInner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
-    pub async fn start(&self, cfg: ManagedLlamaConfig) -> Result<ManagedLlamaStatus, LlamaRuntimeError> {
+    pub async fn start(&self, mut cfg: ManagedLlamaConfig) -> Result<ManagedLlamaStatus, LlamaRuntimeError> {
         if !cfg.weights_path.is_file() { return Err(LlamaRuntimeError::MissingWeights(cfg.weights_path)); }
         if let Some(m) = &cfg.mmproj_path && !m.is_file() { return Err(LlamaRuntimeError::MissingMmproj(m.clone())); }
+        let spec_disabled = cfg.native_speculation_active
+            || cfg.draft_max == Some(0)
+            || cfg
+                .spec_type
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("none"));
+        if spec_disabled {
+            cfg.draft_model_path = None;
+        } else if let Some(draft) = cfg.draft_model_path.take() {
+            let canon = validate_canonical_regular_file(&draft)
+                .map_err(|e| LlamaRuntimeError::SpawnFailed(format!("Invalid draft model path: {e}")))?;
+            cfg.draft_model_path = Some(canon);
+        }
+        if let Some(dir) = cfg.slot_save_path.take() {
+            let canon = prepare_canonical_slot_dir(&dir)
+                .map_err(|e| LlamaRuntimeError::SpawnFailed(format!("Invalid KV slot directory: {e}")))?;
+            wipe_slot_staging_files(&canon);
+            cfg.slot_save_path = Some(canon);
+        }
         let binary = cfg.binary_override.clone().filter(|p| p.is_file())
             .or_else(locate_llama_server).ok_or(LlamaRuntimeError::BinaryNotFound)?;
         let generation = {
@@ -604,6 +738,7 @@ impl ManagedLlamaRuntime {
             s.has_vision_mmproj = cfg.mmproj_path.is_some();
             s.binary_path = Some(binary.to_path_buf());
             s.gpu_backend = backend;
+            s.slot_save_path = cfg.slot_save_path.clone();
         }
         struct LaunchGuard<'a> { inner: &'a Mutex<ActiveLlamaInner>, generation: u64, armed: bool }
         impl Drop for LaunchGuard<'_> {
@@ -616,6 +751,7 @@ impl ManagedLlamaRuntime {
         }
         let mut launch_guard = LaunchGuard { inner: &self.inner, generation, armed: true };
         let deadline = Instant::now() + cfg.startup_timeout;
+        let mut poll_step = Duration::from_millis(4);
         loop {
             let healthy = client.get(&health_url).send().await.is_ok_and(|r| r.status().is_success());
             let outcome = {
@@ -632,7 +768,11 @@ impl ManagedLlamaRuntime {
                 } else { Some(Err(LlamaRuntimeError::ExitedEarly("process stopped".into()))) }
             };
             if let Some(res) = outcome { launch_guard.armed = false; return res; }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                tokio::time::sleep(poll_step.min(remaining)).await;
+                poll_step = (poll_step * 2).min(Duration::from_millis(50));
+            }
         }
     }
     pub fn stop(&self) -> ManagedLlamaStatus {
@@ -640,6 +780,10 @@ impl ManagedLlamaRuntime {
         s.generation = s.generation.wrapping_add(1);
         s.clear();
         s.status()
+    }
+    pub fn slot_save_path(&self) -> Option<PathBuf> {
+        let g = self.lock_inner();
+        g.ready.then(|| g.slot_save_path.clone()).flatten()
     }
     pub fn command(&self) -> Option<Vec<String>> { self.lock_inner().command.clone() }
     pub fn pid(&self) -> Option<u32> { self.lock_inner().child.as_ref().map(Child::id) }

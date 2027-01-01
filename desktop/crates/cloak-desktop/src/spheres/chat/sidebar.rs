@@ -19,6 +19,45 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+const SIDEBAR_VIRTUAL_THRESHOLD: usize = 12;
+
+fn row_badge(t: &ThreadSidebarSummary, popped: bool) -> Option<(&str, NoticeTone)> {
+    if t.persistence_error.is_some() {
+        Some(("Save failed", NoticeTone::ErrorRed))
+    } else if t.draft_unavailable {
+        Some(("Draft unavailable", NoticeTone::SecurityOrange))
+    } else if popped {
+        Some(("In another window", NoticeTone::Neutral))
+    } else if !matches!(t.run_state_label.as_str(), "Ready" | "Idle" | "") {
+        Some((t.run_state_label.as_str(), NoticeTone::Neutral))
+    } else {
+        None
+    }
+}
+
+fn sidebar_hashes(
+    q: &str,
+    rows: &[ThreadSidebarSummary],
+    renaming_id: Option<&str>,
+    cx: &App,
+) -> (u64, u64) {
+    let mut qh = DefaultHasher::new();
+    q.hash(&mut qh);
+    let mut lh = DefaultHasher::new();
+    rows.len().hash(&mut lh);
+    renaming_id.hash(&mut lh);
+    for (ix, t) in rows.iter().enumerate() {
+        let popped = popout::is_thread_popped_out(&t.id, cx);
+        if row_badge(t, popped).is_some() {
+            ix.hash(&mut lh);
+        }
+    }
+    (qh.finish(), lh.finish())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cmd {
@@ -52,7 +91,7 @@ pub(crate) fn render_thread_sidebar(
     let q = normalize_search_text(&ui.search_input.read(cx).value());
     let preview = vc.parent.read(cx).is_any_break_ui_active(cx);
     let cached = ui.search.matched_ids.as_ref().filter(|_| !preview);
-    let mut rows: Vec<AnyElement> = threads
+    let filtered: Vec<ThreadSidebarSummary> = threads
         .iter()
         .filter(|t| {
             q.is_empty()
@@ -65,9 +104,9 @@ pub(crate) fn render_thread_sidebar(
                     |ids| ids.contains(&t.id),
                 )
         })
-        .map(|t| render_row(t, t.id == active_id, fw, &ctx, cx).into_any_element())
+        .cloned()
         .collect();
-    if rows.is_empty() {
+    let rows: Vec<AnyElement> = if filtered.is_empty() {
         let label = if q.is_empty() {
             "No chats yet"
         } else if !preview && cached.is_none() {
@@ -75,8 +114,47 @@ pub(crate) fn render_thread_sidebar(
         } else {
             "No matching chats"
         };
-        rows.push(UiSurface::quiet(label, cx).p_2().into_any_element());
-    }
+        vec![UiSurface::quiet(label, cx).p_2().into_any_element()]
+    } else if filtered.len() <= SIDEBAR_VIRTUAL_THRESHOLD {
+        filtered
+            .iter()
+            .map(|t| render_row(t, t.id == active_id, fw, &ctx, cx).into_any_element())
+            .collect()
+    } else {
+        let sig = sidebar_hashes(&q, &filtered, ui.s.renaming_thread_id.as_deref(), cx);
+        let scroll = ui.sidebar_list.clone();
+        let prev = ui.sidebar_sig.get();
+        if scroll.item_count() != filtered.len() || prev.0 != sig.0 {
+            scroll.reset_with_uniform_height(filtered.len(), px(34.));
+        } else if prev.1 != sig.1 {
+            scroll.remeasure();
+        }
+        ui.sidebar_sig.set(sig);
+        let data = Rc::new(filtered);
+        let active_owned = active_id.to_owned();
+        let list_ctx = ctx.clone();
+        let vlist = list(scroll, move |ix, _, cx| {
+            let Some(t) = data.get(ix) else {
+                return div().into_any_element();
+            };
+            div()
+                .w_full()
+                .min_w_0()
+                .pb(px(3.))
+                .child(render_row(t, t.id == active_owned, fw, &list_ctx, cx))
+                .into_any_element()
+        })
+        .size_full();
+        vec![
+            div()
+                .id("chat-thread-virtual-list")
+                .flex_1()
+                .min_h(px(120.))
+                .w_full()
+                .child(vlist)
+                .into_any_element(),
+        ]
+    };
 
     // Keep the active thread's current state at the composer; label the sidebar control
     // by what it changes.
@@ -243,17 +321,7 @@ fn render_row(
 ) -> Stateful<Div> {
     let preview = ctx.parent.read(cx).is_any_break_ui_active(cx);
     let popped = popout::is_thread_popped_out(&t.id, cx);
-    let badge = if t.persistence_error.is_some() {
-        Some(("Save failed", NoticeTone::ErrorRed))
-    } else if t.draft_unavailable {
-        Some(("Draft unavailable", NoticeTone::SecurityOrange))
-    } else if popped {
-        Some(("In another window", NoticeTone::Neutral))
-    } else if !matches!(t.run_state_label.as_str(), "Ready" | "Idle" | "") {
-        Some((t.run_state_label.as_str(), NoticeTone::Neutral))
-    } else {
-        None
-    };
+    let badge = row_badge(t, popped);
     let tid = t.id.clone();
     let selection = ctx.clone();
     let sel = NavRow::new(

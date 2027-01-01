@@ -9,6 +9,7 @@ pub(crate) use lifecycle::{authorize, reply_received, resolved, stop_matching};
 pub(crate) use local::worker_update;
 
 use super::{AgentTurnTask, ChatMode, DesktopService, Error, invalid, text};
+use crate::domains::types::{DrainOutcome, EventSubscriber, ServiceEventKind};
 use crate::domains::workspace_agent::{self, ProjectGrant};
 use crate::service::{ServiceInner, wire_to_profile};
 use chrono::Utc;
@@ -295,6 +296,43 @@ fn task_id(args: &Value) -> Result<Uuid, Error> {
         .map_err(|_| invalid("Use the task ID returned by agent_start."))
 }
 
+fn is_relevant_wait_event(kind: &ServiceEventKind, thread_id: &str) -> bool {
+    match kind {
+        ServiceEventKind::WorkspaceUpdated { thread_id: tid, .. } => {
+            tid.as_deref().is_none_or(|t| t == thread_id)
+        }
+        ServiceEventKind::LifecycleChanged { .. }
+        | ServiceEventKind::SnapshotResync { .. }
+        | ServiceEventKind::AgentHomeUpdated { .. }
+        | ServiceEventKind::ConnectedAppsChanged => true,
+        ServiceEventKind::InboxUpdated { .. }
+        | ServiceEventKind::ProposalMutated { .. }
+        | ServiceEventKind::OperationUpdated { .. }
+        | ServiceEventKind::ProgressCoalesced { .. }
+        | ServiceEventKind::SaveAck { .. }
+        | ServiceEventKind::ScienceUpdated { .. }
+        | ServiceEventKind::ContextPermissionPromptChanged { .. } => false,
+    }
+}
+
+fn drain_relevant_events(sub: &std::sync::Mutex<EventSubscriber>, thread_id: &str) -> bool {
+    let Ok(mut guard) = sub.lock() else {
+        return true;
+    };
+    match guard.drain_events() {
+        DrainOutcome::ResyncNeeded { last_delivered_seq } => {
+            guard.apply_snapshot_resync(last_delivered_seq);
+            true
+        }
+        DrainOutcome::Events(events) => {
+            events.is_empty()
+                || events
+                    .iter()
+                    .any(|ev| is_relevant_wait_event(&ev.kind, thread_id))
+        }
+    }
+}
+
 impl Context<'_> {
     async fn wait(&self, args: &Value) -> Result<Value, Error> {
         let items = args["taskIds"]
@@ -316,7 +354,14 @@ impl Context<'_> {
         };
         let deadline = Instant::now()
             + Duration::from_secs(args["timeoutSeconds"].as_u64().unwrap_or(10).clamp(1, 30));
+        let sub = self.service.subscribe(8);
+        let wake_rx = sub.lock().ok().map(|s| s.wakeup_receiver());
+        let mut backoff = Duration::from_millis(25);
         loop {
+            if let Some(ref rx) = wake_rx {
+                while rx.try_recv().is_ok() {}
+            }
+            let _ = drain_relevant_events(&sub, &self.turn.thread_id);
             self.current()?;
             let mut jobs = Vec::new();
             let mut unfinished = Vec::new();
@@ -336,7 +381,36 @@ impl Context<'_> {
                     .collect::<Result<Vec<_>, _>>()?;
                 return Ok(json!({"tasks":rows,"unfinished":unfinished,"timedOut":!done}));
             }
-            tokio::time::sleep(Duration::from_millis(350)).await;
+            let wait_until = (Instant::now() + backoff).min(deadline);
+            let mut woke_relevant = false;
+            loop {
+                let remaining = wait_until.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let Some(ref rx) = wake_rx else {
+                    tokio::time::sleep(remaining).await;
+                    break;
+                };
+                let got_signal = tokio::select! {
+                    biased;
+                    res = rx.recv() => res.is_ok(),
+                    () = tokio::time::sleep(remaining) => false,
+                };
+                if !got_signal {
+                    break;
+                }
+                while rx.try_recv().is_ok() {}
+                if drain_relevant_events(&sub, &self.turn.thread_id) {
+                    woke_relevant = true;
+                    break;
+                }
+            }
+            backoff = if woke_relevant {
+                Duration::from_millis(25)
+            } else {
+                (backoff * 2).min(Duration::from_millis(250))
+            };
         }
     }
 }

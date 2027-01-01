@@ -1,7 +1,11 @@
 //! Shared origin-pinned, redirect-free OpenAI-compatible HTTP/SSE transport powering
 //! Prime Inference, OpenRouter, Engy, DeepInfra, AkashML, and standard Chutes HTTPS.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
 use axum::http::StatusCode;
 use cloak_core::{ProviderRegistry, RedactionMap};
 use reqwest::{Client, redirect};
@@ -67,10 +71,50 @@ pub fn default_http_error(provider: &str, status: u16, body: &[u8]) -> DoorFailu
     DoorFailure::new(st, code, if detail.trim().is_empty() { msg } else { format!("{msg} {detail}") })
 }
 
+const DEFAULT_DIRECT_TIMEOUT: Duration = Duration::from_secs(180);
+const MAX_CACHED_DIRECT_TIMEOUTS: usize = 16;
+
+fn build_fresh_pinned_direct_client(timeout: Duration) -> Result<Client, String> {
+    Client::builder()
+        .no_proxy()
+        .referer(false)
+        .redirect(redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(timeout)
+        .pool_max_idle_per_host(8)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
 pub fn build_pinned_direct_client(timeout: Duration) -> Result<Client, DoorFailure> {
-    Client::builder().no_proxy().referer(false).redirect(redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(20)).timeout(timeout).build()
-        .map_err(|e| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "http_client_init_failed", e.to_string()))
+    let init_err = |e: String| {
+        DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "http_client_init_failed", e)
+    };
+    if timeout == DEFAULT_DIRECT_TIMEOUT {
+        static DEFAULT_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+        return DEFAULT_CLIENT
+            .get_or_init(|| build_fresh_pinned_direct_client(DEFAULT_DIRECT_TIMEOUT))
+            .clone()
+            .map_err(init_err);
+    }
+    static POOL: OnceLock<Mutex<HashMap<Duration, Client>>> = OnceLock::new();
+    let pool = POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(cached) = pool
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&timeout)
+        .cloned()
+    {
+        return Ok(cached);
+    }
+    let client = build_fresh_pinned_direct_client(timeout).map_err(init_err)?;
+    let mut guard = pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.len() >= MAX_CACHED_DIRECT_TIMEOUTS {
+        guard.clear();
+    }
+    guard.insert(timeout, client.clone());
+    Ok(client)
 }
 
 pub enum CompatTransport {

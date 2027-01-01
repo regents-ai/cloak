@@ -19,7 +19,7 @@ use std::net::{IpAddr, Ipv6Addr, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const MAX_WEBSITE_LIBRARY_BYTES: u64 = 8 << 20;
@@ -335,6 +335,7 @@ fn terminate_web_child(child: &mut Child, job: Option<&cloak_core::ProcessJobObj
         let _ = input.write_all(b"cancel\n");
     }
     let deadline = Instant::now() + Duration::from_millis(400);
+    let mut poll_step = Duration::from_millis(2);
     while Instant::now() < deadline {
         match child.try_wait() {
             Ok(Some(_)) => {
@@ -343,7 +344,13 @@ fn terminate_web_child(child: &mut Child, job: Option<&cloak_core::ProcessJobObj
                 }
                 break;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if !remaining.is_zero() {
+                    std::thread::sleep(poll_step.min(remaining));
+                    poll_step = (poll_step * 2).min(Duration::from_millis(50));
+                }
+            }
             Err(_) => break,
         }
     }
@@ -418,12 +425,18 @@ pub fn run_cloak_web_import(
         .stderr
         .take()
         .ok_or("Could not attach cloak-web stderr.")?;
+    let stdout_eof = Arc::new((Mutex::new(false), Condvar::new()));
+    let out_eof_tx = Arc::clone(&stdout_eof);
     let out_t = std::thread::spawn(move || -> Result<Vec<u8>, String> {
         let mut buf = Vec::new();
-        stdout
+        let read_res = stdout
             .take((MAX_WEBSITE_STDOUT_BYTES + 1) as u64)
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("Failed reading cloak-web output: {e}"))?;
+            .read_to_end(&mut buf);
+        if let Ok(mut done) = out_eof_tx.0.lock() {
+            *done = true;
+            out_eof_tx.1.notify_all();
+        }
+        read_res.map_err(|e| format!("Failed reading cloak-web output: {e}"))?;
         if buf.len() > MAX_WEBSITE_STDOUT_BYTES {
             return Err("Website preview exceeded 16 MB safety limit.".into());
         }
@@ -437,6 +450,8 @@ pub fn run_cloak_web_import(
         String::from_utf8_lossy(&buf).into_owned()
     });
     let deadline = Instant::now() + WEBSITE_IMPORT_TIMEOUT;
+    let mut poll_step = Duration::from_millis(3);
+    let mut saw_eof = false;
     let status = loop {
         if cancelled() {
             terminate_web_child(&mut child, job.as_ref());
@@ -450,7 +465,24 @@ pub fn run_cloak_web_import(
                     "Website capture timed out before finishing. Check the URL and retry.".into(),
                 );
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if !remaining.is_zero() {
+                    let g = stdout_eof.0.lock().unwrap_or_else(|e| e.into_inner());
+                    if *g && !saw_eof {
+                        saw_eof = true;
+                        poll_step = Duration::from_millis(2);
+                        drop(g);
+                    } else if !*g {
+                        let _ = stdout_eof.1.wait_timeout(g, poll_step.min(remaining));
+                        poll_step = (poll_step * 2).min(Duration::from_millis(50));
+                    } else {
+                        drop(g);
+                        std::thread::sleep(poll_step.min(remaining));
+                        poll_step = (poll_step * 2).min(Duration::from_millis(50));
+                    }
+                }
+            }
             Err(e) => {
                 terminate_web_child(&mut child, job.as_ref());
                 return Err(format!("Website capture failed while waiting: {e}"));

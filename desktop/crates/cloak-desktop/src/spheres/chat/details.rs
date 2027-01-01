@@ -64,7 +64,7 @@ fn entry(heading: String, cx: &App) -> Div {
 fn route_guarantees(eff: &str, vc: &ChatViewCtx<'_>) -> ((String, bool), String, String) {
     let local = matches!(eff, "local" | "external_local");
     let rs = vc.service.door_route_settings();
-    let door = vc.service.door_gateway_snapshot();
+    let door = vc.door;
     let tor = chat_route_uses_tor(eff, vc.sess.security_profile, &rs);
     let connected = door.cover_traffic.tor_available;
     let net = if eff == "external_local" {

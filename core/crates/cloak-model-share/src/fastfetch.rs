@@ -3,9 +3,14 @@
 //! chunk bitmaps, bounded retries, instant cancellation, EWMA speed telemetry, and mandatory
 //! full-file SHA-256 verification before atomic commit.
 
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{BufWriter, Read as _, Write as _};
+#[cfg(not(unix))]
+use std::io::{Seek as _, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
+#[cfg(unix)]
+use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +34,7 @@ pub const FASTFETCH_CHUNK_SIZE_BYTES: u64 = 8 * 1024 * 1024;
 pub const FASTFETCH_MAX_WORKERS: usize = 8;
 pub const FASTFETCH_MAX_RETRIES: usize = 4;
 const FASTFETCH_MAX_REDIRECTS: usize = 8;
+const FASTFETCH_IO_BUF_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub struct FastFetchProgress {
@@ -195,8 +201,7 @@ async fn probe_best_source(
     let mut best: Option<ProbeResult> = None;
     let mut last_err = None;
     for url in candidates {
-        match send_with_safe_redirects(None, reqwest::Method::HEAD, url, None, allow_loopback)
-            .await
+        match send_with_safe_redirects(None, reqwest::Method::HEAD, url, None, allow_loopback).await
         {
             Ok((resp, resolved, pinned_client)) if resp.status().is_success() => {
                 let accepts_ranges = resp
@@ -262,18 +267,22 @@ async fn probe_best_source(
     ))
 }
 
+fn verify_regular_file_size(path: &Path, expected_size: u64) -> Result<bool, OpenFaceError> {
+    let meta = fs::symlink_metadata(path).map_err(|e| OpenFaceError::Io(e.to_string()))?;
+    Ok(!meta.file_type().is_symlink() && meta.is_file() && meta.len() == expected_size)
+}
+
 fn verify_file_sha256(
     path: &Path,
     expected_size: u64,
     expected_sha256: &str,
 ) -> Result<bool, OpenFaceError> {
-    let meta = fs::symlink_metadata(path).map_err(|e| OpenFaceError::Io(e.to_string()))?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() != expected_size {
+    if !verify_regular_file_size(path, expected_size)? {
         return Ok(false);
     }
     let mut f = File::open(path).map_err(|e| OpenFaceError::Io(e.to_string()))?;
     let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 256 * 1024];
+    let mut buf = vec![0u8; FASTFETCH_IO_BUF_BYTES];
     loop {
         let n = f
             .read(&mut buf)
@@ -324,10 +333,130 @@ fn try_reuse_local_file(
     false
 }
 
-fn write_at_offset(file: &mut File, offset: u64, data: &[u8]) -> Result<(), OpenFaceError> {
-    file.seek(SeekFrom::Start(offset))
-        .and_then(|_| file.write_all(data))
-        .map_err(|e| OpenFaceError::Io(e.to_string()))
+struct SharedRangeFile {
+    #[cfg(unix)]
+    file: File,
+    #[cfg(not(unix))]
+    file: std::sync::Mutex<File>,
+}
+
+impl SharedRangeFile {
+    fn new(file: File) -> Self {
+        Self {
+            #[cfg(unix)]
+            file,
+            #[cfg(not(unix))]
+            file: std::sync::Mutex::new(file),
+        }
+    }
+
+    fn write_all_at(&self, offset: u64, data: &[u8]) -> Result<(), OpenFaceError> {
+        #[cfg(unix)]
+        {
+            self.file
+                .write_all_at(data, offset)
+                .map_err(|e| OpenFaceError::Io(e.to_string()))
+        }
+        #[cfg(not(unix))]
+        {
+            let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
+            f.seek(SeekFrom::Start(offset))
+                .and_then(|_| f.write_all(data))
+                .map_err(|e| OpenFaceError::Io(e.to_string()))
+        }
+    }
+
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), OpenFaceError> {
+        #[cfg(unix)]
+        {
+            self.file
+                .read_exact_at(buf, offset)
+                .map_err(|e| OpenFaceError::Io(e.to_string()))
+        }
+        #[cfg(not(unix))]
+        {
+            let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
+            f.seek(SeekFrom::Start(offset))
+                .and_then(|_| f.read_exact(buf))
+                .map_err(|e| OpenFaceError::Io(e.to_string()))
+        }
+    }
+
+    fn flush(&self) -> Result<(), OpenFaceError> {
+        #[cfg(unix)]
+        {
+            let mut f = &self.file;
+            f.flush().map_err(|e| OpenFaceError::Io(e.to_string()))
+        }
+        #[cfg(not(unix))]
+        {
+            self.file
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .flush()
+                .map_err(|e| OpenFaceError::Io(e.to_string()))
+        }
+    }
+}
+
+struct InlineRangeHasher {
+    hasher: Sha256,
+    next_chunk: usize,
+    num_chunks: usize,
+    chunk_size: u64,
+    expected_size: u64,
+    ready_on_disk: BTreeSet<usize>,
+    scratch: Vec<u8>,
+}
+
+impl InlineRangeHasher {
+    fn new(num_chunks: usize, chunk_size: u64, expected_size: u64) -> Self {
+        Self {
+            hasher: Sha256::new(),
+            next_chunk: 0,
+            num_chunks,
+            chunk_size,
+            expected_size,
+            ready_on_disk: BTreeSet::new(),
+            scratch: Vec::new(),
+        }
+    }
+
+    fn chunk_len(&self, idx: usize) -> usize {
+        let start = idx as u64 * self.chunk_size;
+        let end = (start + self.chunk_size).min(self.expected_size);
+        (end - start) as usize
+    }
+
+    fn record_chunk(
+        &mut self,
+        idx: usize,
+        buf: &[u8],
+        file: &SharedRangeFile,
+    ) -> Result<(), OpenFaceError> {
+        if idx == self.next_chunk {
+            self.hasher.update(buf);
+            self.next_chunk += 1;
+        } else {
+            self.ready_on_disk.insert(idx);
+            return Ok(());
+        }
+        while self.ready_on_disk.remove(&self.next_chunk) {
+            let offset = self.next_chunk as u64 * self.chunk_size;
+            let len = self.chunk_len(self.next_chunk);
+            if self.scratch.len() < len {
+                self.scratch.resize(len, 0);
+            }
+            file.read_exact_at(offset, &mut self.scratch[..len])?;
+            self.hasher.update(&self.scratch[..len]);
+            self.next_chunk += 1;
+        }
+        Ok(())
+    }
+
+    fn finalize_if_complete(self) -> Option<String> {
+        (self.next_chunk == self.num_chunks).then(|| hex::encode(self.hasher.finalize()))
+    }
 }
 
 fn bitmap_path_for(part_path: &Path) -> PathBuf {
@@ -372,6 +501,30 @@ async fn wait_flag(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|v| *v).await;
 }
 
+async fn sleep_or_stop(
+    duration: Duration,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<(), OpenFaceError> {
+    tokio::select! {
+        biased;
+        _ = wait_flag(stop) => Err(OpenFaceError::Stopped),
+        () = tokio::time::sleep(duration) => Ok(()),
+    }
+}
+
+async fn sleep_or_stop_or_abort(
+    duration: Duration,
+    stop: &mut watch::Receiver<bool>,
+    abort: &mut watch::Receiver<bool>,
+) -> Result<bool, OpenFaceError> {
+    tokio::select! {
+        biased;
+        _ = wait_flag(stop) => Err(OpenFaceError::Stopped),
+        _ = wait_flag(abort) => Ok(true),
+        () = tokio::time::sleep(duration) => Ok(false),
+    }
+}
+
 async fn download_single_stream(
     pinned_client: &reqwest::Client,
     resolved_url: &Url,
@@ -380,7 +533,7 @@ async fn download_single_stream(
     allow_loopback: bool,
     stop: &mut watch::Receiver<bool>,
     on_delta: impl Fn(i64) + Send + Sync,
-) -> Result<(), OpenFaceError> {
+) -> Result<String, OpenFaceError> {
     let mut last_err = None;
     for attempt in 0..FASTFETCH_MAX_RETRIES {
         if *stop.borrow() {
@@ -403,17 +556,19 @@ async fn download_single_stream(
             Err(err @ OpenFaceError::InvalidMirror(_)) => return Err(err),
             Err(e) => {
                 last_err = Some(e.to_string());
-                tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1))).await;
+                sleep_or_stop(Duration::from_millis(250 * (attempt as u64 + 1)), stop).await?;
                 continue;
             }
         };
         if !resp.status().is_success() {
             last_err = Some(format!("HTTP {}", resp.status()));
-            tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1))).await;
+            sleep_or_stop(Duration::from_millis(250 * (attempt as u64 + 1)), stop).await?;
             continue;
         }
         let mut resp = resp;
-        let mut f = File::create(part_path).map_err(|e| OpenFaceError::Io(e.to_string()))?;
+        let f = File::create(part_path).map_err(|e| OpenFaceError::Io(e.to_string()))?;
+        let mut writer = BufWriter::with_capacity(FASTFETCH_IO_BUF_BYTES, f);
+        let mut hasher = Sha256::new();
         let mut written = 0u64;
         let mut failed = false;
         loop {
@@ -434,13 +589,16 @@ async fn download_single_stream(
                         if written > 0 {
                             on_delta(-(written.min(i64::MAX as u64) as i64));
                         }
+                        drop(writer);
                         let _ = fs::remove_file(part_path);
                         return Err(OpenFaceError::VerificationFailed(format!(
                             "download stream exceeded expected size ({expected_size} bytes)"
                         )));
                     }
-                    f.write_all(&chunk)
+                    writer
+                        .write_all(&chunk)
                         .map_err(|e| OpenFaceError::Io(e.to_string()))?;
+                    hasher.update(&chunk);
                     written = next_written;
                     on_delta(chunk.len().min(i64::MAX as usize) as i64);
                 }
@@ -453,8 +611,10 @@ async fn download_single_stream(
             }
         }
         if !failed && written == expected_size {
-            f.flush().map_err(|e| OpenFaceError::Io(e.to_string()))?;
-            return Ok(());
+            writer
+                .flush()
+                .map_err(|e| OpenFaceError::Io(e.to_string()))?;
+            return Ok(hex::encode(hasher.finalize()));
         }
         if written > 0 {
             on_delta(-(written.min(i64::MAX as u64) as i64));
@@ -464,7 +624,7 @@ async fn download_single_stream(
                 "truncated response: got {written} of {expected_size} bytes"
             ));
         }
-        tokio::time::sleep(Duration::from_millis(300 * (attempt as u64 + 1))).await;
+        sleep_or_stop(Duration::from_millis(300 * (attempt as u64 + 1)), stop).await?;
     }
     let _ = fs::remove_file(part_path);
     Err(OpenFaceError::Network(
@@ -506,7 +666,7 @@ async fn download_parallel_ranges(
     tuning: FastFetchTuning,
     stop: watch::Receiver<bool>,
     on_delta: Arc<dyn Fn(i64) + Send + Sync>,
-) -> Result<(), OpenFaceError> {
+) -> Result<Option<String>, OpenFaceError> {
     let expected_size = spec.size;
     let expected_sha256 = spec.sha256.as_str();
     let chunk_size = tuning.chunk_size;
@@ -544,37 +704,45 @@ async fn download_parallel_ranges(
     };
 
     let mut resumed_bytes = 0u64;
-    let mut pending_indices = Vec::new();
+    let mut pending_indices = VecDeque::new();
     for (idx, done) in bitmap.completed.iter().enumerate() {
         let start = idx as u64 * chunk_size;
         let end = (start + chunk_size).min(expected_size);
         if *done {
             resumed_bytes = resumed_bytes.saturating_add(end - start);
         } else {
-            pending_indices.push(idx);
+            pending_indices.push_back(idx);
         }
     }
     if resumed_bytes > 0 {
         on_delta(resumed_bytes.min(i64::MAX as u64) as i64);
     }
     if pending_indices.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
 
     let queue = Arc::new(Mutex::new(pending_indices));
-    let bitmap_arc = Arc::new(Mutex::new(bitmap));
-    let file_lock = Arc::new(Mutex::new(
+    let bitmap_arc = Arc::new(std::sync::Mutex::new(bitmap));
+    let shared_file = Arc::new(SharedRangeFile::new(
         OpenOptions::new()
             .read(true)
             .write(true)
             .open(part_path)
             .map_err(|e| OpenFaceError::Io(e.to_string()))?,
     ));
+    let inline_hasher = (resumed_bytes == 0).then(|| {
+        Arc::new(std::sync::Mutex::new(InlineRangeHasher::new(
+            num_chunks,
+            chunk_size,
+            expected_size,
+        )))
+    });
     let (abort_tx, abort_rx) = watch::channel(false);
     let worker_count = max_workers
         .clamp(1, FASTFETCH_MAX_WORKERS)
         .min(num_chunks.max(1));
     let mut handles = Vec::with_capacity(worker_count);
+    let worker_buf_cap = usize::try_from(chunk_size.min(expected_size)).unwrap_or(0);
 
     for _ in 0..worker_count {
         let client = client.clone();
@@ -583,13 +751,15 @@ async fn download_parallel_ranges(
         let queue = Arc::clone(&queue);
         let bitmap_arc = Arc::clone(&bitmap_arc);
         let bm_path = bm_path.clone();
-        let file_lock = Arc::clone(&file_lock);
+        let shared_file = Arc::clone(&shared_file);
+        let inline_hasher = inline_hasher.as_ref().map(Arc::clone);
         let mut stop_rx = stop.clone();
         let abort_tx = abort_tx.clone();
         let mut abort_rx = abort_rx.clone();
         let on_delta = Arc::clone(&on_delta);
 
         handles.push(tokio::spawn(async move {
+            let mut buf = Vec::with_capacity(worker_buf_cap);
             loop {
                 if *stop_rx.borrow() {
                     return Err(OpenFaceError::Stopped);
@@ -599,7 +769,7 @@ async fn download_parallel_ranges(
                 }
                 let next_idx = {
                     let mut q = queue.lock().await;
-                    q.pop()
+                    q.pop_front()
                 };
                 let Some(idx) = next_idx else {
                     return Ok(());
@@ -639,8 +809,15 @@ async fn download_parallel_ranges(
                         }
                         Err(e) => {
                             last_err = Some(e.to_string());
-                            tokio::time::sleep(Duration::from_millis(200 * (attempt as u64 + 1)))
-                                .await;
+                            if sleep_or_stop_or_abort(
+                                Duration::from_millis(200 * (attempt as u64 + 1)),
+                                &mut stop_rx,
+                                &mut abort_rx,
+                            )
+                            .await?
+                            {
+                                return Ok(());
+                            }
                             continue;
                         }
                     };
@@ -649,11 +826,19 @@ async fn download_parallel_ranges(
                             "expected HTTP 206 Partial Content, got {}",
                             resp.status()
                         ));
-                        tokio::time::sleep(Duration::from_millis(200 * (attempt as u64 + 1))).await;
+                        if sleep_or_stop_or_abort(
+                            Duration::from_millis(200 * (attempt as u64 + 1)),
+                            &mut stop_rx,
+                            &mut abort_rx,
+                        )
+                        .await?
+                        {
+                            return Ok(());
+                        }
                         continue;
                     }
                     let mut resp = resp;
-                    let mut buf = Vec::with_capacity(expected_len);
+                    buf.clear();
                     let mut stream_err = None;
                     let mut reported = 0u64;
                     loop {
@@ -692,16 +877,38 @@ async fn download_parallel_ranges(
                         }
                     }
                     if stream_err.is_none() && buf.len() == expected_len {
-                        let mut f = file_lock.lock().await;
-                        write_at_offset(&mut f, start, &buf)?;
-                        drop(f);
-                        let mut bm = bitmap_arc.lock().await;
-                        if idx < bm.completed.len() {
-                            bm.completed[idx] = true;
+                        let file_w = Arc::clone(&shared_file);
+                        let hasher_w = inline_hasher.as_ref().map(Arc::clone);
+                        let bitmap_w = Arc::clone(&bitmap_arc);
+                        let bm_path_w = bm_path.clone();
+                        let write_res = tokio::task::spawn_blocking(move || {
+                            file_w.write_all_at(start, &buf)?;
+                            if let Some(h) = hasher_w {
+                                let mut guard = h.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.record_chunk(idx, &buf, &file_w)?;
+                            }
+                            let mut bm = bitmap_w.lock().unwrap_or_else(|e| e.into_inner());
+                            if idx < bm.completed.len() {
+                                bm.completed[idx] = true;
+                            }
+                            persist_bitmap(&bm_path_w, &bm);
+                            Ok::<Vec<u8>, OpenFaceError>(buf)
+                        })
+                        .await
+                        .map_err(|e| {
+                            OpenFaceError::Transfer(format!("fastfetch disk write join error: {e}"))
+                        });
+                        match write_res {
+                            Ok(Ok(returned)) => {
+                                buf = returned;
+                                chunk_ok = true;
+                                break;
+                            }
+                            Ok(Err(e)) | Err(e) => {
+                                let _ = abort_tx.send(true);
+                                return Err(e);
+                            }
                         }
-                        persist_bitmap(&bm_path, &bm);
-                        chunk_ok = true;
-                        break;
                     }
                     // Roll back progress from this failed chunk attempt before retrying.
                     if reported > 0 {
@@ -713,7 +920,15 @@ async fn download_parallel_ranges(
                             buf.len()
                         ))
                     });
-                    tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1))).await;
+                    if sleep_or_stop_or_abort(
+                        Duration::from_millis(250 * (attempt as u64 + 1)),
+                        &mut stop_rx,
+                        &mut abort_rx,
+                    )
+                    .await?
+                    {
+                        return Ok(());
+                    }
                 }
                 if !chunk_ok {
                     let _ = abort_tx.send(true);
@@ -746,9 +961,18 @@ async fn download_parallel_ranges(
     if let Some(e) = first_err {
         return Err(e);
     }
-    let mut f = file_lock.lock().await;
-    f.flush().map_err(|e| OpenFaceError::Io(e.to_string()))?;
-    Ok(())
+    let file_flush = Arc::clone(&shared_file);
+    tokio::task::spawn_blocking(move || file_flush.flush())
+        .await
+        .map_err(|e| OpenFaceError::Transfer(format!("fastfetch flush join error: {e}")))??;
+    let inline_sha = inline_hasher.and_then(|h| {
+        Arc::try_unwrap(h)
+            .ok()?
+            .into_inner()
+            .ok()?
+            .finalize_if_complete()
+    });
+    Ok(inline_sha)
 }
 
 /// Downloads a set of SHA-256-pinned model files into `staging_dir` using parallel HTTP Range
@@ -836,8 +1060,9 @@ pub async fn download_files_fastfetch_tuned(
                 if dt >= Duration::from_millis(150) || cur >= total_bytes {
                     let elapsed_ns = dt.as_nanos().max(50_000_000);
                     let delta_bytes = u128::from(cur.saturating_sub(last_b));
-                    let inst = u64::try_from(delta_bytes.saturating_mul(1_000_000_000) / elapsed_ns)
-                        .unwrap_or(u64::MAX);
+                    let inst =
+                        u64::try_from(delta_bytes.saturating_mul(1_000_000_000) / elapsed_ns)
+                            .unwrap_or(u64::MAX);
                     let next_bps = if ewma_bps == 0 {
                         inst
                     } else {
@@ -926,32 +1151,52 @@ pub async fn download_files_fastfetch_tuned(
                 |d| report(d),
             )
             .await
+            .map(Some)
         };
 
         // Fallback to single stream if a mirror claimed Accept-Ranges but failed range transfer.
-        if let Err(err) = dl_res {
-            if matches!(err, OpenFaceError::Stopped | OpenFaceError::InvalidMirror(_)) {
-                return Err(err);
+        let inline_sha = match dl_res {
+            Ok(sha) => sha,
+            Err(err) => {
+                if matches!(
+                    err,
+                    OpenFaceError::Stopped | OpenFaceError::InvalidMirror(_)
+                ) {
+                    return Err(err);
+                }
+                if use_parallel {
+                    let _ = fs::remove_file(&bm_path);
+                    downloaded.store(before_file, Ordering::Relaxed);
+                    let sha = download_single_stream(
+                        &probe.pinned_client,
+                        &probe.resolved_url,
+                        &part_path,
+                        spec.size,
+                        allow_loopback,
+                        stop,
+                        |d| report(d),
+                    )
+                    .await?;
+                    Some(sha)
+                } else {
+                    return Err(err);
+                }
             }
-            if use_parallel {
-                let _ = fs::remove_file(&bm_path);
-                downloaded.store(before_file, Ordering::Relaxed);
-                download_single_stream(
-                    &probe.pinned_client,
-                    &probe.resolved_url,
-                    &part_path,
-                    spec.size,
-                    allow_loopback,
-                    stop,
-                    |d| report(d),
-                )
-                .await?;
-            } else {
-                return Err(err);
-            }
-        }
+        };
 
-        let verified = verify_file_sha256(&part_path, spec.size, &spec.sha256)?;
+        let verified = if let Some(actual_sha) = inline_sha {
+            actual_sha.eq_ignore_ascii_case(&spec.sha256)
+                && verify_regular_file_size(&part_path, spec.size)?
+        } else {
+            let verify_path = part_path.clone();
+            let expected_size = spec.size;
+            let expected_sha = spec.sha256.clone();
+            tokio::task::spawn_blocking(move || {
+                verify_file_sha256(&verify_path, expected_size, &expected_sha)
+            })
+            .await
+            .map_err(|e| OpenFaceError::Transfer(format!("fastfetch verify join error: {e}")))??
+        };
         let _ = fs::remove_file(&bm_path);
         if !verified {
             let _ = fs::remove_file(&part_path);

@@ -182,14 +182,20 @@ mod enabled {
                 }
             }
             let deadline = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < deadline {
+            let mut backoff = Duration::from_millis(2);
+            loop {
                 if !self.is_alive() {
                     if let Some(ref j) = self.job {
                         j.disarm();
                     }
                     return true;
                 }
-                std::thread::sleep(Duration::from_millis(80));
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                std::thread::sleep(backoff.min(remaining));
+                backoff = (backoff * 2).min(Duration::from_millis(50));
             }
             let _ = self.child.kill();
             let exited = self.child.wait().is_ok() || !self.is_alive();
@@ -718,10 +724,13 @@ mod enabled {
 
         pub fn antseed_enforce_policy_teardown(&self, reason: &str) {
             let (sup, colony) = self.antseed_slot();
-            let (buyer_ok, seller_ok, gateway_ok) = {
+            let (had_proc, buyer_ok, seller_ok, gateway_ok) = {
                 let mut s = sup.lock().expect("antseed sup lock");
-                (s.buyer.stop(), s.seller.stop(), s.gateway.stop())
+                let had =
+                    s.buyer.proc.is_some() || s.seller.proc.is_some() || s.gateway.proc.is_some();
+                (had, s.buyer.stop(), s.seller.stop(), s.gateway.stop())
             };
+            let had_colony = colony.snapshot(false).phase != "idle";
             let colony_ok = colony.stop_and_confirm(&self.runtime_bridge().handle(), reason);
             if !buyer_ok || !seller_ok || !gateway_ok || !colony_ok {
                 let mut errs = Vec::new();
@@ -739,7 +748,9 @@ mod enabled {
                 }
                 sup.lock().expect("antseed sup lock").last_error = Some(errs.join("; "));
             }
-            let _ = self.antseed_sync_runtime_health(false);
+            if had_proc || had_colony || !buyer_ok || !seller_ok || !gateway_ok || !colony_ok {
+                let _ = self.antseed_sync_runtime_health(false);
+            }
         }
 
         pub fn antseed_colony_import_join(&self, raw_text: &str) -> Result<ColonyPlan, String> {
