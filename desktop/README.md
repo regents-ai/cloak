@@ -54,7 +54,9 @@ Check the outcome of each step independently. An Antseed offer can come from cac
 ### Quick Mac UI check
 
 From the repository root, build the offline driver once per edit and reuse it for each window size and interaction.
-This uses one compiler job, reuses the same local cache across checkouts and leaves the installed app alone.
+The driver uses one compiler job and leaves the installed app alone. It shares compiled dependencies across checkouts
+and rebuilds the changed parts of the desktop app. Each checkout gets its own executable in `desktop/target/pilot`.
+Stay in one checkout between edits when possible. Switching paths can make Cargo rebuild the workspace crates.
 
 ```bash
 pilot=$(desktop/scripts/build_macos_pilot.sh) || exit 1
@@ -63,12 +65,19 @@ proof=$(mktemp -d "${TMPDIR%/}/cloak-ui.XXXXXXXX")
 ```
 
 The first offline build needs the locked dependencies. If any are missing, run `(cd desktop && cargo fetch --locked)` once.
+To use an existing trusted driver cache, set `CARGO_BUILD_BUILD_DIR` to its root, the directory containing `debug/`.
+An explicit `CARGO_TARGET_DIR` still selects the output location and supplies the cache root unless set separately.
 Keep `--fixture-pilot` on each launch. For a manual walkthrough, use `"$pilot" --fixture-pilot` with a fresh temporary profile.
 Use the full Dev bundle for helpers, permissions, signing and upgrade checks.
 
 ### Verifying a beta change
 
-For an approved verification push, use `feat/gpui-verify`. Once the checks pass, fast-forward `beta` to that exact commit.
+For an approved verification push, use `feat/gpui-verify`. Each push runs the applicable checks and packaging commands.
+The first successful run stores each Rust job’s intermediate files as a GitHub Actions artifact for one day.
+Later pushes can reuse them on the same runner image with matching compilers and lockfiles.
+Cargo still checks changed sources. A missing or unreadable archive starts a fresh build.
+
+Once the checks pass, fast-forward `beta` to that exact commit.
 Each platform workflow links its own completed results for 24 hours. A new commit, a missing result or a manual rerun
 runs the corresponding checks in full. Avoid pushing a second candidate while the first one is running.
 
