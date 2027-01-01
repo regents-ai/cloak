@@ -72,6 +72,10 @@ debug = 0
 [profile.dev.package.cloak-cli]
 opt-level = 1
 
+# The core suite runs twice on Linux. Reuse optimized test code across runs.
+[profile.test.package.cloak-core]
+opt-level = 1
+
 [profile.release]
 lto = "thin"
 codegen-units = 16
