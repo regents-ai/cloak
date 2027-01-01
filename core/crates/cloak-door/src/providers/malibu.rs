@@ -1,7 +1,11 @@
 //! Malibu (`https://api.malibu.tech/v1`) Apple Silicon provider pool adapter.
 use std::collections::BTreeMap;
+use std::path::Path;
 use axum::http::StatusCode;
-use cloak_core::SecurityProfile;
+use cloak_core::{
+    SecurityProfile, check_malibu_model_ready, load_cached_malibu_pool_snapshot,
+    validate_explicit_malibu_model_id,
+};
 use serde_json::{Value, json};
 use crate::{error::DoorFailure, openai_compat::OpenAiCompatHooks};
 
@@ -18,6 +22,19 @@ impl Default for MalibuHooks {
     fn default() -> Self {
         Self { attribution_opt_in: false, security_profile: SecurityProfile::LocalOnly, conversation_id: None }
     }
+}
+
+/// Validates an outbound Malibu chat request against an explicit model ID and cached live pool
+/// state before any upstream POST (never silently mapping removed or unavailable SKUs to a paid
+/// alternative or static default).
+pub fn preflight_malibu_chat_model(data_dir: Option<&Path>, body: &Value) -> Result<(), DoorFailure> {
+    let model = validate_explicit_malibu_model_id(body.get("model").and_then(Value::as_str))
+        .map_err(|msg| DoorFailure::bad_request("chat_model_required", msg))?;
+    if let Some(snap) = data_dir.and_then(load_cached_malibu_pool_snapshot) {
+        check_malibu_model_ready(&snap, &model)
+            .map_err(|msg| DoorFailure::unavailable("malibu_model_unavailable", msg))?;
+    }
+    Ok(())
 }
 
 impl OpenAiCompatHooks for MalibuHooks {
@@ -43,18 +60,38 @@ impl OpenAiCompatHooks for MalibuHooks {
         }
         Ok(())
     }
-    fn normalize_models(&self, raw: Vec<u8>) -> Result<Vec<u8>, DoorFailure> { super::validate_models_json(raw, "Malibu", false) }
+    fn normalize_models(&self, raw: Vec<u8>) -> Result<Vec<u8>, DoorFailure> {
+        let validated = super::validate_models_json(raw, "Malibu", false)?;
+        let Ok(val) = serde_json::from_slice::<Value>(&validated) else {
+            return Ok(validated);
+        };
+        if val.get("data").and_then(Value::as_array).is_none() {
+            return Ok(validated);
+        }
+        // Only advertise models explicitly marked available:true in live /v1/models
+        // (excludes available:false and unknown-availability meta-aliases such as malibu/auto).
+        super::chat_models_only(&validated, |row| {
+            row.get("available").and_then(Value::as_bool) == Some(true)
+        })
+    }
     fn map_http_error(&self, status: u16, body: &[u8]) -> DoorFailure {
-        let is_quota = status == 429 && String::from_utf8_lossy(body).to_ascii_lowercase().contains("quota_exhausted");
+        let lower = String::from_utf8_lossy(body).to_ascii_lowercase();
+        let is_quota = status == 429 && lower.contains("quota_exhausted");
+        let is_slots_busy = status == 429 && lower.contains("plan_slots_busy");
         let (st, code, msg) = match status {
             401 | 403 => (StatusCode::UNAUTHORIZED, "malibu_unauthorized",
                 "Malibu rejected your API key (mp_...). Replace it in Cloud AI → Malibu."),
-            404 => (StatusCode::NOT_FOUND, "model_not_found", "Malibu has no ready Apple Silicon providers for this model right now."),
+            402 => (StatusCode::PAYMENT_REQUIRED, "malibu_insufficient_balance",
+                "Malibu account balance is insufficient for this model. Check your Malibu credits or plan entitlement."),
+            404 => (StatusCode::NOT_FOUND, "model_not_found",
+                "Malibu does not currently serve this model (it may be unavailable, removed, or require another plan)."),
+            429 if is_slots_busy => (StatusCode::TOO_MANY_REQUESTS, "malibu_plan_slots_busy",
+                "Malibu plan slots are busy right now. Honor Retry-After before retrying."),
             429 if is_quota => (StatusCode::TOO_MANY_REQUESTS, "malibu_quota_exhausted",
-                "Malibu daily free quota (1M tokens/day on GLM 5.3 Flash Uncensored) is exhausted. Wait for reset or switch providers."),
+                "Malibu quota or free allowance for this model is exhausted. Wait for reset, check your entitlement, or switch providers."),
             429 => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", "Malibu rate limit reached. Wait a moment before retrying."),
             503 => (StatusCode::SERVICE_UNAVAILABLE, "malibu_no_ready_host",
-                "No Malibu Apple Silicon hosts have a free slot right now. Retry shortly or switch providers."),
+                "No Malibu host has a free slot for this model right now. Retry shortly or switch providers."),
             _ => return DoorFailure::bad_gateway(
                 "malibu_upstream_error", "Malibu could not complete the request right now. Try again shortly.",
             ).with_detail(format!("Malibu returned HTTP {status}")),

@@ -903,7 +903,7 @@ impl DarkbloomViewInput<'_> {
         let handoff_detail = if self.dirty_fields.contains(&"Instant Handoff") && self.is_normal {
             "Save under Unsaved changes at the top, then refresh Local Servers."
         } else {
-            "Include Darkbloom when Cloak scans for local inference servers."
+            "Include Darkbloom's loopback endpoint in Local Servers (loopback alone does not verify downstream media routing)."
         };
         let serve_sub =
             "Controls Darkbloom serving state over 127.0.0.1 and local server discovery in Cloak.";

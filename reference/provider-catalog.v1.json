@@ -744,14 +744,14 @@
         "accountLinkage": "accountApiKey",
         "retentionPolicy": {
           "kind": "providerStandard",
-          "policySource": "https://get.malibu.tech/skill.md (Apple Silicon provider network; serving hosts read plaintext requests, relay-blind encryption is currently unavailable, weight hashes are verified but compute integrity proofs are unavailable)",
-          "checkedAt": "2026-12-13"
+          "policySource": "https://malibu.tech/api-reference/ (Serving hosts and coordinator read plaintext requests; weight-hash verification is model-specific, compute proofs and hardware TEE attestation are unsupported, and any provider-leg encryption covers coordinator-to-provider only)",
+          "checkedAt": "2026-12-31"
         },
         "plaintextAccess": "gatewayAndServingHost",
         "verificationStatus": "none",
         "paymentVisibility": {
           "accountBilled": {
-            "meteringDelayNote": "Malibu API key (mp_...); 1M free tokens/day on GLM 5.3 Flash Uncensored, no wallet required."
+            "meteringDelayNote": "Malibu API key (mp_...); free allowances depend on account entitlement and live model availability rather than static $0 pricing."
           }
         }
       }
@@ -1325,9 +1325,9 @@
         "executionLocation": "routedGatewayAndHost",
         "accountLinkage": "accountApiKey",
         "retentionPolicy": {
-          "kind": "zeroRetentionContract",
-          "policySource": "https://gray.ai/docs/privacy-security-authenticity (Gateway only. Sealed state up to 2h unless store:false.)",
-          "checkedAt": "2026-12-16"
+          "kind": "providerStandard",
+          "policySource": "https://gray.ai/blog/what-is-a-tee (Standard routes can retain encrypted conversation history in Gray Activity until workspace closure; verifiable confidential routes require explicit verifiable routing and still send plaintext to upstream model hosts.)",
+          "checkedAt": "2026-12-31"
         },
         "plaintextAccess": "servingHostOnly",
         "verificationStatus": "proofReceivedUnverified",
@@ -1813,11 +1813,7 @@
       ],
       "tools": true,
       "reasoning": false,
-      "pricing": {
-        "inputUsdPerMtok": 0.0,
-        "outputUsdPerMtok": 0.0,
-        "cachedInputUsdPerMtok": 0.0
-      },
+      "pricing": null,
       "modelStyle": "abliterated"
     },
     {

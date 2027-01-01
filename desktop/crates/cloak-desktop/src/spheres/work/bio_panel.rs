@@ -27,10 +27,12 @@ mod enabled {
     use cloak_core::science::{
         BioResearchRequest, COMPILED_SCIENCE_CONTRACTS, DisclosurePreview, EvidenceState,
         LEGAL_OWNERSHIP_WARNING, MOLECULE_PRIVATE_ENCRYPTED_LABEL, MoleculeLab, MoleculeRole,
-        OpenLabsProject, RIGHTS_INTERPRETATION_NOT_COMPUTED, ScienceController, ScienceError,
-        ScienceIdentityKind, ScienceOpKind, ScienceOpPhase, ScienceOperation,
+        OPENLABS_ORIGIN, OpenLabsProject, RIGHTS_INTERPRETATION_NOT_COMPUTED, ScienceController,
+        ScienceError, ScienceIdentityKind, ScienceOpKind, ScienceOpPhase, ScienceOperation,
         SciencePrivacyProfile, ScienceWorkspaceSnapshot, StagedSciencePayload,
-        validate_scientific_safety_request,
+        format_disclosure_summary, is_safe_bio_browser_url, openlabs_draft_has_active_op,
+        openlabs_draft_needs_destination_review, openlabs_op_is_verified,
+        validate_openlabs_browser_url, validate_scientific_safety_request,
     };
     use cloak_core::security_profile::SecurityProfile;
     use cloak_desktop_service::DesktopService;
@@ -177,21 +179,19 @@ mod enabled {
             Ok(())
         }
 
-        fn env<'a>(
-            &'a self,
-            check_alive: &'a (dyn Fn() -> BioResult<()> + Send + Sync),
-        ) -> BioRunEnv<'a> {
+        fn with_env<T>(&self, f: impl FnOnce(&BioRunEnv<'_>) -> BioResult<T>) -> BioResult<T> {
+            let check = || self.check();
             let tor_endpoint = self
                 .service
                 .discover_managed_tor_endpoint(self.posture.tor_available);
-            BioRunEnv {
+            f(&BioRunEnv {
                 data_dir: &self.dir,
                 posture: bio_posture(self.posture),
                 fixture_mode: self.service.is_fixture_mode(),
                 tor_endpoint,
                 tokio_handle: self.service.runtime_bridge().handle().clone(),
-                check_alive,
-            }
+                check_alive: &check,
+            })
         }
 
         fn controller(&self) -> BioResult<ScienceController> {
@@ -202,9 +202,7 @@ mod enabled {
         }
 
         pub(crate) fn read_workspace(&self) -> BioResult<BioLocalReadout> {
-            let check = || self.check();
-            let env = self.env(&check);
-            let data = bio_runner::read_science_workspace(&env)?;
+            let data = self.with_env(bio_runner::read_science_workspace)?;
             Ok(BioLocalReadout {
                 notebooks: data.notebooks,
                 hub_config: data.hub_config,
@@ -224,38 +222,16 @@ mod enabled {
             samples: u8,
             progress: smol::channel::Sender<String>,
         ) -> BioResult<Option<PathBuf>> {
-            let check = || self.check();
-            let env = self.env(&check);
-            bio_runner::run_bioemu2_pack(&env, action, input, samples, progress)
+            self.with_env(|env| bio_runner::run_bioemu2_pack(env, action, input, samples, progress))
         }
 
         fn create_studio_notebook(&self, path: &Path) -> BioResult<String> {
-            let check = || self.check();
-            let env = self.env(&check);
-            bio_runner::create_bioemu2_studio_notebook(&env, path)
+            self.with_env(|env| bio_runner::create_bioemu2_studio_notebook(env, path))
         }
     }
 
     fn scan_report(id: &str, p: &DisclosurePreview, cx: &App) -> Div {
-        let s = &p.leak_scan;
-        let status = if s.binary_unscanned {
-            "Binary content could not be scanned. Keep this file local."
-        } else if scan_clean(p) {
-            "No matches found. Review the contents before sharing."
-        } else {
-            "Remove flagged content and scan again."
-        };
-        let counts = format!(
-            "{} · {} · {} · {}",
-            cloak_ui_kit::Format::bytes(p.byte_len as u64),
-            cloak_ui_kit::Format::plural(s.secret_count, "secret", "secrets"),
-            cloak_ui_kit::Format::plural(s.pii_count, "personal detail", "personal details"),
-            cloak_ui_kit::Format::plural(
-                s.private_term_hits.len(),
-                "private term match",
-                "private term matches",
-            ),
-        );
+        let (status, counts, meta) = format_disclosure_summary(p);
         let sha = Ui::selectable_mono(
             format!("bio-sha-{id}"),
             format!("SHA-256  {}", p.payload_sha256),
@@ -265,18 +241,11 @@ mod enabled {
             .child(Ui::quiet(status, cx))
             .child(Ui::quiet(counts, cx))
             .child(sha);
-        if !s.private_term_hits.is_empty() {
-            let hits = s.private_term_hits.join(", ");
+        if !p.leak_scan.private_term_hits.is_empty() {
+            let hits = p.leak_scan.private_term_hits.join(", ");
             r = r.child(Ui::selectable_text(format!("bio-hits-{id}"), hits, cx));
         }
-        if let Some(m) = &p.metadata_scrubbed {
-            let msg = if let Some(w) = &m.warning {
-                w.clone()
-            } else if m.scrubbed {
-                format!("Removed metadata · {}", m.removed_fields.join(", "))
-            } else {
-                format!("No metadata removed · {}", m.format)
-            };
+        if let Some(msg) = meta {
             r = r.child(Ui::quiet(msg, cx));
         }
         r
@@ -478,8 +447,10 @@ mod enabled {
             url: String,
             cx: &Cx,
         ) -> Button {
-            let ok = |v: &Self, cx: &App| {
-                WorkPosture::from_session(v.session.read(cx)).is_online()
+            let safe_url = is_safe_bio_browser_url(&url);
+            let ok = move |v: &Self, cx: &App| {
+                safe_url
+                    && WorkPosture::from_session(v.session.read(cx)).is_online()
                     && v.local.bio.loaded().is_some_and(|r| !r.require_tor)
             };
             let dis = !ok(self, cx);
@@ -768,12 +739,9 @@ mod enabled {
                         == Some(&op.payload_sha256)
                         && vis
                 }
-                ScienceOpKind::StageOpenLabsPost => ro.snapshot.openlabs_drafts.iter().any(|d| {
-                    op.stage_id.as_ref() == Some(&d.draft_id)
-                        && d.frozen_sha256 == op.payload_sha256
-                        && d.ready_for_review
-                        && scan_clean(&d.disclosure)
-                }),
+                ScienceOpKind::StageOpenLabsPost => {
+                    openlabs_op_is_verified(op, &ro.snapshot.openlabs_drafts)
+                }
                 _ => true,
             }
         }
@@ -890,7 +858,7 @@ mod enabled {
                 COMPILED_SCIENCE_CONTRACTS.len()
             );
             let ops_sub = if data.operations.is_empty() {
-                "No operations yet".to_owned()
+                "No operations yet".into()
             } else {
                 op.clone()
             };
@@ -945,8 +913,8 @@ mod enabled {
                 let kind = pick(p.wasm_compatible, "WebAssembly", "Native Python");
                 let sub = format!(
                     "{} · {} · {kind} · {}",
-                    cloak_ui_kit::Format::plural(p.cell_count, "cell", "cells"),
-                    cloak_ui_kit::Format::bytes(p.byte_len as u64),
+                    Format::plural(p.cell_count, "cell", "cells"),
+                    Format::bytes(p.byte_len as u64),
                     p.wasm_note
                 );
                 page = page.section_sub("bio-template-preview", p.title.clone(), sub, cx);
@@ -962,16 +930,14 @@ mod enabled {
             let mut tpls = Vec::new();
             for t in notebook_template_catalog() {
                 if let Some(k) = NotebookTemplateKind::parse(&t.id) {
-                    let pr_id = format!("bio-preview-tpl-{}", t.id);
-                    let st_id = format!("bio-stage-tpl-{}", t.id);
                     let pr = self.bio_ghost(
-                        pr_id,
+                        format!("bio-preview-tpl-{}", t.id),
                         "Preview",
                         move |v, _, cx| v.preview_bio_template(k, cx),
                         cx,
                     );
                     let st = self.bio_ghost(
-                        st_id,
+                        format!("bio-stage-tpl-{}", t.id),
                         "Stage Notebook",
                         move |v, _, cx| v.stage_bio_template_notebook(k, cx),
                         cx,
@@ -986,12 +952,11 @@ mod enabled {
             }
             for doc in &ro.notebooks {
                 let id = doc.document_id.clone();
-                let oid = format!("bio-open-{id}");
                 let open = self.bio_ghost(
-                    oid,
+                    format!("bio-open-{id}"),
                     "Open in Notebooks",
                     move |v, w, cx| {
-                        v.bio_navigate(LocalSubRoute::Notebooks, Some(id.clone()), w, cx);
+                        v.bio_navigate(LocalSubRoute::Notebooks, Some(id.clone()), w, cx)
                     },
                     cx,
                 );
@@ -1061,7 +1026,10 @@ mod enabled {
             }
             for p in projs {
                 let pid = format!("bio-project-{}", p.project_id);
-                let link = self.bio_browser(pid, "Open openlabs.bio", p.browser_url.clone(), cx);
+                let url = validate_openlabs_browser_url(&p.browser_url)
+                    .map(|u| u.to_string())
+                    .unwrap_or_default();
+                let link = self.bio_browser(pid, "Open openlabs.bio.xyz", url, cx);
                 let sub = format!("{} · {} citations", p.hypothesis_summary, p.citation_count);
                 page = page.sub(p.title.clone(), sub, link, cx);
             }
@@ -1172,34 +1140,45 @@ mod enabled {
             }
             for d in &data.openlabs_drafts {
                 let id = d.draft_id.clone();
+                let legacy = openlabs_draft_needs_destination_review(d);
+                let sub = pick(
+                    legacy,
+                    "Legacy origin — confirm https://openlabs.bio.xyz",
+                    "OpenLabs draft · https://openlabs.bio.xyz",
+                );
                 page = page
-                    .section_sub(
-                        format!("bio-post-{id}"),
-                        d.title.clone(),
-                        "OpenLabs draft · Local copy",
-                        cx,
-                    )
+                    .section_sub(format!("bio-post-{id}"), d.title.clone(), sub, cx)
                     .row(scan_report(&id, &d.disclosure, cx));
                 if d.ready_for_review && scan_clean(&d.disclosure) {
-                    let queued = data.operations.iter().any(|op| {
-                        op.stage_id.as_ref() == Some(&id)
-                            && !matches!(
-                                op.phase,
-                                ScienceOpPhase::Cancelled | ScienceOpPhase::Failed
-                            )
-                    });
+                    let queued = !legacy && openlabs_draft_has_active_op(&id, &data.operations);
                     let (qid, pid) = (id.clone(), format!("bio-propose-{id}"));
+                    let lbl = pick(legacy, "Confirm openlabs.bio.xyz", "Queue Review Op");
                     let qbtn = self.sci_btn(
                         pid,
-                        "Queue Review Op",
+                        lbl,
                         queued,
-                        move |c| c.propose_openlabs_post(&qid, None),
+                        move |c| {
+                            if legacy {
+                                c.review_openlabs_draft_destination(&qid).map(|_| ())
+                            } else {
+                                c.propose_openlabs_post(&qid, None).map(|_| ())
+                            }
+                        },
                         cx,
                     );
-                    let did = format!("bio-draft-{id}");
-                    page = page.selectable(did, "Draft body", d.body.clone(), false, qbtn, cx);
-                    if queued {
-                        page = pnote(page, "Review this draft in Funding & IP.", cx);
+                    page = page.selectable(
+                        format!("bio-draft-{id}"),
+                        "Draft body",
+                        d.body.clone(),
+                        false,
+                        qbtn,
+                        cx,
+                    );
+                    if let Some(note) = legacy
+                        .then_some("Frozen content and SHA-256 stay intact; confirm destination before queueing.")
+                        .or_else(|| queued.then_some("Review this draft in Funding & IP."))
+                    {
+                        page = pnote(page, note, cx);
                     }
                 }
             }
@@ -1626,6 +1605,19 @@ mod enabled {
                         )
                         .primary();
                     bar = bar.primary(ab);
+                }
+            }
+            if op.phase == Approved && op.kind == ScienceOpKind::StageOpenLabsPost {
+                if self.can_review_disclosure(op) {
+                    let u = OPENLABS_ORIGIN.into();
+                    bar = bar.secondary(self.bio_browser(
+                        format!("bio-ol-open-{id}"),
+                        "Open openlabs.bio.xyz",
+                        u,
+                        cx,
+                    ));
+                } else {
+                    notes.push("Legacy approval predates https://openlabs.bio.xyz; update the draft and re-approve.");
                 }
             }
             if matches!(

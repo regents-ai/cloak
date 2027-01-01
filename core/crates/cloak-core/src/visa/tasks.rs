@@ -1,7 +1,8 @@
 //! Only Visa's screened list can supply a submission. A native preview is never a listing.
 //! Every free submission is revalidated against live `PolicyEpochStore` and `ApprovalBindingV3`.
+use super::campaigns::valid_public_task_url;
 use super::mcp;
-use super::runtime::{Account, Client, Response, owner_link, protocol_error};
+use super::runtime::{Account, Client, Response, checklist_lines, owner_link, protocol_error};
 use super::{Brief, Command, Request, change_in, invalid, key, live_policy_snapshot, text_scan_clean};
 use crate::agent_home::PolicySnapshot;
 use crate::app_platform::guard_untrusted_text;
@@ -24,6 +25,12 @@ pub(crate) struct Listing {
     pub deposit: Option<u64>,
     pub fee_cap: Option<u64>,
     pub visibility: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub places_left: Option<u64>,
+    #[serde(default)]
+    pub task_url: Option<String>,
     pub verified_worker: bool,
     pub terms: String,
     pub eligible: bool,
@@ -57,8 +64,13 @@ fn listing(item: &Value, tap: bool) -> io::Result<Listing> {
         && (item["stake_micros"].is_null() || micros == Some(0))
         && (item["stake_bps"].is_null() || item["stake_bps"] == 0);
     let deposit = if free { Some(0) } else { micros.or(stake).filter(|&v| v > 0) };
+    let mode = item["mode"].as_str().map(str::to_owned);
+    let places_left = item["places_left"].as_u64();
+    let task_url = valid_public_task_url(item["task_url"].as_str());
     let flagged = !guard_untrusted_text(&format!("{title}\n{description}"), super::MAX_DRAFT, &[], &[]).allowed;
-    let eligible = tap && free && item["mode"] == "bounty" && item["status"] == "open"
+    let mode_ok = matches!(mode.as_deref(), Some("bounty" | "campaign"));
+    let spots_ok = mode.as_deref() != Some("campaign") || places_left != Some(0);
+    let eligible = tap && free && mode_ok && spots_ok && item["status"] == "open"
         && item.get("next_step").is_none_or(|s| s == "submit")
         && item["submission_window_open"] != false && item["legal_acceptance_required"] != true
         && item["screened"] != false && !flagged && !description.trim().is_empty()
@@ -77,6 +89,9 @@ fn listing(item: &Value, tap: bool) -> io::Result<Listing> {
         deposit,
         fee_cap: eligible.then_some(0),
         visibility: item["visibility"].as_str().map(str::to_owned),
+        mode,
+        places_left,
+        task_url,
         verified_worker: tap || item["require_verified"] == "tap:identity:verified"
             || item["verified_by"].as_array().is_some_and(|a| !a.is_empty()),
         terms,
@@ -142,6 +157,10 @@ pub(crate) struct Submission {
     pub title: String,
     pub updated: i64,
     pub outcome: Outcome,
+    #[serde(default)]
+    pub settle_op: Option<Uuid>,
+    #[serde(default)]
+    pub settled: bool,
     agent: String,
     wallet: String,
     revision: u64,
@@ -151,7 +170,7 @@ pub(crate) struct Submission {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Outcome { Unknown, Waiting, Submitted, Declined }
+pub enum Outcome { Unknown, Waiting, Submitted, Declined }
 
 #[derive(Serialize)]
 pub(crate) struct SubmissionSummary {
@@ -186,6 +205,49 @@ pub(crate) fn native_route(dir: &Path, kind: OpKind, chain: u64, id: Option<&str
         return Err(TaskmarketError::InvalidState("Check this task in Work → Visa before continuing.".into()));
     }
     Ok(())
+}
+
+pub(crate) fn extract_action_props<'a>(
+    guide: &'a Value,
+    action: &str,
+) -> Option<&'a serde_json::Map<String, Value>> {
+    guide.pointer("/catalogue/actions").or_else(|| guide.pointer("/guide/actions"))
+        .or(guide.get("actions")).and_then(Value::as_array)
+        .and_then(|list| list.iter().find(|a| a["action"] == action))
+        .and_then(|a| a.get("input").or(a.get("inputSchema")).or(a.get("input_schema")))
+        .and_then(|s| s["properties"].as_object())
+}
+
+pub(crate) struct VisaBindingSpec<'a> {
+    pub(crate) op_kind: &'a str,
+    pub(crate) stage: ApprovalStage,
+    pub(crate) destination: &'a str,
+    pub(crate) payload_digest: &'a str,
+    pub(crate) max_cost_micro_usd: u64,
+    pub(crate) currency: &'a str,
+}
+
+/// Revalidates an exact `ApprovalBindingV3` for any Visa write operation against live `PolicyEpochStore`.
+pub(crate) fn revalidate_visa_binding(
+    data_dir: &Path, request: &Request, spec: &VisaBindingSpec<'_>,
+) -> io::Result<()> {
+    let live_policy = live_policy_snapshot(data_dir, request.profile, request.offline);
+    if request.expected_policy_epoch.is_some_and(|exp| live_policy.policy_epoch > 0 && exp != live_policy.policy_epoch) {
+        return Err(invalid("Security posture changed after review. Reload local records and confirm again."));
+    }
+    let now = Utc::now();
+    let mut exec_binding = mint_pending_approval_binding(ApprovalBindingDraft {
+        approval_id: Uuid::new_v4(), operation_kind: spec.op_kind, stage: spec.stage, destination: spec.destination,
+        artifact_or_args_sha256: spec.payload_digest, max_cost_micro_usd: spec.max_cost_micro_usd, currency: spec.currency,
+        expires_at: now + Duration::minutes(5), policy_epoch: live_policy.policy_epoch,
+        posture_hash: &live_policy.posture_hash,
+    });
+    exec_binding.approving_device_id = "local-owner-session".into();
+    verify_approval_binding_for_execution(&exec_binding, &ExecutionRevalidationInput {
+        live_policy: &live_policy, expected_operation_kind: spec.op_kind, expected_stage: spec.stage,
+        expected_destination: spec.destination, live_artifact_or_args_sha256: spec.payload_digest,
+        actual_cost_micro_usd: spec.max_cost_micro_usd, expected_currency: spec.currency, now,
+    }).map_err(|_| invalid("Could not verify live approval binding for this Visa action."))
 }
 
 fn verify_free_binding(
@@ -298,6 +360,7 @@ fn reserve(
                     project: project.clone(), task: task.id.clone(), title: task.title.clone(), id: Uuid::new_v4(),
                     agent: account.agent.clone(), wallet: account.wallet.clone(), revision: draft.revision,
                     terms: listing.terms.clone(), digest, updated: now, outcome: Outcome::Unknown,
+                    settle_op: None, settled: false,
                 };
                 j.submissions.push(op.clone());
                 op
@@ -328,11 +391,7 @@ pub(crate) async fn worker(
             return Err(invalid("Visa has not confirmed the production directory and wallet for this agent."));
         }
         let guide = client.tool("discover", json!({"guide": "taskmarket", "agent": agent})).await?;
-        let props = guide.pointer("/catalogue/actions").or_else(|| guide.pointer("/guide/actions"))
-            .or(guide.get("actions")).and_then(Value::as_array)
-            .and_then(|list| list.iter().find(|a| a["action"] == "submit"))
-            .and_then(|a| a.get("input").or(a.get("inputSchema")).or(a.get("input_schema")))
-            .and_then(|s| s["properties"].as_object())
+        let props = extract_action_props(&guide, "submit")
             .ok_or_else(|| invalid("Visa did not confirm the submission format."))?;
         if !props.contains_key("max") || !props.contains_key("task_id") || props["max"]["type"].as_str() != Some("string") {
             return Err(invalid("Visa did not confirm a zero fee limit."));
@@ -386,6 +445,62 @@ pub(crate) async fn worker(
     }
     Ok(Response {
         link: (outcome == Outcome::Waiting).then(|| owner_link(answer).or_else(|| owner_link(envelope))).flatten(),
+        checklist: checklist_lines(answer).or_else(|| checklist_lines(envelope)).unwrap_or_default(),
+        retry_after_seconds: answer["retry_after_seconds"].as_u64().or(envelope["retry_after_seconds"].as_u64()),
+        message: answer["say"].as_str().or(envelope["say"].as_str()).map(str::to_owned),
+        ..Response::default()
+    })
+}
+
+/// Settles an overdue submitted task after its review window elapses (`act` -> `settle`, 0 OUSD).
+pub(crate) async fn settle_task(
+    data_dir: &Path, client: &mut Client<'_>, request: &Request, account: &Account,
+) -> io::Result<Response> {
+    let project = key(request.project);
+    let sub_id = request.operation.ok_or_else(|| invalid("Choose a submitted task to settle."))?;
+    let (task_id, settle_op) = change_in(data_dir, true, |j| {
+        let sub = j.submissions.iter_mut()
+            .find(|s| s.id == sub_id && s.project == project && s.agent == account.agent && s.wallet == account.wallet)
+            .ok_or_else(|| invalid("Reconnect the original Visa agent to settle this task."))?;
+        if sub.outcome != Outcome::Submitted {
+            return Err(invalid("Only submitted tasks can collect an overdue reward."));
+        }
+        let op = *sub.settle_op.get_or_insert_with(Uuid::new_v4);
+        sub.updated = Utc::now().timestamp();
+        Ok((sub.task.clone(), op))
+    })?;
+    let args = json!({"task_id": task_id});
+    let digest = crate::jcs::sha256_prefixed_jcs(&("settle", &args)).map_err(|_| protocol_error())?;
+    let destination = format!("visa:taskmarket:settle:{task_id}");
+    revalidate_visa_binding(
+        data_dir, request, &VisaBindingSpec {
+            op_kind: "visa.settle_task", stage: ApprovalStage::Execute, destination: &destination,
+            payload_digest: &digest, max_cost_micro_usd: 0, currency: "OUSD",
+        },
+    )?;
+    client.require_tool("act")?;
+    let envelope = client.tool("act", json!({
+        "agent": account.agent, "service": "taskmarket", "action": "settle",
+        "idempotency_key": settle_op, "args": args,
+    })).await?;
+    let ans = envelope.get("operation").filter(|o| o.is_object()).unwrap_or(&envelope);
+    let res = ans.get("result").unwrap_or(ans);
+    let waiting = ans["next"] == "call_again" && ans["turn"] == "owner";
+    let settled = res["status"] == "settled" || (ans["turn"] == "done" && ans["code"].is_null());
+    let _ = change_in(data_dir, true, |j| {
+        if let Some(sub) = j.submissions.iter_mut().find(|s| s.id == sub_id) {
+            if settled { sub.settled = true; }
+            sub.updated = Utc::now().timestamp();
+        }
+        if settled { j.record(&project, "Overdue task reward settled"); }
+        Ok(())
+    });
+    Ok(Response {
+        link: waiting.then(|| owner_link(ans).or_else(|| owner_link(&envelope))).flatten(),
+        checklist: checklist_lines(ans).or_else(|| checklist_lines(&envelope)).unwrap_or_default(),
+        retry_after_seconds: ans["retry_after_seconds"].as_u64().or(envelope["retry_after_seconds"].as_u64()),
+        message: ans["say"].as_str().or(envelope["say"].as_str())
+            .or(ans["message"].as_str()).or(envelope["message"].as_str()).map(str::to_owned),
         ..Response::default()
     })
 }
@@ -455,6 +570,8 @@ mod tests {
                 title: "Test".into(),
                 updated: Utc::now().timestamp(),
                 outcome: Outcome::Waiting,
+                settle_op: None,
+                settled: false,
                 agent: "agent-1".into(),
                 wallet: "0x1111111111111111111111111111111111111111".into(),
                 revision: 1,
@@ -501,6 +618,7 @@ mod tests {
             files: None,
             query: None,
             disclosure: None,
+            extra: None,
         };
         assert!(
             revalidate_free_submission_v3(dir.path(), &req, "t-1", 1, &digest, &digest, &digest)

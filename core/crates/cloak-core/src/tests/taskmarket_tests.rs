@@ -106,6 +106,24 @@ async fn spawn_strict_mock(
         ).route(
             "/r2-upload/{id}", put(|State(st): State<Arc<Mutex<StrictMockState>>>, AxPath(id): AxPath<String>, body: axum::body::Bytes| async move { st.lock() .unwrap() .uploaded_bytes .insert(id, body.to_vec()); StatusCode::OK },),
         ).route(
+            "/api/tasks/{id}/submissions/finish-upload",
+            post(|AxPath(id): AxPath<String>, Json(body): Json<Value>| async move {
+                let Some(expires_at) = body["expiresAt"].as_u64() else {
+                    return (StatusCode::BAD_REQUEST, Json(json!({"code": "invalid_expires_at"}))).into_response();
+                };
+                let worker = body["workerAddress"].as_str().unwrap_or("");
+                let sig = body["signature"].as_str().unwrap_or("");
+                let expected = canonical_upload_sign_message(&id, expires_at);
+                if !matches!(recover_eip191_address(&expected, sig), Ok(addr) if addr.eq_ignore_ascii_case(worker)) {
+                    return (StatusCode::BAD_REQUEST, Json(json!({"code": "invalid_signature"}))).into_response();
+                }
+                let key = body["artifactKey"].as_str().unwrap_or("");
+                if key.is_empty() {
+                    return (StatusCode::BAD_REQUEST, Json(json!({"code": "missing_artifact_key"}))).into_response();
+                }
+                (StatusCode::OK, Json(json!({ "status": "checked", "artifactKey": key }))).into_response()
+            }),
+        ).route(
             "/api/tasks/{id}/submissions/from-keys",
             post(
                 |State(st): State<Arc<Mutex<StrictMockState>>>,

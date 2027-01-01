@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashSet}; use std::net::SocketAddr; use std::path::{Path, PathBuf}; use std::process::Stdio; use std::sync::{Arc, LazyLock, Mutex}; use std::time::{Duration, Instant};
 use axum::http::StatusCode; use cloak_core::{ BOUNDLESS_X402_API_ORIGIN, CloakConfig, DoorRoute, build_boundless_x402_headers,
     is_allowed_boundless_x402_url, EncryptedCredentialStore, SURPLUS_API_ORIGIN, SURPLUS_BASE_USDC,
-    SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, SURPLUS_ROUTE_PROBE_MAX_MICRO_USD, SURPLUS_ROUTE_PROBE_MAX_TOKENS, SURPLUS_UPTO_PERMIT2_PROXY, SpendPolicy, SurplusCatalogModel,
-    SurplusEip3009Transfer, SurplusPaymentGuard, SurplusPaymentScheme, SurplusPermit2Transfer,
+    SURPLUS_CATALOG_MAX_AGE_SECS, SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, SURPLUS_ROUTE_PROBE_MAX_MICRO_USD,
+    SURPLUS_ROUTE_PROBE_MAX_TOKENS, SURPLUS_UPTO_PERMIT2_PROXY, SecurityProfile, SpendPolicy, SurplusCatalogModel,
+    SurplusChatPolicy, SurplusEip3009Transfer, SurplusPaymentGuard, SurplusPaymentScheme, SurplusPermit2Transfer,
     SurplusPrivacyLevel, SurplusProviderCatalog, SurplusRouteObjective, SurplusRouteProbeResult,
     SurplusTurnReceipt, SurplusUpstreamProvider, SurplusX402Terms, VeniceAccountStatus, VenicePays,
     WalletKind, WalletSigningKey, build_surplus_chat_headers, decimal_uint256_from_bytes, encode_exact_payment_signature_header, encode_permit2_payment_signature_header,
@@ -414,7 +415,20 @@ fn parse_stopped_failure(service: DoorRoute, val: &Value, use_tor: bool) -> Door
         ("status", Some(401)) => (StatusCode::UNAUTHORIZED, unauthorized, key_words),
         ("status", Some(402)) => (StatusCode::PAYMENT_REQUIRED, "insufficient_funds", format!("Your {n} account has no credit for this. Add credit with {n}, then try again.")),
         ("status", Some(404)) => (StatusCode::NOT_FOUND, "model_not_found", format!("{n} doesn't serve this model now. Pick another model.")),
-        ("status", Some(412 | 503)) if phala => (StatusCode::SERVICE_UNAVAILABLE, "phala_no_verified_host", "Phala has no verified, no-retention host for this model right now. Pick another model or try again.".to_string()),
+        ("status", Some(412)) if phala => (
+            StatusCode::PRECONDITION_FAILED,
+            "phala_pinned_instance_invalid",
+            "Phala's pinned verified instance failed or expired attestation (412). \
+             Start a fresh verified session or pick another model."
+                .to_string(),
+        ),
+        ("status", Some(503)) if phala => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "phala_no_verified_host",
+            "Phala has no verified, no-retention host for this model right now (503). \
+             Pick another model or try again."
+                .to_string(),
+        ),
         ("status", Some(429)) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", format!("{n} is limiting your account. Wait, then send again.")),
         ("status", Some(403)) if use_tor => (StatusCode::BAD_GATEWAY, upstream, format!("{n} or its firewall turned this Tor exit away. Try again for a fresh Tor exit, check your key in Private Cloud, or {tor_off}.")),
         ("status", Some(403)) => (StatusCode::BAD_GATEWAY, upstream, key_words),
@@ -489,6 +503,16 @@ pub fn parse_phala_ask_answer(val: &Value, use_tor: bool) -> Result<PhalaComplet
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct VeniceKeyCreditBalance { pub usd: Option<f64>, pub diem: Option<f64>,
     pub bundled_credits: Option<f64>, pub can_spend: bool, pub next_epoch_begins: Option<String>, pub key_expiration: Option<String>, pub rate_limits: Vec<VeniceModelRateLimit>,
     pub checked_at: String, pub via_tor: bool, }
+#[derive(Debug, Clone, Copy)]
+pub struct VeniceDispatchCheck<'a> {
+    pub api_key: Option<&'a str>,
+    pub model_id: &'a str,
+    pub all_tiers: bool,
+    pub expected_tier: Option<&'a str>,
+    pub spend_policy: Option<&'a SpendPolicy>,
+    pub body_bytes: usize,
+    pub max_output_tokens: u64,
+}
 #[derive(Clone)] pub struct VeniceClient { sender: Arc<SenderSidecarClient>, identity: String, via_tor: bool }
 impl VeniceClient {
     pub fn new(sender: Arc<SenderSidecarClient>, identity: impl Into<String>, via_tor: bool) -> Self { Self { sender, identity: identity.into(), via_tor } }
@@ -512,7 +536,66 @@ impl VeniceClient {
     pub async fn fetch_account_status(&self, api_key: &str) -> Result<VeniceAccountStatus, DoorFailure> {
         let bytes = self.whole(self.ask("GET", "api_keys/rate_limits", Some(api_key), None).await?).await?;
         VeniceAccountStatus::parse_rate_limits_body(&bytes, self.via_tor).ok_or_else(DoorFailure::invalid_upstream) }
-    pub async fn fetch_text_models(&self) -> Result<Vec<u8>, DoorFailure> { self.whole(self.ask("GET", "models?type=text", None, None).await?).await }
+    pub async fn fetch_text_models_for(&self, api_key: Option<&str>) -> Result<Vec<u8>, DoorFailure> {
+        self.whole(self.ask("GET", "models?type=text", api_key, None).await?).await
+    }
+    pub async fn fetch_text_models(&self) -> Result<Vec<u8>, DoorFailure> {
+        self.fetch_text_models_for(None).await
+    }
+    /// Refreshes Venice's live text model catalog and validates exact model availability,
+    /// privacy tier (`Private` contractual ZDR vs `Anonymized`), finite USD pricing, and spend
+    /// policy per-call cap before any paid chat dispatch or wallet signature.
+    pub async fn verify_chat_before_dispatch(
+        &self,
+        api_key: Option<&str>,
+        model_id: &str,
+        settings: &CloudRouteSettings,
+        body_bytes: usize,
+    ) -> Result<VeniceCatalogModel, DoorFailure> {
+        self.verify_model_before_dispatch(VeniceDispatchCheck {
+            api_key,
+            model_id,
+            all_tiers: settings.venice_all_tiers,
+            expected_tier: None,
+            spend_policy: Some(&settings.spend_policy),
+            body_bytes,
+            max_output_tokens: 4_096,
+        })
+        .await
+    }
+    pub async fn verify_model_before_dispatch(
+        &self,
+        check: VeniceDispatchCheck<'_>,
+    ) -> Result<VeniceCatalogModel, DoorFailure> {
+        let raw = self.fetch_text_models_for(check.api_key).await?;
+        let models = parse_venice_text_catalog(&raw)?;
+        let spec = validate_venice_model_admission(
+            &models,
+            check.model_id,
+            check.all_tiers,
+            check.expected_tier,
+            None,
+            None,
+        )?;
+        if let Some(policy) = check.spend_policy.filter(|p| p.enabled) {
+            let est_in_tokens = (check.body_bytes as u64).div_ceil(3).max(1);
+            let est_out_tokens = check.max_output_tokens.max(64);
+            let est_micro = ((est_in_tokens as f64) * spec.input_usd_per_mtok
+                + (est_out_tokens as f64) * spec.output_usd_per_mtok)
+                .ceil() as u64;
+            if est_micro > policy.per_call_limit_micro_usd {
+                return Err(DoorFailure::new(
+                    StatusCode::PAYMENT_REQUIRED,
+                    "budget_limit_exceeded",
+                    format!(
+                        "Venice live price for '{}' (${:.4}/M in, ${:.4}/M out) exceeds per-call spend cap. Review cap before sending.",
+                        spec.id, spec.input_usd_per_mtok, spec.output_usd_per_mtok
+                    ),
+                ));
+            }
+        }
+        Ok(spec.clone())
+    }
     pub async fn chat_completions(&self, api_key: &str, openai_body: &[u8]) -> Result<Vec<u8>, DoorFailure> {
         self.whole(self.ask("POST", "chat/completions", Some(api_key), Some(openai_body)).await?).await }
     pub async fn stream_chat_completions(&self, api_key: &str, model: &str, openai_body: &[u8], on_text: impl FnMut(&str)) -> Result<StreamedReply, DoorFailure> {
@@ -677,7 +760,7 @@ impl SurplusClient {
         let (st, _, body) = self.sender.surplus_whole(&self.identity, "GET", &format!("{SURPLUS_API_ORIGIN}/api/providers"), hdrs, None).await.map_err(|s| self.map_send_err(s))?;
         if !(200..300).contains(&st) {
             return Err(DoorFailure::new(StatusCode::BAD_GATEWAY, "surplus_providers_failed", format!("Surplus returned HTTP {st} while listing providers."))); }
-        Ok(parse_surplus_providers(&body)) }
+        parse_surplus_providers(&body) }
     #[allow(clippy::too_many_arguments)] async fn send_inference_stream<F: FnMut(SurplusPaymentGuard) -> Result<(), String>>(
         &self, openai_body: &[u8], stream: bool, require_zdr: bool, privacy_level: SurplusPrivacyLevel, route_objective: SurplusRouteObjective,
         min_discount_pct: Option<u8>, provider_pin: Option<&str>, api_key: Option<&str>, wallet: Option<(&str, &WalletSigningKey)>, max_turn_micro_usd: u64,
@@ -689,6 +772,62 @@ impl SurplusClient {
             .map_err(|e| DoorFailure::new(StatusCode::BAD_REQUEST, "surplus_invalid_route", e.to_string()))?;
         let url = format!("{SURPLUS_API_ORIGIN}{path}");
         is_allowed_surplus_url(&url).map_err(|e| DoorFailure::new(StatusCode::FORBIDDEN, "surplus_url_blocked", e.to_string()))?;
+        let needs_protected_preflight = require_zdr || privacy_level != SurplusPrivacyLevel::Default;
+        if needs_protected_preflight {
+            let parsed_req: Value = serde_json::from_slice(openai_body)
+                .map_err(|_| DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", "Body must be JSON."))?;
+            if parsed_req.get("store").is_some_and(|v| v == true) {
+                return Err(DoorFailure::bad_request(
+                    "surplus_zdr_incompatible_store",
+                    "Surplus Zero Retention cannot be used with store: true.",
+                ));
+            }
+            let model_str = parsed_req
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| DoorFailure::bad_request("chat_model_required", "Choose a Surplus model first."))?;
+            let providers = self.fetch_providers().await.map_err(|_| {
+                DoorFailure::unavailable(
+                    "surplus_zdr_unavailable",
+                    concat!(
+                        "Could not verify fresh Surplus Zero Retention availability for this model. ",
+                        "Blocked before sending without downgrading to standard routing."
+                    ),
+                )
+            })?;
+            let pin_vec = provider_pin
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| vec![s.to_string()]);
+            let policy = SurplusChatPolicy {
+                model: model_str.to_string(),
+                privacy_level,
+                require_zdr,
+                trusted_only: true,
+                route_objective,
+                min_discount_pct,
+                provider_pin: pin_vec,
+            };
+            let now_unix = chrono::Utc::now().timestamp().max(0) as u64;
+            policy
+                .validate_fresh(
+                    SecurityProfile::PrivateCloud,
+                    Some(&providers),
+                    now_unix,
+                    SURPLUS_CATALOG_MAX_AGE_SECS,
+                )
+                .map_err(|_| {
+                    DoorFailure::unavailable(
+                        "surplus_zdr_unavailable",
+                        format!(
+                            "Surplus does not confirm model-specific Zero Retention for '{model_str}' right now. \
+                             Blocked before sending without falling back to standard routing."
+                        ),
+                    )
+                })?;
+        }
         let enriched = inject_surplus_body_policy(openai_body, privacy_level, provider_pin, Some(stream))?;
         let mut init_hdrs = build_surplus_chat_headers(require_zdr, route_objective, min_discount_pct, api_key, None);
         if stream { init_hdrs.insert("accept".into(), "text/event-stream, application/json".into()); }
@@ -861,48 +1000,303 @@ fn parse_surplus_catalog(models_body: &[u8], markets: Option<&Value>) -> Vec<Sur
             list_input_usd_per_mtok: list_in, list_output_usd_per_mtok: list_out,
             surplus_input_usd_per_mtok: f64_of(m.and_then(|m| m.get("surplus_input_usd_per_mtok"))).or(list_in),
             surplus_output_usd_per_mtok: f64_of(m.and_then(|m| m.get("surplus_output_usd_per_mtok"))).or(list_out), discount_pct: f64_of(m.and_then(|m| m.get("discount_pct"))),
-            zdr_supported: item.get("zdr").or_else(|| m.and_then(|m| m.get("zdr"))).and_then(Value::as_bool).unwrap_or(true),
+            zdr_supported: item.get("zdr").or_else(|| m.and_then(|m| m.get("zdr"))).and_then(Value::as_bool)
+                .unwrap_or_else(|| m.and_then(|m| m.get("best_zdr_offer_discount_pct")).is_some_and(|v| !v.is_null())),
             min_privacy: item.get("min_privacy").or_else(|| m.and_then(|m| m.get("min_privacy"))).and_then(Value::as_str).map(str::to_string),
             context_length: item.get("context_length").and_then(Value::as_u64), id, }) }).collect() }
-fn parse_surplus_providers(body: &[u8]) -> SurplusProviderCatalog { let Ok(root) = serde_json::from_slice::<Value>(body) else { return SurplusProviderCatalog::default(); };
-    let providers: Vec<SurplusUpstreamProvider> = root.get("providers").or_else(|| root.get("data")).or(Some(&root))
-        .and_then(Value::as_array).into_iter().flatten().filter_map(|i| { let id = i.get("id").and_then(Value::as_str)?; Some(SurplusUpstreamProvider { id: id.into(),
-                name: i.get("name").and_then(Value::as_str).unwrap_or(id).into(), trusted: i.get("trusted").and_then(Value::as_bool).unwrap_or(false),
-                zdr: i.get("zdr").and_then(Value::as_bool).unwrap_or(false),
-                privacy_level: i.get("privacy_level").or_else(|| i.get("privacyLevel")).and_then(Value::as_str).map(str::to_string), }) }).collect();
-    let zdr_any = providers.iter().any(|p| p.zdr); let priv_any = providers.iter().any(|p| p.privacy_level.is_some()); SurplusProviderCatalog {
-        zdr_routing_available: root.get("zdr_routing_available").and_then(Value::as_bool).unwrap_or(zdr_any || !providers.is_empty()),
-        min_privacy_available: root.get("min_privacy_available").and_then(Value::as_bool).unwrap_or(priv_any || !providers.is_empty()), providers, } }
-fn venice_door_list(listed: &[u8], all_tiers: bool) -> Result<Vec<u8>, DoorFailure> {
-    #[derive(Deserialize)] struct Listed { data: Vec<Value> }
-    #[derive(Deserialize)] struct Entry { id: String, #[serde(rename = "type")] kind: String, created: Option<i64>, model_spec: Spec }
-    #[derive(Deserialize)] struct Spec { #[serde(rename = "name")] _n: String, privacy: Privacy, offline: bool, #[serde(rename = "availableContextTokens")] _c: i64, capabilities: Caps, pricing: Prices, deprecation: Option<Dep> }
-    #[derive(Deserialize, PartialEq)] #[serde(rename_all = "lowercase")] enum Privacy { Private, Anonymized }
-    #[derive(Deserialize)] struct Caps {
-        #[serde(rename = "supportsTeeAttestation", default)] tee: bool,
-        #[serde(rename = "supportsFunctionCalling", default)] tools: bool,
-        #[serde(rename = "supportsReasoning", default)] reasoning: bool,
-        #[serde(rename = "supportsVision", default)] vision: bool,
-        #[serde(rename = "optimizedForCode", default)] code: bool,
+fn parse_surplus_providers(body: &[u8]) -> Result<SurplusProviderCatalog, DoorFailure> {
+    let root: Value = serde_json::from_slice(body).map_err(|_| DoorFailure::invalid_upstream())?;
+    if !root.is_object() && !root.is_array() {
+        return Err(DoorFailure::invalid_upstream());
     }
-    #[derive(Deserialize)] struct Prices { input: Price, output: Price }
-    #[derive(Deserialize)] struct Price { usd: f64 }
-    #[derive(Deserialize)] struct Dep { #[serde(rename = "autoRemap")] auto_remap: bool }
-    let listed: Listed = serde_json::from_slice(listed).map_err(|_| DoorFailure::invalid_upstream())?; let data: Vec<Value> = listed.data.into_iter()
-        .filter_map(|e| serde_json::from_value::<Entry>(e).ok()).filter(|e| e.kind == "text" && !e.model_spec.deprecation.as_ref().is_some_and(|d| d.auto_remap)
-            && !e.model_spec.offline && (all_tiers || e.model_spec.capabilities.tee || e.model_spec.privacy == Privacy::Private))
-        .map(|e| {
-            let c = &e.model_spec.capabilities;
-            let tier = if c.tee { "tee" } else if e.model_spec.privacy == Privacy::Private { "private" } else { "anonymous" };
-            let mut obj = json!({
-                "id": e.id, "object": "model", "owned_by": "venice-ai", "tier": tier,
-                "pricing": {"input": e.model_spec.pricing.input.usd, "output": e.model_spec.pricing.output.usd},
-                "capabilities": {"tee": c.tee, "tools": c.tools, "reasoning": c.reasoning, "vision": c.vision, "code": c.code}
+    let providers: Vec<SurplusUpstreamProvider> = root
+        .get("providers")
+        .or_else(|| root.get("data"))
+        .or(Some(&root))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|i| {
+            let id = i.get("id").and_then(Value::as_str)?;
+            let zdr_models = i
+                .get("zdr_models")
+                .or_else(|| i.get("zdrModels"))
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            Some(SurplusUpstreamProvider {
+                id: id.into(),
+                name: i.get("name").and_then(Value::as_str).unwrap_or(id).into(),
+                trusted: i.get("trusted").and_then(Value::as_bool).unwrap_or(false),
+                zdr: i.get("zdr").and_then(Value::as_bool).unwrap_or(false),
+                privacy_level: i
+                    .get("privacy_level")
+                    .or_else(|| i.get("privacyLevel"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                zdr_models,
+            })
+        })
+        .collect();
+    Ok(SurplusProviderCatalog {
+        zdr_routing_available: root.get("zdr_routing_available").and_then(Value::as_bool).unwrap_or(false),
+        min_privacy_available: root.get("min_privacy_available").and_then(Value::as_bool).unwrap_or(false),
+        providers,
+        fetched_at_unix: Some(chrono::Utc::now().timestamp().max(0) as u64),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VenicePrivacyTier {
+    Private,
+    Anonymized,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VeniceCatalogModel {
+    pub id: String,
+    pub created: Option<i64>,
+    pub privacy: VenicePrivacyTier,
+    pub tee: bool,
+    pub offline: bool,
+    pub auto_remap: bool,
+    pub context_tokens: i64,
+    pub input_usd_per_mtok: f64,
+    pub output_usd_per_mtok: f64,
+    pub cache_input_usd_per_mtok: Option<f64>,
+    pub tools: bool,
+    pub reasoning: bool,
+    pub vision: bool,
+    pub code: bool,
+}
+
+impl VeniceCatalogModel {
+    pub const fn tier_label(&self) -> &'static str {
+        if self.tee {
+            "tee"
+        } else {
+            match self.privacy {
+                VenicePrivacyTier::Private => "private",
+                VenicePrivacyTier::Anonymized => "anonymous",
+            }
+        }
+    }
+
+    pub const fn retention_disclosure(&self) -> &'static str {
+        if self.tee {
+            "TEE declared by Venice (hardware attestation unverified by Cloak)"
+        } else {
+            match self.privacy {
+                VenicePrivacyTier::Private => {
+                    "Private tier: contractual zero retention (Venice processes plaintext; not E2EE)"
+                }
+                VenicePrivacyTier::Anonymized => {
+                    "Anonymized tier: upstream model host may retain prompts (not E2EE)"
+                }
+            }
+        }
+    }
+}
+
+pub fn parse_venice_text_catalog(listed: &[u8]) -> Result<Vec<VeniceCatalogModel>, DoorFailure> {
+    #[derive(Deserialize)]
+    struct Listed {
+        data: Vec<Value>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        id: String,
+        #[serde(rename = "type")]
+        kind: String,
+        created: Option<i64>,
+        model_spec: Spec,
+    }
+    #[derive(Deserialize)]
+    struct Spec {
+        #[serde(rename = "name")]
+        _n: String,
+        privacy: VenicePrivacyTier,
+        offline: bool,
+        #[serde(rename = "availableContextTokens")]
+        context_tokens: i64,
+        capabilities: Caps,
+        pricing: Prices,
+        deprecation: Option<Dep>,
+    }
+    #[derive(Deserialize)]
+    struct Caps {
+        #[serde(rename = "supportsTeeAttestation", default)]
+        tee: bool,
+        #[serde(rename = "supportsFunctionCalling", default)]
+        tools: bool,
+        #[serde(rename = "supportsReasoning", default)]
+        reasoning: bool,
+        #[serde(rename = "supportsVision", default)]
+        vision: bool,
+        #[serde(rename = "optimizedForCode", default)]
+        code: bool,
+    }
+    #[derive(Deserialize)]
+    struct Prices {
+        input: Price,
+        output: Price,
+        #[serde(default)]
+        cache_input: Option<Price>,
+    }
+    #[derive(Deserialize)]
+    struct Price {
+        usd: f64,
+    }
+    #[derive(Deserialize)]
+    struct Dep {
+        #[serde(rename = "autoRemap")]
+        auto_remap: bool,
+    }
+    let listed: Listed = serde_json::from_slice(listed).map_err(|_| DoorFailure::invalid_upstream())?;
+    let mut out = Vec::new();
+    for raw in listed.data {
+        let Ok(e) = serde_json::from_value::<Entry>(raw) else { continue };
+        if e.kind != "text" {
+            continue;
+        }
+        let (in_usd, out_usd) = (e.model_spec.pricing.input.usd, e.model_spec.pricing.output.usd);
+        if !in_usd.is_finite() || in_usd < 0.0 || !out_usd.is_finite() || out_usd < 0.0 {
+            continue;
+        }
+        let cache_in = e
+            .model_spec
+            .pricing
+            .cache_input
+            .map(|p| p.usd)
+            .filter(|v| v.is_finite() && *v >= 0.0);
+        out.push(VeniceCatalogModel {
+            id: e.id,
+            created: e.created,
+            privacy: e.model_spec.privacy,
+            tee: e.model_spec.capabilities.tee,
+            offline: e.model_spec.offline,
+            auto_remap: e.model_spec.deprecation.is_some_and(|d| d.auto_remap),
+            context_tokens: e.model_spec.context_tokens,
+            input_usd_per_mtok: in_usd,
+            output_usd_per_mtok: out_usd,
+            cache_input_usd_per_mtok: cache_in,
+            tools: e.model_spec.capabilities.tools,
+            reasoning: e.model_spec.capabilities.reasoning,
+            vision: e.model_spec.capabilities.vision,
+            code: e.model_spec.capabilities.code,
+        });
+    }
+    Ok(out)
+}
+
+pub fn validate_venice_model_admission<'a>(
+    models: &'a [VeniceCatalogModel],
+    model_id: &str,
+    all_tiers: bool,
+    expected_tier: Option<&str>,
+    max_input_usd_per_mtok: Option<f64>,
+    max_output_usd_per_mtok: Option<f64>,
+) -> Result<&'a VeniceCatalogModel, DoorFailure> {
+    let target = model_id.trim();
+    let spec = models
+        .iter()
+        .find(|m| m.id == target)
+        .ok_or_else(|| {
+            DoorFailure::not_found(
+                "model_not_found",
+                format!(
+                    "Venice model '{target}' is unavailable, non-text, or missing valid USD pricing in the live catalog."
+                ),
+            )
+        })?;
+    if spec.offline || spec.auto_remap {
+        return Err(DoorFailure::unprocessable(
+            "venice_model_mismatch",
+            format!("Venice model '{target}' is offline or deprecated with auto-remap; choose another model."),
+        ));
+    }
+    if !all_tiers && !spec.tee && spec.privacy != VenicePrivacyTier::Private {
+        return Err(DoorFailure::unprocessable(
+            "venice_model_mismatch",
+            format!(
+                "Venice model '{target}' is in the Anonymized tier (upstream may retain prompts). \
+                 Enable 'Include anonymized models' or pick a Private contractual-ZDR model."
+            ),
+        ));
+    }
+    if let Some(exp) = expected_tier.map(str::trim).filter(|s| !s.is_empty())
+        && !exp.eq_ignore_ascii_case(spec.tier_label())
+    {
+        return Err(DoorFailure::unprocessable(
+            "venice_model_mismatch",
+            format!(
+                "Venice model '{target}' changed privacy tier from '{exp}' to '{}' ({}). Review the new tier before sending.",
+                spec.tier_label(),
+                spec.retention_disclosure()
+            ),
+        ));
+    }
+    if let Some(max_in) = max_input_usd_per_mtok
+        && spec.input_usd_per_mtok > max_in
+    {
+        return Err(DoorFailure::new(
+            StatusCode::PAYMENT_REQUIRED,
+            "venice_price_missing",
+            format!(
+                "Venice input price for '{target}' increased to ${:.4}/M (above reviewed ${max_in:.4}/M). Review pricing before sending.",
+                spec.input_usd_per_mtok
+            ),
+        ));
+    }
+    if let Some(max_out) = max_output_usd_per_mtok
+        && spec.output_usd_per_mtok > max_out
+    {
+        return Err(DoorFailure::new(
+            StatusCode::PAYMENT_REQUIRED,
+            "venice_price_missing",
+            format!(
+                "Venice output price for '{target}' increased to ${:.4}/M (above reviewed ${max_out:.4}/M). Review pricing before sending.",
+                spec.output_usd_per_mtok
+            ),
+        ));
+    }
+    Ok(spec)
+}
+
+fn venice_door_list(listed: &[u8], all_tiers: bool) -> Result<Vec<u8>, DoorFailure> {
+    let data: Vec<Value> = parse_venice_text_catalog(listed)?
+        .into_iter()
+        .filter(|m| !m.auto_remap && !m.offline && (all_tiers || m.tee || m.privacy == VenicePrivacyTier::Private))
+        .map(|m| {
+            let mut pricing = json!({
+                "input": m.input_usd_per_mtok,
+                "output": m.output_usd_per_mtok,
             });
-            if let Some(ts) = e.created { obj["created"] = json!(ts); }
+            if let Some(c) = m.cache_input_usd_per_mtok {
+                pricing["cache_input"] = json!(c);
+            }
+            let mut obj = json!({
+                "id": m.id,
+                "object": "model",
+                "owned_by": "venice-ai",
+                "tier": m.tier_label(),
+                "retentionNote": m.retention_disclosure(),
+                "pricing": pricing,
+                "capabilities": {
+                    "tee": m.tee,
+                    "tools": m.tools,
+                    "reasoning": m.reasoning,
+                    "vision": m.vision,
+                    "code": m.code
+                }
+            });
+            if let Some(ts) = m.created { obj["created"] = json!(ts); }
             obj
         })
-        .collect(); Ok(json!({"object": "list", "data": data}).to_string().into_bytes()) }
+        .collect();
+    Ok(json!({"object": "list", "data": data}).to_string().into_bytes())
+}
 fn venice_send_failure(stop: VeniceStop, via_tor: bool) -> DoorFailure { let (st, code, kind) = if stop.sent { (StatusCode::BAD_GATEWAY, "venice_failed", VeniceStopKind::Failed)
     } else { (StatusCode::SERVICE_UNAVAILABLE, "venice_unavailable", VeniceStopKind::Unreachable) }; DoorFailure::new(st, code, kind.words(via_tor)).with_detail(stop.detail) }
 fn venice_door_body(body: &[u8], stream: bool) -> Result<Vec<u8>, DoorFailure> {
@@ -1423,9 +1817,12 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 }
                 DoorRoute::Venice => {
                     let s = self.current_settings();
-                    self.venice_payer(s.venice_pays)?;
+                    let api_key = match self.venice_payer(s.venice_pays)? {
+                        VenicePayer::Key(key) => Some(key),
+                        VenicePayer::Wallet(_) => None,
+                    };
                     let client = VeniceClient::new(self.provider_sender(s.token_tor).await?, fresh_64_hex_identity(), s.token_tor);
-                    venice_door_list(&client.fetch_text_models().await?, s.venice_all_tiers)
+                    venice_door_list(&client.fetch_text_models_for(api_key.as_deref()).await?, s.venice_all_tiers)
                 }
                 DoorRoute::Tempo => self.provider_sender(self.current_settings().token_tor).await?.list_boundless_models().await,
                 DoorRoute::Surplus | DoorRoute::BoundlessX402 => {
@@ -1709,7 +2106,9 @@ mod tests { use super::*;
         for (step, code_num, sent, tor, want) in [("line", None, false, false, "invalid_request_error"), ("request", None, false, false, "invalid_request_error"),
             ("fetch", None, false, true, "phala_unreachable"), ("refused", None, false, false, "attestation_failed"), ("connect", None, false, false, "phala_unreachable"),
             ("pin", None, false, false, "attestation_failed"), ("send", None, true, true, "phala_failed"), ("status", Some(401), true, false, "phala_unauthorized"),
-            ("status", Some(402), true, false, "insufficient_funds"), ("status", Some(412), true, false, "phala_no_verified_host"), ("status", Some(503), true, false, "phala_no_verified_host"),
+            ("status", Some(402), true, false, "insufficient_funds"),
+            ("status", Some(412), true, false, "phala_pinned_instance_invalid"),
+            ("status", Some(503), true, false, "phala_no_verified_host"),
             ("status", Some(403), true, true, "phala_upstream_error"), ("reply", None, true, false, "phala_failed"), ("receipt", None, true, false, "phala_receipt_failed")] {
             let stopped = json!({"answer": "stopped", "sent": sent, "stop": step, "code": code_num, "text": "x"}); let stop = parse_phala_ask_answer(&stopped, tor).unwrap_err();
             assert_eq!((stop.failure.code, stop.sent), (want, sent), "{step} {code_num:?}"); assert!(!stop.failure.message.contains("NEAR"), "{step}: {}", stop.failure.message); }
@@ -1972,6 +2371,23 @@ mod tests { use super::*;
                 let _ = write_wire_frame(&mut s, SENDER_FRAME_TURN, &[]);
                 let Ok(Some((SENDER_FRAME_REQUEST, p))) = read_wire_frame(&mut s) else { continue; };
                 let req: Value = serde_json::from_slice(&p).unwrap();
+                if req["url"].as_str().is_some_and(|u| u.ends_with("/api/providers")) {
+                    let providers = json!({
+                        "zdr_routing_available": true,
+                        "min_privacy_available": true,
+                        "providers": [{
+                            "id": "seller-alpha",
+                            "name": "Seller Alpha",
+                            "trusted": true,
+                            "zdr": true,
+                            "zdr_models": ["anthropic/claude-sonnet-4"]
+                        }]
+                    });
+                    let _ = write_wire_frame(&mut s, SENDER_FRAME_HEAD, json!({"status": 200, "headers": {}}).to_string().as_bytes());
+                    let _ = write_wire_frame(&mut s, SENDER_FRAME_PIECE, providers.to_string().as_bytes());
+                    let _ = write_wire_frame(&mut s, SENDER_FRAME_ANSWER, json!({"ok": {}}).to_string().as_bytes());
+                    continue;
+                }
                 kept.lock().unwrap().push(req);
                 let hdrs = json!({
                     "content-type": "text/event-stream",

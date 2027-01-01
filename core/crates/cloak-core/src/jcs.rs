@@ -34,8 +34,22 @@ pub fn parse_uint64_decimal(raw: &str) -> Result<u64, JcsError> {
 
 /// Strictly parses UTF-8 JSON while rejecting duplicate object keys at any nesting depth (`ART-02`).
 pub fn parse_strict_json_no_dups(input: &[u8]) -> Result<Value, JcsError> {
+    parse_strict_json_with_mode(input, NumberMode::Standard)
+}
+
+/// Strictly parses an OpenAI/MCP tool-call arguments JSON object while rejecting duplicate keys,
+/// integers silently coerced to lossy `f64` (outside `i64`/`u64`), and >17-digit decimals.
+pub fn parse_strict_tool_arguments_json(raw: &str) -> Result<Value, JcsError> {
+    let val = parse_strict_json_with_mode(raw.as_bytes(), NumberMode::ExactToolArgs)?;
+    if !val.is_object() {
+        return Err(JcsError::Syntax("tool arguments must be a JSON object".into()));
+    }
+    Ok(val)
+}
+
+fn parse_strict_json_with_mode(input: &[u8], numbers: NumberMode) -> Result<Value, JcsError> {
     let text = std::str::from_utf8(input).map_err(|e| JcsError::Syntax(e.to_string()))?;
-    let mut parser = StrictParser { bytes: text.as_bytes(), pos: 0 };
+    let mut parser = StrictParser { bytes: text.as_bytes(), pos: 0, numbers };
     let val = parser.parse_value(0)?;
     parser.skip_ws();
     if parser.pos != parser.bytes.len() {
@@ -190,7 +204,26 @@ fn write_canonical_value(
     Ok(())
 }
 
-struct StrictParser<'a> { bytes: &'a [u8], pos: usize }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumberMode {
+    Standard,
+    ExactToolArgs,
+}
+
+fn significant_decimal_digits(token: &[u8]) -> usize {
+    let mantissa = match token.iter().position(|b| matches!(b, b'e' | b'E')) {
+        Some(idx) => &token[..idx],
+        None => token,
+    };
+    let digits: Vec<u8> = mantissa.iter().copied().filter(u8::is_ascii_digit).collect();
+    let Some(first) = digits.iter().position(|&b| b != b'0') else {
+        return 0;
+    };
+    let last = digits.iter().rposition(|&b| b != b'0').unwrap_or(first);
+    last - first + 1
+}
+
+struct StrictParser<'a> { bytes: &'a [u8], pos: usize, numbers: NumberMode }
 impl<'a> StrictParser<'a> {
     fn skip_ws(&mut self) {
         while self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n') {
@@ -239,7 +272,22 @@ impl<'a> StrictParser<'a> {
         while self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E') {
             self.pos += 1;
         }
-        serde_json::from_slice::<Value>(&self.bytes[start..self.pos]).map_err(|e| JcsError::Syntax(e.to_string()))
+        let token = &self.bytes[start..self.pos];
+        let val = serde_json::from_slice::<Value>(token).map_err(|e| JcsError::Syntax(e.to_string()))?;
+        if self.numbers == NumberMode::ExactToolArgs
+            && let Value::Number(n) = &val
+        {
+            let has_frac_or_exp = token.iter().any(|b| matches!(b, b'.' | b'e' | b'E'));
+            let exact = if has_frac_or_exp {
+                n.as_f64().is_some_and(f64::is_finite) && significant_decimal_digits(token) <= 17
+            } else {
+                n.is_i64() || n.is_u64()
+            };
+            if !exact {
+                return Err(JcsError::UnsupportedNumber);
+            }
+        }
+        Ok(val)
     }
     fn parse_array(&mut self, depth: usize) -> Result<Value, JcsError> {
         self.pos += 1;

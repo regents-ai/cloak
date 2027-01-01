@@ -40,6 +40,10 @@ const MAX_LOCAL_RESEARCH_NOTES: usize = 200;
 const MAX_OPENLABS_DRAFTS: usize = 50;
 const MAX_LOCAL_LABS: usize = 50;
 const MAX_IDENTITY_SECRET_BYTES: usize = 4_096;
+pub const OPENLABS_ORIGIN: &str = "https://openlabs.bio.xyz";
+pub const OPENLABS_HOST: &str = "openlabs.bio.xyz";
+pub const LEGACY_OPENLABS_HOST: &str = "openlabs.bio";
+const OPENLABS_DRAFT_DESTINATION: &str = "OpenLabs Public Post (https://openlabs.bio.xyz browser handoff)";
 pub const RIGHTS_INTERPRETATION_NOT_COMPUTED: &str = "Rights interpretation: Not computed by Cloak";
 pub const LEGAL_OWNERSHIP_WARNING: &str =
     "Holding a LabNFT or IP Token does not establish legal patent ownership.";
@@ -551,7 +555,12 @@ impl ScienceOpJournal {
                     op.updated_at = now;
                     changed = true;
                 }
-                _ => {}
+                ScienceOpPhase::Prepared
+                | ScienceOpPhase::Approved
+                | ScienceOpPhase::Reconciling
+                | ScienceOpPhase::Completed
+                | ScienceOpPhase::Failed
+                | ScienceOpPhase::Cancelled => {}
             }
         }
         changed
@@ -907,6 +916,142 @@ impl BioAdapter for CachedReadOnlyBioAdapter {
     }
 }
 
+/// Validates an OpenLabs browser handoff URL against exact verified origin `https://openlabs.bio.xyz`.
+/// Rejects legacy `openlabs.bio`, lookalike hosts, embedded credentials, custom ports, fragments,
+/// and path traversal without following redirects.
+pub fn validate_openlabs_browser_url(raw: &str) -> Result<reqwest::Url, ScienceError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2_048 || trimmed.bytes().any(|b| b.is_ascii_control()) || trimmed.contains('\\') {
+        return Err(bad("OpenLabs URL is empty, too long, or contains disallowed characters."));
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    if ["%2e", "%2f", "%5c"].iter().any(|p| lowered.contains(p)) {
+        return Err(bad("OpenLabs URL contains disallowed percent-encoded path characters."));
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| bad(format!("OpenLabs URL could not be parsed: {e}")))?;
+    if parsed.scheme() != "https" {
+        return Err(bad("OpenLabs URL must use https://."));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(bad("OpenLabs URL must not include embedded credentials."));
+    }
+    if parsed.port().is_some() {
+        return Err(bad("OpenLabs URL must not specify a custom port."));
+    }
+    if parsed.fragment().is_some() {
+        return Err(bad("OpenLabs URL must not include a fragment."));
+    }
+    match parsed.host_str() {
+        Some(host) if host == OPENLABS_HOST => {}
+        Some(host) if host.eq_ignore_ascii_case(LEGACY_OPENLABS_HOST) || host.eq_ignore_ascii_case("www.openlabs.bio") => {
+            return Err(bad(
+                "Legacy openlabs.bio destination is obsolete; review and update to https://openlabs.bio.xyz.",
+            ));
+        }
+        other => {
+            return Err(bad(format!(
+                "OpenLabs URL host {:?} is not the verified origin {OPENLABS_HOST}.",
+                other.unwrap_or("")
+            )));
+        }
+    }
+    let path = parsed.path();
+    if !path.starts_with('/') || path.contains("..") || path.contains("//") {
+        return Err(bad("OpenLabs URL path is not permitted."));
+    }
+    Ok(parsed)
+}
+
+/// Returns true when `raw` points to the obsolete `openlabs.bio` host.
+pub fn is_legacy_openlabs_url(raw: &str) -> bool {
+    reqwest::Url::parse(raw.trim()).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).is_some_and(
+        |h| h == LEGACY_OPENLABS_HOST || h == "www.openlabs.bio",
+    )
+}
+
+/// Returns human-readable `(status, counts, metadata_note)` lines for a `DisclosurePreview`.
+pub fn format_disclosure_summary(p: &DisclosurePreview) -> (&'static str, String, Option<String>) {
+    let s = &p.leak_scan;
+    let status = if s.binary_unscanned {
+        "Binary content could not be scanned. Keep this file local."
+    } else if leak_clean(s) {
+        "No matches found. Review the contents before sharing."
+    } else {
+        "Remove flagged content and scan again."
+    };
+    let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let bytes = if p.byte_len < 1_024 {
+        format!("{} B", p.byte_len)
+    } else if p.byte_len < 1_048_576 {
+        format!("{:.1} KiB", p.byte_len as f64 / 1_024.0)
+    } else {
+        format!("{:.1} MiB", p.byte_len as f64 / 1_048_576.0)
+    };
+    let counts = format!(
+        "{bytes} · {} · {} · {}",
+        plural(s.secret_count, "secret", "secrets"),
+        plural(s.pii_count, "personal detail", "personal details"),
+        plural(s.private_term_hits.len(), "private term match", "private term matches"),
+    );
+    let meta = p.metadata_scrubbed.as_ref().map(|m| {
+        if let Some(w) = &m.warning {
+            w.clone()
+        } else if m.scrubbed {
+            format!("Removed metadata · {}", m.removed_fields.join(", "))
+        } else {
+            format!("No metadata removed · {}", m.format)
+        }
+    });
+    (status, counts, meta)
+}
+
+/// Returns true when a persisted OpenLabs operation matches a clean draft bound to `https://openlabs.bio.xyz`.
+pub fn openlabs_op_is_verified(op: &ScienceOperation, drafts: &[OpenLabsPostDraft]) -> bool {
+    op.exact_effect.contains(OPENLABS_ORIGIN)
+        && drafts.iter().any(|d| {
+            op.stage_id.as_ref() == Some(&d.draft_id)
+                && d.frozen_sha256 == op.payload_sha256
+                && d.ready_for_review
+                && leak_clean(&d.disclosure.leak_scan)
+                && validate_openlabs_browser_url(&d.browser_url).is_ok()
+        })
+}
+
+/// Returns true when `draft_id` already has a non-terminal review operation queued.
+pub fn openlabs_draft_has_active_op(draft_id: &str, ops: &[ScienceOperation]) -> bool {
+    ops.iter().any(|op| {
+        op.stage_id.as_deref() == Some(draft_id)
+            && !matches!(op.phase, ScienceOpPhase::Cancelled | ScienceOpPhase::Failed)
+    })
+}
+
+/// Validates external Bio/Molecule/OpenLabs browser URLs: requires HTTPS, no embedded
+/// credentials, no custom port, no fragments, and rejects legacy `openlabs.bio` / lookalikes.
+pub fn is_safe_bio_browser_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2_048 || trimmed.bytes().any(|b| b.is_ascii_control()) || trimmed.contains('\\') {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else { return false };
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some()
+        || parsed.port().is_some() || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else { return false };
+    if host.contains("openlabs") && host != OPENLABS_HOST {
+        return false;
+    }
+    let path = parsed.path();
+    path.starts_with('/') && !path.contains("..") && !path.contains("//")
+}
+
+/// Returns true when a persisted OpenLabs draft still carries a legacy or unverified browser URL.
+pub fn openlabs_draft_needs_destination_review(draft: &OpenLabsPostDraft) -> bool {
+    validate_openlabs_browser_url(&draft.browser_url).is_err()
+}
+
 pub fn baseline_openlabs_catalog() -> Vec<OpenLabsProject> {
     [
         ("ol-longevity-senolytics-2026", "Comparative Senolytic Biomarker Meta-Analysis",
@@ -915,7 +1060,7 @@ pub fn baseline_openlabs_catalog() -> Vec<OpenLabsProject> {
          "Bibliographic audit of open-access mass-spectrometry datasets and metadata provenance standards.", 9),
     ].into_iter().map(|(id, title, hyp, cites)| OpenLabsProject {
         project_id: id.into(), title: title.into(), hypothesis_summary: hyp.into(),
-        evidence_state: EvidenceState::Documented, citation_count: cites, browser_url: "https://openlabs.bio".into(),
+        evidence_state: EvidenceState::Documented, citation_count: cites, browser_url: OPENLABS_ORIGIN.into(),
     }).collect()
 }
 
@@ -1805,7 +1950,34 @@ impl ScienceController {
                     verified_role = Some((lab_id, member_id, role));
                 }
             }
-            _ => {}
+            ScienceOpKind::StageOpenLabsPost => {
+                let stage_id = preview.stage_id.as_deref().ok_or_else(|| {
+                    ScienceError::ApprovalRequired("OpenLabs operation is missing its staged draft reference.".into())
+                })?;
+                let draft = self.list_openlabs_drafts().into_iter().find(|d| d.draft_id == stage_id).ok_or_else(|| {
+                    ScienceError::ApprovalRequired(format!("Staged OpenLabs draft '{stage_id}' is missing."))
+                })?;
+                if !draft.frozen_sha256.eq_ignore_ascii_case(&preview.payload_sha256) {
+                    return Err(ScienceError::ApprovalRequired(
+                        "OpenLabs draft content hash changed since review; queue a fresh review before approving.".into(),
+                    ));
+                }
+                if !draft.ready_for_review {
+                    return Err(ScienceError::DisclosureBlocked(
+                        "OpenLabs draft blocked by Two-Way Disclosure Firewall.".into(),
+                    ));
+                }
+                if validate_openlabs_browser_url(&draft.browser_url).is_err()
+                    || !preview.exact_effect.contains(OPENLABS_ORIGIN)
+                {
+                    return Err(ScienceError::ApprovalRequired(
+                        "OpenLabs operation points to a legacy or unverified destination; review and update to https://openlabs.bio.xyz before approving.".into(),
+                    ));
+                }
+            }
+            ScienceOpKind::BiosLiteratureResearch
+            | ScienceOpKind::LaunchpadAction
+            | ScienceOpKind::MoleculeTokenizationProposal => {}
         }
         let op = journal.approve_op(op_id, expected_sha, human_ok, via_agent)?;
         if let Some((lab_id, staged)) = verified_stage {
@@ -1853,12 +2025,12 @@ impl ScienceController {
             draft_id: short_id("ol-draft"), title: clean_title.into(), body: clean_body.into(),
             citations: clean_cites, frozen_sha256: frozen_sha256.clone(), ready_for_review: leak_clean(&leak_scan),
             disclosure: DisclosurePreview {
-                destination: "OpenLabs Public Post (Browser Handoff)".into(),
+                destination: OPENLABS_DRAFT_DESTINATION.into(),
                 privacy_profile: SciencePrivacyProfile::Publish, payload_sha256: frozen_sha256,
                 byte_len: canonical.len(), exact_preview: canonical.chars().take(4_000).collect(),
                 leak_scan, metadata_scrubbed: None, reversible: false,
             },
-            browser_url: "https://openlabs.bio".into(), created_at: Utc::now(),
+            browser_url: OPENLABS_ORIGIN.into(), created_at: Utc::now(),
         };
         self.mutate_store::<Vec<OpenLabsPostDraft>, _>("staged-openlabs.json", |all| {
             all.insert(0, draft.clone());
@@ -1869,17 +2041,58 @@ impl ScienceController {
 
     pub fn list_openlabs_drafts(&self) -> Vec<OpenLabsPostDraft> { self.load_store("staged-openlabs.json") }
 
+    /// Explicitly updates a persisted legacy OpenLabs draft's destination to `https://openlabs.bio.xyz`
+    /// after human review while preserving frozen content and SHA-256 unchanged, and invalidates any
+    /// prior legacy-destination prepared/approved operations for that draft.
+    pub fn review_openlabs_draft_destination(&self, draft_id: &str) -> Result<OpenLabsPostDraft, ScienceError> {
+        let mut updated: Option<OpenLabsPostDraft> = None;
+        self.mutate_store::<Vec<OpenLabsPostDraft>, _>("staged-openlabs.json", |all| {
+            if let Some(slot) = all.iter_mut().find(|d| d.draft_id == draft_id) {
+                slot.browser_url = OPENLABS_ORIGIN.into();
+                slot.disclosure.destination = OPENLABS_DRAFT_DESTINATION.into();
+                updated = Some(slot.clone());
+            }
+        })?;
+        let draft = updated.ok_or_else(|| bad(format!("OpenLabs draft '{draft_id}' not found")))?;
+        let mut journal = ScienceOpJournal::open_live(&self.data_dir)?;
+        let stale_ids: Vec<Uuid> = journal
+            .list()
+            .iter()
+            .filter(|op| {
+                op.kind == ScienceOpKind::StageOpenLabsPost
+                    && op.stage_id.as_deref() == Some(draft_id)
+                    && matches!(op.phase, ScienceOpPhase::Prepared | ScienceOpPhase::Approved)
+                    && !op.exact_effect.contains(OPENLABS_ORIGIN)
+            })
+            .map(|op| op.op_id)
+            .collect();
+        for op_id in stale_ids {
+            let _ = journal.cancel_op(op_id, None);
+        }
+        Ok(draft)
+    }
+
     pub fn propose_openlabs_post(&self, draft_id: &str, proposed_by: Option<&str>) -> Result<ScienceOperation, ScienceError> {
         let draft = self.list_openlabs_drafts().into_iter().find(|d| d.draft_id == draft_id)
             .ok_or_else(|| bad(format!("OpenLabs draft '{draft_id}' not found")))?;
         if !draft.ready_for_review {
             return Err(ScienceError::DisclosureBlocked("OpenLabs draft blocked by Two-Way Disclosure Firewall.".into()));
         }
+        validate_openlabs_browser_url(&draft.browser_url).map_err(|_| {
+            ScienceError::ApprovalRequired(format!(
+                "OpenLabs draft '{draft_id}' still targets legacy or unverified URL '{}'. \
+                 Review and confirm {OPENLABS_ORIGIN} before queueing.",
+                draft.browser_url
+            ))
+        })?;
         let mut op = ScienceOperation::new_prepared(
             ScienceOpKind::StageOpenLabsPost, SciencePrivacyProfile::Publish, ScienceIdentityKind::BioServiceIdentity,
             format!("openlabs-post-{draft_id}"), draft.frozen_sha256.clone(),
             format!("OpenLabs post draft · {}", draft.title),
-            format!("Human review required before copying frozen draft (sha256:{}) to OpenLabs in browser.", draft.frozen_sha256),
+            format!(
+                "Human review required before browser handoff to {OPENLABS_ORIGIN} for frozen draft (sha256:{}).",
+                draft.frozen_sha256
+            ),
             None,
         );
         op.stage_id = Some(draft_id.into());

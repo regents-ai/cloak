@@ -294,6 +294,38 @@ pub fn build_linux_ld_library_path(binary: &Path, vulkan_plugin: Option<&Path>, 
     (!dirs.is_empty()).then(|| std::env::join_paths(dirs).ok()).flatten()
 }
 
+fn should_scrub_llama_env(key: &OsStr) -> bool {
+    let upper = key.to_string_lossy().to_ascii_uppercase();
+    upper.starts_with("LLAMA_ARG_")
+        || upper.starts_with("LLAMA_")
+        || matches!(
+            upper.as_str(),
+            "HTTP_PROXY"
+                | "HTTPS_PROXY"
+                | "ALL_PROXY"
+                | "FTP_PROXY"
+                | "NO_PROXY"
+                | "HF_TOKEN"
+                | "HUGGING_FACE_HUB_TOKEN"
+                | "HF_ENDPOINT"
+                | "HF_HOME"
+        )
+}
+
+/// Scrubs inherited `LLAMA_ARG_*` / `LLAMA_*` cache/service/network vars and proxy/HF hub
+/// credentials so RAM-only managed `llama-server` launches cannot be silently flipped into
+/// unencrypted disk prompt caching (`LLAMA_ARG_CACHE_DISK`) or redirected by parent env.
+fn sanitize_llama_env(cmd: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        if should_scrub_llama_env(&key) {
+            cmd.env_remove(&key);
+        }
+    }
+    cmd.env("HF_HUB_OFFLINE", "1")
+        .env("NO_PROXY", "127.0.0.1,::1")
+        .env("no_proxy", "127.0.0.1,::1");
+}
+
 fn engine_command(binary: &Path, vulkan_plugin: Option<&Path>, arm_death_signal: bool) -> Command {
     let mut cmd = Command::new(binary);
     if let Some(parent) = binary.parent().filter(|p| !p.as_os_str().is_empty()) { cmd.current_dir(parent); }
@@ -304,6 +336,7 @@ fn engine_command(binary: &Path, vulkan_plugin: Option<&Path>, arm_death_signal:
         cmd.env("LD_LIBRARY_PATH", ld);
     }
     if arm_death_signal { configure_child_death_signal(&mut cmd); }
+    sanitize_llama_env(&mut cmd);
     cmd.env_remove("GGML_BACKEND_PATH");
     if let Some(plugin) = vulkan_plugin { cmd.env("GGML_BACKEND_PATH", plugin); }
     cmd.stdin(Stdio::null());

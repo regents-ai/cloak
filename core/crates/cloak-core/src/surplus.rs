@@ -47,20 +47,127 @@ impl SurplusRouteObjective {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)] #[serde(rename_all = "snake_case")] pub enum SurplusPaymentScheme { Exact, Upto }
 impl SurplusPaymentScheme {
     pub const fn wire_value(self) -> &'static str { match self { Self::Exact => "exact", Self::Upto => "upto" } } }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SurplusUpstreamProvider { pub id: String, pub name: String,
-    pub trusted: bool, pub zdr: bool, pub privacy_level: Option<String>, }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)] #[serde(rename_all = "camelCase")] pub struct SurplusProviderCatalog { pub zdr_routing_available: bool,
-    #[serde(default)] pub min_privacy_available: bool, #[serde(default)] pub providers: Vec<SurplusUpstreamProvider>, }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SurplusChatPolicy { pub model: String,
-    pub privacy_level: SurplusPrivacyLevel, pub require_zdr: bool, pub trusted_only: bool, pub route_objective: SurplusRouteObjective, pub min_discount_pct: Option<u8>,
-    pub provider_pin: Option<Vec<String>>, }
+pub const SURPLUS_CATALOG_MAX_AGE_SECS: u64 = 120;
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurplusUpstreamProvider {
+    pub id: String,
+    pub name: String,
+    pub trusted: bool,
+    pub zdr: bool,
+    pub privacy_level: Option<String>,
+    #[serde(default)]
+    pub zdr_models: Vec<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SurplusProviderCatalog {
+    pub zdr_routing_available: bool,
+    #[serde(default)]
+    pub min_privacy_available: bool,
+    #[serde(default)]
+    pub providers: Vec<SurplusUpstreamProvider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at_unix: Option<u64>,
+}
+fn canonical_surplus_model_key(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some((base, suffix)) = trimmed.rsplit_once(':')
+        && (suffix.eq_ignore_ascii_case("zdr")
+            || suffix.strip_prefix("min").is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())))
+    {
+        return base.trim();
+    }
+    trimmed
+}
+impl SurplusProviderCatalog {
+    pub fn is_fresh(&self, now_unix: u64, max_age_secs: u64) -> bool {
+        self.fetched_at_unix.is_some_and(|ts| now_unix.saturating_sub(ts) <= max_age_secs)
+    }
+
+    /// Returns true only when ZDR routing is advertised as available AND at least one trusted
+    /// provider explicitly confirms the exact requested model in `zdr_models` (matching any pin).
+    pub fn model_has_confirmed_zdr(&self, model: &str, provider_pin: Option<&[String]>) -> bool {
+        if !self.zdr_routing_available {
+            return false;
+        }
+        let target = canonical_surplus_model_key(model);
+        if target.is_empty() {
+            return false;
+        }
+        let pins: Vec<&str> = provider_pin
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.providers.iter().any(|p| {
+            p.trusted
+                && p.zdr
+                && (pins.is_empty()
+                    || pins.iter().any(|pin| p.id.eq_ignore_ascii_case(pin) || p.name.eq_ignore_ascii_case(pin)))
+                && p.zdr_models.iter().any(|m| canonical_surplus_model_key(m).eq_ignore_ascii_case(target))
+        })
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurplusChatPolicy {
+    pub model: String,
+    pub privacy_level: SurplusPrivacyLevel,
+    pub require_zdr: bool,
+    pub trusted_only: bool,
+    pub route_objective: SurplusRouteObjective,
+    pub min_discount_pct: Option<u8>,
+    pub provider_pin: Option<Vec<String>>,
+}
 impl SurplusChatPolicy {
     pub fn validate(&self, profile: SecurityProfile, catalog: Option<&SurplusProviderCatalog>) -> Result<(), SurplusError> {
-        if !profile.allows_token_inference() { return Err(SurplusError::BlockedBySecurityProfile(profile)); }
-        let _ = build_surplus_model_id(&self.model, self.require_zdr, self.min_discount_pct)?; if let Some(p) = catalog {
-            if self.require_zdr && !p.zdr_routing_available { return Err(SurplusError::ZdrUnavailable); } let supported = match self.privacy_level {
-                SurplusPrivacyLevel::Default => true, SurplusPrivacyLevel::ZeroRetention => p.zdr_routing_available || p.min_privacy_available, _ => p.min_privacy_available, };
-            if !supported { return Err(SurplusError::PrivacyLevelUnavailable(self.privacy_level.wire_value().into())); } } Ok(()) } }
+        if !profile.allows_token_inference() {
+            return Err(SurplusError::BlockedBySecurityProfile(profile));
+        }
+        let _ = build_surplus_model_id(&self.model, self.require_zdr, self.min_discount_pct)?;
+        let needs_protected_preflight = self.require_zdr || self.privacy_level != SurplusPrivacyLevel::Default;
+        let Some(p) = catalog else {
+            if !needs_protected_preflight {
+                return Ok(());
+            }
+            return Err(if self.require_zdr {
+                SurplusError::ZdrUnavailable
+            } else {
+                SurplusError::PrivacyLevelUnavailable(self.privacy_level.wire_value().into())
+            });
+        };
+        let model_zdr_ok = p.model_has_confirmed_zdr(&self.model, self.provider_pin.as_deref());
+        if self.require_zdr && !model_zdr_ok {
+            return Err(SurplusError::ZdrUnavailable);
+        }
+        let supported = match self.privacy_level {
+            SurplusPrivacyLevel::Default => true,
+            SurplusPrivacyLevel::ZeroRetention => model_zdr_ok || p.min_privacy_available,
+            SurplusPrivacyLevel::SellerPrivate | SurplusPrivacyLevel::Confidential => p.min_privacy_available,
+        };
+        if !supported {
+            return Err(SurplusError::PrivacyLevelUnavailable(self.privacy_level.wire_value().into()));
+        }
+        Ok(())
+    }
+
+    pub fn validate_fresh(
+        &self, profile: SecurityProfile, catalog: Option<&SurplusProviderCatalog>, now_unix: u64, max_age_secs: u64,
+    ) -> Result<(), SurplusError> {
+        let needs_protected_preflight = self.require_zdr || self.privacy_level != SurplusPrivacyLevel::Default;
+        if needs_protected_preflight && !catalog.is_some_and(|c| c.is_fresh(now_unix, max_age_secs)) {
+            return Err(if self.require_zdr {
+                SurplusError::ZdrUnavailable
+            } else {
+                SurplusError::PrivacyLevelUnavailable(self.privacy_level.wire_value().into())
+            });
+        }
+        self.validate(profile, catalog)
+    }
+}
 fn check_min_discount(pct: Option<u8>) -> Result<Option<u8>, SurplusError> { if let Some(p) = pct && !(1..=99).contains(&p) {
         return Err(SurplusError::InvalidModelId(format!("min discount percent {p} out of range 1..=99"))); } Ok(pct) }
 pub fn surplus_chat_completions_path(require_zdr: bool, min_discount_pct: Option<u8>) -> Result<String, SurplusError> { let mut prefix = String::new();
@@ -420,7 +527,22 @@ mod tests { use super::*; const TEST_ADDR: &str = "0xf39Fd6e51aad88F6F4ce6aB8827
     fn policy_enforces_private_cloud_and_no_zdr_silent_downgrade() { let policy = SurplusChatPolicy {
             model: "anthropic/claude-sonnet-4".into(), privacy_level: SurplusPrivacyLevel::ZeroRetention,
             require_zdr: true, trusted_only: true, route_objective: SurplusRouteObjective::Price, min_discount_pct: Some(25), provider_pin: None, };
-        let (zdr_off, zdr_on) = (SurplusProviderCatalog::default(), SurplusProviderCatalog { zdr_routing_available: true, min_privacy_available: true, providers: vec![] });
+        let (zdr_off, zdr_on) = (
+            SurplusProviderCatalog::default(),
+            SurplusProviderCatalog {
+                zdr_routing_available: true,
+                min_privacy_available: true,
+                providers: vec![SurplusUpstreamProvider {
+                    id: "trusted-zdr".into(),
+                    name: "Trusted ZDR".into(),
+                    trusted: true,
+                    zdr: true,
+                    privacy_level: Some("zero_retention".into()),
+                    zdr_models: vec!["anthropic/claude-sonnet-4".into()],
+                }],
+                fetched_at_unix: Some(1_760_000_000),
+            },
+        );
         assert_eq!(policy.validate(SecurityProfile::LocalOnly, Some(&zdr_on)), Err(SurplusError::BlockedBySecurityProfile(SecurityProfile::LocalOnly)));
         assert_eq!(policy.validate(SecurityProfile::AnonCloud, Some(&zdr_on)), Err(SurplusError::BlockedBySecurityProfile(SecurityProfile::AnonCloud)));
         assert_eq!(policy.validate(SecurityProfile::PrivateCloud, Some(&zdr_off)), Err(SurplusError::ZdrUnavailable));

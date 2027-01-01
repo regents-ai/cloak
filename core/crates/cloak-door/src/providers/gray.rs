@@ -1,9 +1,12 @@
 //! MegaETH Gray.ai (`https://api.gray.ai/v1`) OpenAI-compatible gateway adapter.
 use std::collections::BTreeMap;
+use std::path::Path;
 use axum::http::StatusCode;
 use cloak_core::{
     EvidenceStatus, GRAY_API_BASE, GRAY_DEFAULT_MODEL, GRAY_LANE_VERIFY_VERSION,
-    GrayRoutingHeaderConfig, GrayRoutingMode, is_valid_gray_ref_hex,
+    GrayChatAdmissionRequest, GrayRoutingHeaderConfig, GrayRoutingMode,
+    is_gray_v1_model_chat_compatible, is_valid_gray_ref_hex, load_cached_gray_catalog_snapshot,
+    validate_gray_chat_admission,
 };
 use serde_json::{Value, json};
 use crate::{error::DoorFailure, openai_compat::OpenAiCompatHooks};
@@ -34,6 +37,69 @@ impl GrayHooks {
     }
 }
 
+/// Collects capabilities required by an outbound OpenAI Chat request so Gray eligibility
+/// is verified per individual offer rather than by model-level capability union.
+fn required_chat_capabilities(body: &Value) -> Vec<&'static str> {
+    let mut caps = Vec::new();
+    if body.get("tools").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+        caps.push("tools");
+    }
+    if body.get("response_format").is_some_and(|v| !v.is_null()) {
+        caps.push("structured_output");
+    }
+    let has_image = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.get("content").and_then(Value::as_array))
+        .flatten()
+        .any(|p| matches!(p.get("type").and_then(Value::as_str), Some("image_url" | "input_image")));
+    if has_image {
+        caps.push("vision");
+    }
+    caps
+}
+
+/// Validates an outbound Gray `/v1/chat/completions` body against cached catalog offer
+/// metadata before any upstream POST (blocks non-chat models, unavailable offers,
+/// client-restricted offers such as Claude Code-only, and missing per-offer capabilities).
+pub fn preflight_gray_chat_body(
+    data_dir: Option<&Path>,
+    body: &Value,
+    pin_ref: Option<&str>,
+    require_confidential: bool,
+) -> Result<(), DoorFailure> {
+    let model = body
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && *m != "cloak-local")
+        .unwrap_or(GRAY_DEFAULT_MODEL);
+    let snap = data_dir.and_then(load_cached_gray_catalog_snapshot);
+    let Some(ref catalog) = snap else {
+        if require_confidential {
+            return Err(DoorFailure::unprocessable(
+                "gray_route_ineligible",
+                "Confidential Gray routing requires a fresh catalog confirming a verifiable OpenAI Chat offer; blocked before sending.",
+            ));
+        }
+        return Ok(());
+    };
+    let req_caps = required_chat_capabilities(body);
+    let req = GrayChatAdmissionRequest {
+        model_id: model,
+        pin_ref,
+        client_id: "other-agent",
+        require_confidential,
+        require_native_endpoint: false,
+        required_capabilities: &req_caps,
+    };
+    validate_gray_chat_admission(catalog, &req)
+        .map(|_| ())
+        .map_err(|reason| DoorFailure::unprocessable("gray_route_ineligible", reason))
+}
+
 /// Extracts Gray's `x-receipt-id` header as `EvidenceStatus::ProofReceivedUnverified`.
 pub fn extract_gray_receipt_evidence(headers: &BTreeMap<String, String>) -> EvidenceStatus {
     headers.iter()
@@ -41,7 +107,8 @@ pub fn extract_gray_receipt_evidence(headers: &BTreeMap<String, String>) -> Evid
         .map_or(EvidenceStatus::None, |id| EvidenceStatus::ProofReceivedUnverified {
             kind: "gray_tdx_receipt".into(),
             note: format!(
-                "Gray TEE receipt {id} received (unverified by Cloak; verify within 30 days with gray-lane-verify v{ver}).",
+                "Gray receipt {id} received (unverified by Cloak; standard routes may retain \
+                 Activity history; verify within 30 days with gray-lane-verify v{ver}).",
                 ver = GRAY_LANE_VERIFY_VERSION,
             ),
         })
@@ -71,7 +138,27 @@ impl OpenAiCompatHooks for GrayHooks {
         }
         Ok(())
     }
-    fn normalize_models(&self, body: Vec<u8>) -> Result<Vec<u8>, DoorFailure> { super::validate_models_json(body, "Gray", true) }
+    fn normalize_models(&self, body: Vec<u8>) -> Result<Vec<u8>, DoorFailure> {
+        let validated = super::validate_models_json(body, "Gray", true)?;
+        super::chat_models_only(&validated, |row| {
+            if !is_gray_v1_model_chat_compatible(row) {
+                return false;
+            }
+            if let Some(ppm) = row.get("pricing_per_million").and_then(Value::as_object).cloned() {
+                let mut p = serde_json::Map::new();
+                if let Some(v) = ppm.get("prompt").or_else(|| ppm.get("input")) {
+                    p.insert("input".into(), v.clone());
+                }
+                if let Some(v) = ppm.get("completion").or_else(|| ppm.get("output")) {
+                    p.insert("output".into(), v.clone());
+                }
+                if !p.is_empty() {
+                    row["pricing"] = Value::Object(p);
+                }
+            }
+            true
+        })
+    }
     fn map_http_error(&self, status: u16, body: &[u8]) -> DoorFailure {
         let code = serde_json::from_slice::<Value>(body).ok()
             .and_then(|v| v.pointer("/error/code").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()))

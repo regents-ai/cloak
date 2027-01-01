@@ -1,12 +1,50 @@
 //! Orbio Gateway (`https://api.orbio.so/api/v1`) and Orbio Incognito Door adapters.
 use cloak_core::orbio::{
     DEFAULT_ORBIO_PHALA_MODEL, ORBIO_API_V1_BASE, OrbioServingProvider,
-    policy::validate_incognito_openai_compat_request, qualified_incognito_model_id, split_incognito_model_id,
+    policy::validate_incognito_openai_compat_request, qualified_incognito_model_id,
+    service::parse_gateway_max_mtok_pricing, split_incognito_model_id,
 };
-use serde_json::Value;
-use crate::error::DoorFailure;
+use serde_json::{Value, json};
+use crate::{error::DoorFailure, openai_compat::OpenAiCompatHooks};
 
-super::simple_compat_hooks!(OrbioGatewayHooks, "orbio_gateway", ORBIO_API_V1_BASE);
+/// Standard Orbio Gateway adapter (strictly separate from attested Orbio Incognito).
+/// Normalizes `/models` pricing to the conservative maximum across base and all scheduled
+/// override windows so spend holds never under-quote when base < override.
+#[derive(Debug, Clone, Default)]
+pub struct OrbioGatewayHooks;
+
+impl OpenAiCompatHooks for OrbioGatewayHooks {
+    fn provider_id(&self) -> &'static str { "orbio_gateway" }
+    fn base_url(&self) -> String { ORBIO_API_V1_BASE.into() }
+    fn prepare_chat_body(&self, body: &mut Value) -> Result<(), DoorFailure> {
+        let obj = super::require_json_object(body, "Orbio Gateway request body must be a JSON object.")?;
+        if obj.get("model").and_then(Value::as_str).is_none_or(|m| m.trim().is_empty() || m == "cloak-local") {
+            return Err(DoorFailure::bad_request(
+                "chat_model_required",
+                "Choose an explicit Orbio Gateway model first.",
+            ));
+        }
+        Ok(())
+    }
+    fn normalize_models(&self, raw: Vec<u8>) -> Result<Vec<u8>, DoorFailure> {
+        let validated = super::validate_models_json(raw, "Orbio Gateway", true)?;
+        super::chat_models_only(&validated, |row| {
+            let p = parse_gateway_max_mtok_pricing(row);
+            if p.max_input_usd_per_mtok.is_some() || p.max_output_usd_per_mtok.is_some() {
+                let mut norm = serde_json::Map::new();
+                if let Some(v) = p.max_input_usd_per_mtok { norm.insert("input".into(), json!(v)); }
+                if let Some(v) = p.max_output_usd_per_mtok { norm.insert("output".into(), json!(v)); }
+                if let Some(v) = p.max_cache_read_usd_per_mtok { norm.insert("cache_read".into(), json!(v)); }
+                if p.has_scheduled_overrides {
+                    norm.insert("has_scheduled_overrides".into(), json!(true));
+                }
+                norm.insert("cloak_units".into(), json!("usd_per_mtok"));
+                row["pricing"] = Value::Object(norm);
+            }
+            true
+        })
+    }
+}
 
 pub fn parse_incognito_door_request(openai_body: &[u8]) -> Result<(OrbioServingProvider, String, String, Option<u32>), DoorFailure> {
     let body: Value = serde_json::from_slice(openai_body)

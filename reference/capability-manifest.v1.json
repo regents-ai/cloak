@@ -538,11 +538,11 @@
           "core/crates/cloak-core/src/agent_home.rs",
           "core/crates/cloak-core/src/approval_contract.rs"
         ],
-        "liveFilesSha256": "sha256:7eef3caf010e5b1997553de1b6dd464e86e3037a043c1700634a6ad95614ddbf",
+        "liveFilesSha256": "sha256:d9faf50b05ee331c7c7cf378639b6afb1b8f5bebbbfd2d1f4e4b0687901a99a9",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:7eef3caf010e5b1997553de1b6dd464e86e3037a043c1700634a6ad95614ddbf",
+            "expectedFilesSha256": "sha256:d9faf50b05ee331c7c7cf378639b6afb1b8f5bebbbfd2d1f4e4b0687901a99a9",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -550,7 +550,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:7eef3caf010e5b1997553de1b6dd464e86e3037a043c1700634a6ad95614ddbf",
+            "expectedFilesSha256": "sha256:d9faf50b05ee331c7c7cf378639b6afb1b8f5bebbbfd2d1f4e4b0687901a99a9",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -858,11 +858,11 @@
           "core/crates/cloak-door/src/server.rs",
           "windows/src/views/ChatView.tsx"
         ],
-        "liveFilesSha256": "sha256:e4e84aabae0b253a3da0f818196c82dcead8b76a7daac436b6e4dd407dd76706",
+        "liveFilesSha256": "sha256:b767114177cab5fcad1ae73772d7b475e3456cb4a28b22e078b7b849f5dc39d7",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:e4e84aabae0b253a3da0f818196c82dcead8b76a7daac436b6e4dd407dd76706",
+            "expectedFilesSha256": "sha256:b767114177cab5fcad1ae73772d7b475e3456cb4a28b22e078b7b849f5dc39d7",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -870,7 +870,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:e4e84aabae0b253a3da0f818196c82dcead8b76a7daac436b6e4dd407dd76706",
+            "expectedFilesSha256": "sha256:b767114177cab5fcad1ae73772d7b475e3456cb4a28b22e078b7b849f5dc39d7",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -878,7 +878,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:e4e84aabae0b253a3da0f818196c82dcead8b76a7daac436b6e4dd407dd76706",
+            "expectedFilesSha256": "sha256:b767114177cab5fcad1ae73772d7b475e3456cb4a28b22e078b7b849f5dc39d7",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -886,7 +886,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:e4e84aabae0b253a3da0f818196c82dcead8b76a7daac436b6e4dd407dd76706",
+            "expectedFilesSha256": "sha256:b767114177cab5fcad1ae73772d7b475e3456cb4a28b22e078b7b849f5dc39d7",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1030,11 +1030,11 @@
           "windows/src-tauri/src/visa.rs",
           "windows/src/views/VisaView.tsx"
         ],
-        "liveFilesSha256": "sha256:2ba8c4908bcd0d86d67389dc9165e432879128299e09f8e864158ec5446c8d69",
+        "liveFilesSha256": "sha256:2e2ae42c5ccbfcbbfa2bb2f66e7bb454441a2c09f1cd3872529ea87618c03f02",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:2ba8c4908bcd0d86d67389dc9165e432879128299e09f8e864158ec5446c8d69",
+            "expectedFilesSha256": "sha256:2e2ae42c5ccbfcbbfa2bb2f66e7bb454441a2c09f1cd3872529ea87618c03f02",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1042,7 +1042,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:2ba8c4908bcd0d86d67389dc9165e432879128299e09f8e864158ec5446c8d69",
+            "expectedFilesSha256": "sha256:2e2ae42c5ccbfcbbfa2bb2f66e7bb454441a2c09f1cd3872529ea87618c03f02",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1050,7 +1050,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:2ba8c4908bcd0d86d67389dc9165e432879128299e09f8e864158ec5446c8d69",
+            "expectedFilesSha256": "sha256:2e2ae42c5ccbfcbbfa2bb2f66e7bb454441a2c09f1cd3872529ea87618c03f02",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1058,7 +1058,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:2ba8c4908bcd0d86d67389dc9165e432879128299e09f8e864158ec5446c8d69",
+            "expectedFilesSha256": "sha256:2e2ae42c5ccbfcbbfa2bb2f66e7bb454441a2c09f1cd3872529ea87618c03f02",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1110,11 +1110,11 @@
           "desktop/helpers/macos-dictate/cloak-dictate.swift",
           "desktop/scripts/build_macos_dev.sh"
         ],
-        "liveFilesSha256": "sha256:151248175634e37eddebe4dc3a33ce1f1308b6c35f46dd29e90bab0460de6dc7",
+        "liveFilesSha256": "sha256:5e5317543337b134919391b38377ee2b1ac534b67a4cdc5ed36a1684b3b228a1",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:151248175634e37eddebe4dc3a33ce1f1308b6c35f46dd29e90bab0460de6dc7",
+            "expectedFilesSha256": "sha256:5e5317543337b134919391b38377ee2b1ac534b67a4cdc5ed36a1684b3b228a1",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1593,7 +1593,7 @@
       "verificationStatus": "proofReceivedUnverified",
       "executionLocation": "routedGatewayAndHost",
       "accountLinkage": "accountApiKey",
-      "retentionKind": "zeroRetentionContract",
+      "retentionKind": "providerStandard",
       "cancellationSemantics": "streamAbortBestEffort",
       "supportedPlatforms": {
         "macos": true,

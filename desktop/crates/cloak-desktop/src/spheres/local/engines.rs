@@ -1423,10 +1423,16 @@ impl WorkspaceWindow {
     ) -> AnyElement {
         let approved = cfg.approved_server_url.as_deref() == Some(srv.base_url.as_str())
             && cfg.approved_server_kind.as_deref() == Some(srv.kind.as_str());
+        let ready = cloak_desktop_service::is_discovered_server_ready(
+            &srv.models,
+            srv.health_status.as_deref(),
+        );
         let (tone, status) = match srv.health_status.as_deref() {
             Some("warming") => (NoticeTone::SecurityOrange, "Warming"),
             Some("loading") => (NoticeTone::SecurityOrange, "Loading"),
+            Some("failed") => (NoticeTone::ErrorRed, "Startup failed"),
             Some("unavailable") => (NoticeTone::ErrorRed, "Unavailable"),
+            _ if !ready => (NoticeTone::Neutral, "No models loaded"),
             _ => (NoticeTone::LiveGreen, "Responding on this device"),
         };
         let mut title = format!("{} · {}", srv.kind, srv.base_url);
@@ -1437,8 +1443,8 @@ impl WorkspaceWindow {
         let approve = Self::config_button(
             format!("loopback-srv-approve-{ix}"),
             Format::pick(approved, "Approved", "Approve Endpoint"),
-            choice_kind(!approved),
-            approved || disabled,
+            choice_kind(!approved && ready),
+            approved || disabled || !ready,
             move |c| {
                 let canon =
                     canonicalize_loopback_to_numeric(&url).ok_or("Refused non-loopback URL.")?;

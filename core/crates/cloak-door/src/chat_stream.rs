@@ -119,7 +119,7 @@ fn validate_calls(calls: &[StreamToolCall], finish: Option<&str>) -> Result<(), 
     for call in calls {
         let id = call.id.as_deref().filter(|s| !s.trim().is_empty()).ok_or(ChatStreamError::Unfinished)?;
         if !ids.insert(id) || call.kind != "function" || call.name.trim().is_empty()
-            || !matches!(serde_json::from_str::<Value>(&call.arguments), Ok(Value::Object(_)))
+            || cloak_core::jcs::parse_strict_tool_arguments_json(&call.arguments).is_err()
         {
             return Err(ChatStreamError::Unreadable);
         }
@@ -188,13 +188,30 @@ pub enum ChatStreamError {
     #[error("the reply came from a different model")] OtherModel,
 }
 
+fn extract_inline_error(err: &Value) -> String {
+    err.get("message")
+        .or_else(|| err.get("code"))
+        .unwrap_or(err)
+        .as_str()
+        .unwrap_or("the provider sent an error")
+        .to_owned()
+}
+
 // Some compatible servers omit the model. A declared identity must match the
 // wire ID exactly, including a managed llama-server's configured --alias.
 pub(crate) fn check_envelope(reply: &Value, expected: Option<&str>) -> Result<(), ChatStreamError> {
     if let Some(err) = reply.get("error").filter(|v| !v.is_null()) {
-        let said = err.get("message").or_else(|| err.get("code")).unwrap_or(err)
-            .as_str().unwrap_or("the provider sent an error");
-        return Err(ChatStreamError::Failed(said.to_owned()));
+        return Err(ChatStreamError::Failed(extract_inline_error(err)));
+    }
+    if let Some(choices) = reply.get("choices").and_then(Value::as_array) {
+        for choice in choices {
+            if let Some(err) = choice.get("error").filter(|v| !v.is_null()) {
+                return Err(ChatStreamError::Failed(extract_inline_error(err)));
+            }
+            if choice.get("finish_reason").and_then(Value::as_str) == Some("error") {
+                return Err(ChatStreamError::Failed("finish reason error".into()));
+            }
+        }
     }
     if let Some(model) = expected {
         match reply.get("model") {

@@ -13,5 +13,8 @@
   },
   "optionalDependencies": {
     "@zama-fhe/sdk": "0.1.0"
+  },
+  "overrides": {
+    "ws": ">=8.23.4"
   }
 }

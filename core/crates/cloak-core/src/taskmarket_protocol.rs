@@ -574,7 +574,7 @@ pub fn classify_artifact_preview_with_options(
     result
 }
 
-fn guess_mime_from_name(file_name: &str) -> &'static str {
+pub fn guess_mime_from_name(file_name: &str) -> &'static str {
     let ext = lower_ext(file_name);
     if let Some(m) = raster_mime_for(&ext) { return m; }
     match ext.as_str() {

@@ -17,7 +17,10 @@ use cloak_core::darkbloom_mcp::{
 };
 use cloak_core::local_models_studio::is_strict_loopback_endpoint;
 use cloak_core::storage::{ProcessJobObject, reject_symlink_path};
-use cloak_door::local_server::{HealthProbeInfo, classify_server_tag};
+use cloak_door::local_server::{
+    HealthProbeInfo, classify_server_tag, is_cuda_basalt_props, parse_health_probe,
+    uniform_models_owner,
+};
 use serde_json::Value;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -149,28 +152,12 @@ impl LoopbackProbe<'_> {
         let Some(resp) = self.request("/health", None, MAX_HEALTH_BODY_BYTES) else {
             return HealthProbeInfo::default();
         };
-        let hdr_ver = resp.mlx_version_header.or(resp.server_header);
-        let body_json = serde_json::from_slice::<Value>(&resp.body).ok();
-        let low = String::from_utf8_lossy(&resp.body).to_ascii_lowercase();
-        let status = match resp.status {
-            200 => Some("ready"),
-            503 if low.contains("loading") => Some("loading"),
-            503 if low.contains("warming") => Some("warming"),
-            503 => Some("unavailable"),
-            _ => None,
-        }
-        .map(str::to_owned);
-        let version = body_json
-            .as_ref()
-            .and_then(|v| v.get("version").or_else(|| v.get("server_version")))
-            .and_then(Value::as_str)
-            .or_else(|| hdr_ver.as_deref()?.split('/').nth(1))
-            .map(str::to_owned);
-        HealthProbeInfo {
-            status,
-            version,
-            body_json,
-        }
+        parse_health_probe(
+            resp.status,
+            &resp.body,
+            resp.server_header,
+            resp.mlx_version_header,
+        )
     }
 
     pub(crate) fn identify(
@@ -178,24 +165,13 @@ impl LoopbackProbe<'_> {
         hint: &'static str,
         models: &Value,
     ) -> (&'static str, Option<Value>) {
-        let Some(rows) = models["data"].as_array().filter(|r| !r.is_empty()) else {
+        let Some(owner) = uniform_models_owner(models) else {
             return (hint, None);
         };
-        let mut owners = rows
-            .iter()
-            .map(|r| r["owned_by"].as_str().unwrap_or_default());
-        let owner = owners.next().unwrap_or_default().to_ascii_lowercase();
-        if owners.any(|other| !other.eq_ignore_ascii_case(&owner)) {
-            return (hint, None);
-        }
         match owner.as_str() {
             "basalt" => {
                 let props = self.json("/props", MAX_META_BODY_BYTES);
-                if props.as_ref().is_some_and(|p| {
-                    p["basalt"]["capabilities"].is_array()
-                        && p["model_alias"].is_string()
-                        && p["is_sleeping"].is_boolean()
-                }) {
+                if props.as_ref().is_some_and(is_cuda_basalt_props) {
                     return ("Basalt CUDA", props);
                 }
                 if let Some(r) = self.json("/health/ready", MAX_HEALTH_BODY_BYTES)

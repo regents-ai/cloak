@@ -253,30 +253,14 @@ fn parse_venice_rate_limits_body(
     stamp: CloudPostureStamp,
 ) -> Option<(VeniceLiveSnapshot, bool)> {
     let parsed = VeniceAccountStatus::parse_rate_limits_body(body, via_tor)?;
-    let mut tiers = BTreeMap::new();
-    if let Ok(root) = serde_json::from_slice::<Value>(body) {
-        let list = root
-            .pointer("/data/rateLimits")
-            .or_else(|| root.get("rateLimits"))
-            .and_then(Value::as_array);
-        for entry in list.into_iter().flatten() {
-            if let (Some(id), Some(tier)) = (
-                entry.get("apiModelId").and_then(Value::as_str),
-                entry.get("tier").and_then(nonempty_json_str),
-            ) {
-                tiers.insert(id.to_owned(), tier.to_owned());
-            }
-        }
-    }
     let rates = parsed
         .rate_limits
         .into_iter()
         .take(32)
         .map(|r| VeniceLiveRateRow {
-            tier: tiers
-                .get(&r.api_model_id)
-                .cloned()
-                .unwrap_or_else(|| "Private ZDR".into()),
+            tier: r
+                .tier
+                .unwrap_or_else(|| "Unreported (check catalog)".into()),
             model_id: r.api_model_id,
             rpm: r.rpm,
             tpm: r.tpm,
@@ -3527,7 +3511,7 @@ impl WorkspaceWindow {
             ),
             Row::view_switch(
                 "Include anonymized models",
-                "Upstream providers may retain prompts.",
+                "Private tier is contractual zero retention (not E2EE); anonymized hosts may retain prompts.",
                 (
                     "venice-all-tiers-switch",
                     ui.venice_all_tiers,
@@ -4101,8 +4085,9 @@ impl WorkspaceWindow {
             .child(PostureBanner::note(
                 NoticeTone::Neutral,
                 "Cloud Client (3-OS) vs MLX Host (macOS Apple Silicon)",
-                "Weight hashes are verified, but compute integrity proofs and relay-blind \
-                 encryption are currently unavailable. Serving hosts read plaintext prompts.",
+                "Weight-hash checks are model-specific (unreported on routed models); compute \
+                 proofs and hardware TEE attestation are unsupported, and partial leg encryption \
+                 is coordinator-to-provider only (not client E2EE). Serving hosts read plaintext.",
                 cx,
             ))
             .child(UiSurface::group_rows("malibu-10x-panel", rows, cx))

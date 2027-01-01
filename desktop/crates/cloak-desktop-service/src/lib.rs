@@ -25,8 +25,8 @@ pub mod service;
 pub use cloak_core::external_mcp::ExternalMcpTraceStep;
 pub use cloak_door::local_server::{
     HealthProbeInfo, apply_omlx_models_metadata, classify_server_tag, format_muse_inference_error,
-    format_omlx_error, identify_from_health, is_omlx_native_video_model_type, omlx_supports_v088,
-    qualify_server_caveats,
+    format_omlx_error, identify_from_health, is_discovered_server_ready,
+    is_omlx_native_video_model_type, omlx_supports_v088, qualify_server_caveats,
 };
 pub use cloak_door::{CloudRouteSettings, ContextPermissionDecision, ContextPermissionPrompt};
 pub use domains::agent_home::{

@@ -72,13 +72,14 @@ mod managed {
     use cloak_core::app_platform::read_bounded_json;
     #[cfg(target_os = "macos")]
     use cloak_core::models::detect_system_memory_gib;
-    use cloak_core::sidecar_integrity::locate_bundled_manifest;
-    use cloak_core::sidecar_integrity::runtime_pack::RuntimeManifestDoc;
+    use cloak_core::sidecar_integrity::{
+        locate_bundled_manifest, runtime_pack::RuntimeManifestDoc,
+    };
     use cloak_core::state::constant_time_eq;
     use cloak_core::storage::{
         make_owner_only_dir, reject_symlink_path, spawn_managed_child, user_home_dir,
     };
-    use cloak_core::trust_bundle::sha256_file_hex;
+    use cloak_core::trust_bundle::{sha256_file_hex, sha256_hex};
     use std::collections::BTreeSet;
     use std::fs;
     use std::net::{Ipv4Addr, SocketAddr, TcpListener};
@@ -116,6 +117,14 @@ mod managed {
                 Self::TensorFold => "TensorFold",
             }
         }
+
+        pub const fn pack_id(self) -> &'static str {
+            match self {
+                Self::MlxServe => "mlx_serve",
+                Self::Omlx => "omlx",
+                Self::TensorFold => "tensorfold",
+            }
+        }
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +135,7 @@ mod managed {
         pub pin_error: Option<String>,
         /// Only the service can bind a managed engine to files from the bundled manifest.
         pins: Vec<(PathBuf, String)>,
+        provenance_digest: Option<String>,
     }
 
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -198,20 +208,39 @@ mod managed {
                 source_label: source.into(),
                 pin_error: None,
                 pins: Vec::new(),
+                provenance_digest: None,
             }
+        }
+
+        pub fn provenance_digest(&self) -> Option<&str> {
+            self.provenance_digest.as_deref()
+        }
+
+        pub fn same_provenance(&self, other: &Self) -> bool {
+            self.pin_error.is_none()
+                && other.pin_error.is_none()
+                && self.kind == other.kind
+                && self.path == other.path
+                && self.provenance_digest.is_some()
+                && self.provenance_digest == other.provenance_digest
         }
 
         fn check_pins(&self) -> Result<(), String> {
-            for (path, digest) in &self.pins {
-                verify_pin(path, digest, self.kind.label())?;
+            let lbl = self.kind.label();
+            if self.pins.is_empty() {
+                return self
+                    .provenance_digest
+                    .as_deref()
+                    .map_or(Ok(()), |d| verify_pin(&self.path, d, lbl));
             }
-            Ok(())
+            self.pins
+                .iter()
+                .try_for_each(|(p, d)| verify_pin(p, d, lbl))
         }
 
         fn bind_pack(&mut self, doc: &RuntimeManifestDoc, root: &Path) -> Result<(), String> {
-            let (pack, exe, companion) = match self.kind {
+            let (exe, companion) = match self.kind {
                 ManagedMlxKind::MlxServe => (
-                    "mlx_serve",
                     "mlx_serve_bin",
                     if cfg!(target_os = "macos") {
                         "mlx_serve_metallib"
@@ -219,11 +248,10 @@ mod managed {
                         "mlx_serve_libmlx"
                     },
                 ),
-                ManagedMlxKind::TensorFold => {
-                    ("tensorfold", "tensorfold_native", "tensorfold_libtfgrammar")
-                }
+                ManagedMlxKind::TensorFold => ("tensorfold_native", "tensorfold_libtfgrammar"),
                 ManagedMlxKind::Omlx => return Err("oMLX is installed separately.".into()),
             };
+            let pack = self.kind.pack_id();
             let spec = find_spec(pack).ok_or("This runtime is unavailable on this platform.")?;
             // Older bundles shipped mlx-serve and its Metal library as two individual pins.
             let pins = if cfg!(target_os = "macos")
@@ -254,7 +282,14 @@ mod managed {
                 }
                 self.pins.push((root.join(pin.path), pin.sha256));
             }
+            self.pins.sort();
             self.check_pins()?;
+            let digest_input: String = self
+                .pins
+                .iter()
+                .map(|(p, d)| format!("{}\0{}\n", p.display(), d.trim().to_ascii_lowercase()))
+                .collect();
+            self.provenance_digest = Some(sha256_hex(digest_input.as_bytes()));
             self.source_label.push_str(" (verified)");
             Ok(())
         }
@@ -309,10 +344,10 @@ mod managed {
         for (kind, exe) in [
             (ManagedMlxKind::TensorFold, "tensorfold_native"),
             (ManagedMlxKind::MlxServe, "mlx_serve_bin"),
-        ] {
-            if !kind.supported_here() {
-                continue;
-            }
+        ]
+        .into_iter()
+        .filter(|(k, _)| k.supported_here())
+        {
             let Some(bin_pin) = pin(exe) else { continue };
             let roots = bundle_dir
                 .map(|r| (r, "Bundled Cloak runtime"))
@@ -344,72 +379,51 @@ mod managed {
         if !cfg!(target_os = "macos") {
             return report;
         }
-        let runtimes = [
-            (ManagedMlxKind::MlxServe, "mlx_serve", "mlx-serve"),
-            (ManagedMlxKind::Omlx, "omlx", "omlx"),
-        ];
-        let mut cands = Vec::new();
-        let mut add = |k, p: PathBuf, src: &'static str, cellar| cands.push((k, p, src, cellar));
-        for (kind, pack, bin) in runtimes {
+        let home = user_home_dir();
+        let (packs, runtimes) = (data_dir.join("runtime-packs"), data_dir.join("runtimes"));
+        for (kind, bin) in [
+            (ManagedMlxKind::MlxServe, "mlx-serve"),
+            (ManagedMlxKind::Omlx, "omlx"),
+        ] {
+            if seen.contains(&kind) {
+                continue;
+            }
+            let mut cands = Vec::new();
+            let mut push = |p: PathBuf, src: &'static str, cellar| cands.push((p, src, cellar));
             if kind != ManagedMlxKind::MlxServe || !blocked_unpinned {
-                add(
-                    kind,
-                    data_dir.join("runtime-packs").join(pack).join(bin),
+                push(
+                    packs.join(kind.pack_id()).join(bin),
                     "Cloak runtime pack (unpinned)",
                     false,
                 );
-                add(
-                    kind,
-                    data_dir.join("runtimes").join(bin),
-                    "Cloak runtimes dir",
-                    false,
-                );
+                push(runtimes.join(bin), "Cloak runtimes dir", false);
             }
-            add(
-                kind,
-                Path::new("/opt/homebrew/bin").join(bin),
-                "Homebrew",
-                true,
-            );
-            add(
-                kind,
+            push(Path::new("/opt/homebrew/bin").join(bin), "Homebrew", true);
+            push(
                 Path::new("/usr/local/bin").join(bin),
                 "System (/usr/local/bin)",
                 false,
             );
-        }
-        if let Some(home) = user_home_dir() {
-            for (kind, _, bin) in runtimes {
-                add(
-                    kind,
-                    home.join(".local/bin").join(bin),
-                    "~/.local/bin",
-                    false,
-                );
+            if let Some(h) = home.as_deref() {
+                push(h.join(".local/bin").join(bin), "~/.local/bin", false);
                 if kind == ManagedMlxKind::MlxServe {
-                    add(
-                        kind,
-                        home.join(".cargo/bin").join(bin),
-                        "~/.cargo/bin",
-                        false,
-                    );
+                    push(h.join(".cargo/bin").join(bin), "~/.cargo/bin", false);
                 }
             }
-        }
-        for (kind, path, src, allow_cellar) in cands {
-            if seen.contains(&kind) {
-                continue;
-            }
-            match resolve_exec(&path, allow_cellar) {
-                Ok(Some((p, cellar))) => {
-                    seen.insert(kind);
-                    let lbl = if cellar { "Homebrew (Cellar)" } else { src };
-                    report
-                        .binaries
-                        .push(DetectedMlxBinary::candidate(kind, p, lbl));
+            for (path, src, allow_cellar) in cands {
+                match resolve_exec(&path, allow_cellar) {
+                    Ok(Some((p, cellar))) => {
+                        let lbl = if cellar { "Homebrew (Cellar)" } else { src };
+                        let mut found = DetectedMlxBinary::candidate(kind, p, lbl);
+                        found.provenance_digest = sha256_file_hex(&found.path)
+                            .ok()
+                            .map(|d| d.trim().to_ascii_lowercase());
+                        report.binaries.push(found);
+                        break;
+                    }
+                    Err(true) => report.skipped_symlinks.push(path.display().to_string()),
+                    Ok(None) | Err(false) => {}
                 }
-                Err(true) => report.skipped_symlinks.push(path.display().to_string()),
-                Ok(None) | Err(false) => {}
             }
         }
         report
@@ -475,22 +489,6 @@ mod managed {
         )
     }
 
-    #[cfg(unix)]
-    fn tensorfold_args(model: &str, port: u16, key: &Path) -> Vec<String> {
-        vec![
-            "serve".into(),
-            model.into(),
-            "--host".into(),
-            "127.0.0.1".into(),
-            "--port".into(),
-            port.to_string(),
-            "--api-key-file".into(),
-            key.display().to_string(),
-            "--require-api-key".into(),
-            "--confidential".into(),
-        ]
-    }
-
     #[derive(Clone, Debug, Default)]
     pub struct MlxOptions {
         pub stream_experts: bool,
@@ -533,17 +531,13 @@ mod managed {
                 return Ok(id.into());
             }
             let variant = format!("{id}+glp");
-            if rows
-                .iter()
+            rows.iter()
                 .any(|r| loaded(r) && model_id(r) == Some(&variant))
-            {
-                Ok(variant)
-            } else {
-                Err(
+                .then_some(variant)
+                .ok_or_else(|| {
                     "This model did not load the GLP vector. Choose a compatible file or clear it."
-                        .into(),
-                )
-            }
+                        .into()
+                })
         }
     }
 
@@ -555,27 +549,18 @@ mod managed {
             tmp: &Path,
             strategy: LocalSpeculativeStrategy,
         ) -> Result<Vec<String>, String> {
-            let mut args: Vec<_> = [
-                "--serve",
-                "--model",
-                model,
-                "--host",
-                "127.0.0.1",
-                "--port",
-                &port.to_string(),
-                "--strict-model-ids",
-                "--max-resident-models",
-                "1",
-                "--log-file",
-                "off",
-                "--shutdown-persist-secs",
-                "0",
-                "--api-key-strict",
-                "--no-plugins",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+            let mut args: Vec<String> = "--serve --host 127.0.0.1 --strict-model-ids \
+                --max-resident-models 1 --log-file off --shutdown-persist-secs 0 \
+                --api-key-strict --no-plugins"
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
+            args.extend([
+                "--model".into(),
+                model.into(),
+                "--port".into(),
+                port.to_string(),
+            ]);
             #[cfg(unix)]
             args.extend([
                 "--api-key-file".into(),
@@ -656,11 +641,7 @@ mod managed {
             return Err("Cancelled before launch.".into());
         }
         let packs = data_dir.join("runtime-packs");
-        let sub = match bin.kind {
-            ManagedMlxKind::MlxServe => "mlx_serve",
-            ManagedMlxKind::Omlx => "omlx",
-            ManagedMlxKind::TensorFold => "tensorfold",
-        };
+        let sub = bin.kind.pack_id();
         let run_root = data_dir.join("runtime-sessions").join(sub);
         let run_lbl = format!("{sub} session folder");
         for (p, name) in [
@@ -708,24 +689,38 @@ mod managed {
         let mlx = bin.kind == ManagedMlxKind::MlxServe;
         let tmp = Path::new(&tmp_c);
         #[cfg(unix)]
+        let port_s = port.to_string();
+        #[cfg(unix)]
         let key_path = tmp.join("inference.key");
+        #[cfg(unix)]
+        let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         let engine_args = match bin.kind {
             ManagedMlxKind::MlxServe => options
                 .args(&model_c, port, tmp, strategy)
                 .map_err(cleanup)?,
             #[cfg(unix)]
-            ManagedMlxKind::TensorFold => tensorfold_args(&model_c, port, &key_path),
+            ManagedMlxKind::TensorFold => {
+                let mut a = words("serve --host 127.0.0.1 --require-api-key --confidential");
+                a.insert(1, model_c.clone());
+                a.extend([
+                    "--port".into(),
+                    port_s,
+                    "--api-key-file".into(),
+                    key_path.display().to_string(),
+                ]);
+                a
+            }
             #[cfg(target_os = "macos")]
-            ManagedMlxKind::Omlx => vec![
-                "serve".into(),
-                "--model-dir".into(),
-                model_c.clone(),
-                "--host".into(),
-                "127.0.0.1".into(),
-                "--port".into(),
-                port.to_string(),
-                "--no-cache".into(),
-            ],
+            ManagedMlxKind::Omlx => {
+                let mut a = words("serve --host 127.0.0.1 --no-cache");
+                a.extend([
+                    "--model-dir".into(),
+                    model_c.clone(),
+                    "--port".into(),
+                    port_s,
+                ]);
+                a
+            }
             #[cfg(not(target_os = "macos"))]
             _ => return Err(cleanup(format!("{lbl} is unavailable on this device."))),
         };

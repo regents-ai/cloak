@@ -69,34 +69,7 @@ pub fn parse_tor_endpoint(raw: &str) -> (Option<u16>, Option<String>) {
 }
 
 pub fn guess_deliverable_mime(file_name: &str) -> &'static str {
-    const MAP: &[(&str, &str)] = &[
-        ("json", "application/json"),
-        ("csv", "text/csv"),
-        ("md", "text/markdown"),
-        ("txt", "text/plain"),
-        ("log", "text/plain"),
-        ("png", "image/png"),
-        ("jpg", "image/jpeg"),
-        ("jpeg", "image/jpeg"),
-        ("webp", "image/webp"),
-        ("gif", "image/gif"),
-        ("mp4", "video/mp4"),
-        ("m4v", "video/mp4"),
-        ("mov", "video/quicktime"),
-        ("webm", "video/webm"),
-        ("mp3", "audio/mpeg"),
-        ("wav", "audio/wav"),
-        ("m4a", "audio/mp4"),
-        ("zip", "application/zip"),
-        ("pdf", "application/pdf"),
-    ];
-    let ext = Path::new(file_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-    ext.as_deref()
-        .and_then(|e| MAP.iter().find(|(k, _)| *k == e).map(|(_, v)| *v))
-        .unwrap_or("application/octet-stream")
+    tm::guess_mime_from_name(file_name)
 }
 
 pub fn open_controller(
@@ -896,24 +869,13 @@ pub fn parse_submission_rows(val: &Value) -> Vec<TaskmarketSubmissionRow> {
 }
 
 pub fn parse_action_queue_items(val: &Value) -> Vec<TaskmarketQueueItem> {
-    json_items(val, &["items", "actions", "pendingActions"])
-        .iter()
+    tm::normalize_action_queue(val)
+        .into_iter()
         .take(25)
-        .map(|item| {
-            let kind =
-                vs(item, &["action", "kind", "type"]).unwrap_or_else(|| "Pending action".into());
-            let task_id = vs(item, &["taskId", "task_id"]);
-            let detail = vs(item, &["reason", "summary", "status"])
-                .unwrap_or_else(|| "Awaiting action on Taskmarket".into());
-            let title = match &task_id {
-                Some(tid) => format!("{kind} · {tid}"),
-                None => kind,
-            };
-            TaskmarketQueueItem {
-                title,
-                detail,
-                task_id,
-            }
+        .map(|entry| TaskmarketQueueItem {
+            title: entry.display_title(),
+            detail: entry.display_detail(),
+            task_id: entry.task_id,
         })
         .collect()
 }

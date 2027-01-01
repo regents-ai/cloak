@@ -67,7 +67,8 @@ impl AnthropicBridge {
         let has_tool_use = !c.tool_calls.is_empty();
         for call in c.tool_calls {
             let call_id = call.id.ok_or_else(DoorFailure::invalid_upstream)?;
-            let input: Value = serde_json::from_str(&call.arguments).map_err(|_| DoorFailure::invalid_upstream())?;
+            let input: Value = cloak_core::jcs::parse_strict_tool_arguments_json(&call.arguments)
+                .map_err(|_| DoorFailure::invalid_upstream())?;
             blocks.push(json!({"type": "tool_use", "id": call_id, "name": call.name, "input": input}));
         }
         if blocks.is_empty() { blocks.push(json!({"type": "text", "text": ""})); }

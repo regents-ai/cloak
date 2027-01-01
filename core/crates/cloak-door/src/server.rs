@@ -1079,7 +1079,18 @@ fn effective_model(
         });
     }
     if listed(&asked) { return Ok(asked.into()); }
-    if matches!(route, DoorRoute::Tempo | DoorRoute::Zkapi | DoorRoute::Fluence | DoorRoute::OffRouter) {
+    if matches!(
+        route,
+        DoorRoute::Tempo
+            | DoorRoute::Zkapi
+            | DoorRoute::Fluence
+            | DoorRoute::OffRouter
+            | DoorRoute::Venice
+            | DoorRoute::Surplus
+            | DoorRoute::Gray
+            | DoorRoute::Malibu
+            | DoorRoute::OrbioGateway
+    ) {
         return if anthropic || is_virtual_alias || matches!(asked, "cloak" | "cloak/cloak") {
             pick.ok_or_else(|| DoorFailure::not_found("model_not_found", "The provider lists no models right now."))
         } else {
@@ -2663,6 +2674,49 @@ async fn run_completion_admitted(
         && let Err(e) = cloak_core::validate_pearl_request_capabilities(rec, &req_val)
     {
         return Err(holds.reject_before_send(&trace, DoorFailure::unprocessable(e.code(), e.to_string()), None));
+    }
+    if route == DoorRoute::OrbioGateway
+        && let Ok(gw_models) = cloak_core::parse_gateway_models(&list)
+        && let Some(rec) = gw_models.iter().find(|m| m.id == model)
+        && let Ok(req_val) = serde_json::from_slice::<Value>(&outbound_bytes)
+        && let Err(e) = cloak_core::validate_gateway_request_against_model(rec, &req_val)
+    {
+        return Err(holds.reject_before_send(
+            &trace,
+            DoorFailure::unprocessable("orbio_gateway_invalid_request", e.to_string()),
+            None,
+        ));
+    }
+    if route == DoorRoute::Venice && pricing.is_none() {
+        return Err(holds.reject_before_send(
+            &trace,
+            DoorFailure::new(
+                StatusCode::PAYMENT_REQUIRED,
+                "venice_price_missing",
+                format!("Venice catalog is missing valid USD pricing for '{model}'; blocked before sending."),
+            ),
+            None,
+        ));
+    }
+    if route == DoorRoute::Gray
+        && let Ok(req_val) = serde_json::from_slice::<Value>(&outbound_bytes)
+        && let Err(err) = crate::providers::preflight_gray_chat_body(
+            Some(&state.taskmarket_data_dir()),
+            &req_val,
+            state.config().gray_pin_ref.as_deref(),
+            false,
+        )
+    {
+        return Err(holds.reject_before_send(&trace, err, None));
+    }
+    if route == DoorRoute::Malibu
+        && let Ok(req_val) = serde_json::from_slice::<Value>(&outbound_bytes)
+        && let Err(err) = crate::providers::preflight_malibu_chat_model(
+            Some(&state.taskmarket_data_dir()),
+            &req_val,
+        )
+    {
+        return Err(holds.reject_before_send(&trace, err, None));
     }
     let (held_micro_usd_est, boundless_checkout) = if route.uses_spend_ledger() {
         authorize_spend_ctx(SpendAuthCtx {

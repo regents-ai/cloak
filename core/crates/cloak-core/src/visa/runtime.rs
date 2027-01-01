@@ -1,5 +1,5 @@
 //! Only the installed, reviewed stdio server may be started. No shell or public MCP proxy.
-use super::{Command, Request, invalid, tasks};
+use super::{ActionSpec, Command, Request, campaigns, card_pay, invalid, tasks};
 use crate::integration_kit::{DirectHttpOptions, IntegrationHttp};
 use crate::storage::{make_owner_only_dir, reject_symlink_path, user_home_dir};
 use flate2::read::GzDecoder;
@@ -22,10 +22,10 @@ use tokio::{
     time::timeout,
 };
 
-const VERSION: &str = "5.0.1";
+const VERSION: &str = "5.1.2";
 const NODE_VERSION: &str = "26.15.1";
 const ENTRY: &str = "dist/mcp-server/index.js";
-const ENTRY_SHA: &str = "9fd7aaa759624244bf94b4f4b9f03008b0b26a83c7f04c6de4176fb6e3b3c35b";
+const ENTRY_SHA: &str = "8ba66389381c2b69b2b904161e93e34a0bf4b315a79ec5db1ad75a514174fe99";
 const MODERN: &str = "2026-07-28";
 const LIMIT: usize = 1024 * 1024;
 const MAX_NODE_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
@@ -72,10 +72,9 @@ const fn current_node_dist() -> Option<NodeDist> {
 
 // Scripts disabled. Hash schemas with JCS.
 const PACKAGES: &[&str] = &[
-    "da346261879ab580640b0b79010299ebaba13f18540578b661ffdc058ac04baa",
-    "584cd28f4ff1e64c62823aa46f76029f6b0513002c9d1346e0bd956d525e00d7",
+    "2e01e6a5dc7b1438c7ecf31e4990f15ae9099f889b3db3c1f9f5bcaa027d1c54",
 ];
-const LOCKED_NODE_MODULES: &str = "1ebb7fdc617392a7c159bb126c1992af9da0e961cb3562ce62e19e932452fc2f";
+const LOCKED_NODE_MODULES: &str = "36d94c118bd09889310e8fe9bb2522352f53ff7ac8bbbd80febc88d457794079";
 const LOCKED_PACKAGE_JSON: &str = include_str!("package.json");
 const LOCKED_PACKAGE_LOCK: &str = include_str!("package-lock.json");
 const NODES: &[&str] = &[
@@ -87,11 +86,13 @@ const NODES: &[&str] = &[
     "9bd9754f5300bd7910f280d8e413f13bb1460b30457243aa366d253677e893f3",
 ];
 const SCHEMAS: &[(&str, &str)] = &[
-    ("status", "c77e4c35566956dfb43b129a885e578f7c0ff5c6605730ebfa9582b35d628c71"),
-    ("connect", "e401880fb0fa540dd16562b56dee2c840adccd9ea7fd92bb90b194757a84a625"),
-    ("read", "c78e63b73cf3b988cd986b5a14ba3a57a0f811207eb3954d9e9a3af5031092c6"),
-    ("discover", "ec0e995af7cca395cb00b5e4d83e6ccbcc2b8113aa1b059c4ee40455d9b3dcab"),
-    ("act", "9941df7d5fab14c9a5d11c662cea30af5bc8c81e28315a1bc7c1dd51dc3bda7a"),
+    ("status", "2c472b920a8f470a297a72d029aa26dd3adea06189c3516732a9b06d2f6b3bf4"),
+    ("connect", "68add9017edaeb35f38ce0127aa202354fef9cd6ff1936c0f21247f18865c0c8"),
+    ("read", "e58d6748dc248ea4ef7e98f1a524c0ef51c692d6b537e5e9c33588a1086dba78"),
+    ("discover", "ce3fa36462f916797ffc59480f9dae0c2942f24684bcbb9246016cc1c0a0c867"),
+    ("act", "ff5dbdebc39cdffeb155711351f4514268272433e1e36b8a94992ff0f762734a"),
+    ("pay", "3b59ff0695f3a4cab22a5d380fff819e81c2eb0dda596d194991bc2ecf5c30e9"),
+    ("payment_cancel", "e6406afb6bf61e2df3929ccf714d7b15fe487cc26baf549bef1a0e84e2fc10be"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -118,6 +119,32 @@ pub struct Inspection {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DailyCapBucket {
+    pub state: String,
+    pub remaining_micros: Option<u64>,
+    pub available_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyCapHeadroom {
+    pub owner: DailyCapBucket,
+    pub agent: DailyCapBucket,
+    pub agent_source: Option<String>,
+    pub observed_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerStep {
+    pub capability: String,
+    pub message: String,
+    pub url: Option<String>,
+    pub due_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Account {
     pub agent: String,
     pub name: String,
@@ -125,6 +152,10 @@ pub struct Account {
     pub directory: String,
     pub balance: Option<u64>,
     pub allowance: Option<u64>,
+    #[serde(default)]
+    pub daily_cap: Option<DailyCapHeadroom>,
+    #[serde(default)]
+    pub owner_steps: Vec<OwnerStep>,
     pub refreshed: i64,
 }
 
@@ -132,7 +163,11 @@ pub struct Account {
 pub(crate) struct Response {
     pub account: Option<Account>,
     pub search: Option<tasks::Search>,
+    pub campaign_detail: Option<campaigns::CampaignDetail>,
+    pub ephemeral_card: Option<card_pay::EphemeralCard>,
     pub link: Option<String>,
+    pub checklist: Vec<String>,
+    pub retry_after_seconds: Option<u64>,
     pub message: Option<String>,
 }
 
@@ -154,7 +189,8 @@ pub fn valid_handoff_url(raw: &str, agent_connected: bool) -> bool {
         return false;
     }
     let first = url.path_segments().and_then(|mut s| s.next()).unwrap_or_default();
-    matches!(first, "connect" | "setup" | "approve" | "approvals" | "agents") || (!agent_connected && url.path() == "/protected-agent")
+    matches!(first, "connect" | "setup" | "approve" | "approvals" | "agents" | "renew" | "settings")
+        || (!agent_connected && url.path() == "/protected-agent")
 }
 
 fn hash_tree(root: &Path, relative: &Path, hasher: &mut Sha256, left: &mut u64, skip_lock: bool) -> io::Result<()> {
@@ -326,27 +362,27 @@ fn evaluate_candidate(
     }
     if !is_verified_entry(&root) {
         return fail(RuntimeState::EntryMismatch, found_version, (node_verified, false, false),
-            "Visa CLI server files do not match the verified 5.0.1 release. Reinstall to continue.");
+            "Visa CLI server files do not match the verified 5.1.2 release. Reinstall to continue.");
     }
     let Ok((fingerprint, deps_ok)) = verify_tree_hash(layout, prefix, &root) else {
         return fail(RuntimeState::Error, found_version, (node_verified, true, false),
             "Could not verify the Visa CLI dependency folder. Reinstall or check permissions.");
     };
     let (state, detail) = if current_node_dist().is_none() {
-        (RuntimeState::UnsupportedPlatform, "Visa CLI 5.0.1 supports macOS and Linux. You can still draft and review here.")
+        (RuntimeState::UnsupportedPlatform, "Visa CLI 5.1.2 supports macOS and Linux. You can still draft and review here.")
     } else if !node_verified {
         (
             RuntimeState::NodeUnverified,
             concat!(
-                "Visa CLI 5.0.1 is installed, and Cloak needs a verified Node.js runtime. ",
+                "Visa CLI 5.1.2 is installed, and Cloak needs a verified Node.js runtime. ",
                 "Choose Install Visa CLI to install it automatically."
             ),
         )
     } else if !deps_ok {
         (RuntimeState::DependenciesDrifted,
-            "Visa CLI 5.0.1 is installed, and its dependencies differ from Cloak’s verified build. Sync Visa CLI to continue.")
+            "Visa CLI 5.1.2 is installed, and its dependencies differ from Cloak’s verified build. Sync Visa CLI to continue.")
     } else {
-        (RuntimeState::Ready, "Visa CLI 5.0.1 is verified and ready to connect.")
+        (RuntimeState::Ready, "Visa CLI 5.1.2 is verified and ready to connect.")
     };
     let inspection = make_inspection(
         state, found_version, Some(fingerprint.clone()), (node_verified, true, deps_ok), can_install, detail,
@@ -372,10 +408,10 @@ fn scan() -> (Option<Installation>, Inspection) {
     let (state, detail) = if !supported_os {
         (
             RuntimeState::UnsupportedPlatform,
-            "Visa CLI 5.0.1 supports macOS and Linux. You can still draft and review tasks locally here.",
+            "Visa CLI 5.1.2 supports macOS and Linux. You can still draft and review tasks locally here.",
         )
     } else {
-        (RuntimeState::NotInstalled, "Install Visa CLI 5.0.1 to verify your Visa card and connect.")
+        (RuntimeState::NotInstalled, "Install Visa CLI 5.1.2 to verify your Visa card and connect.")
     };
     (None, make_inspection(state, None, None, (node_verified, false, false), supported_os, detail))
 }
@@ -561,7 +597,7 @@ async fn download_and_extract_verified_node(
     Ok((node_bin, npm_cli))
 }
 
-/// Installs the exact SHA-512-locked `@visa/cli@5.0.1` dependency tree (and pinned Node.js runtime
+/// Installs the exact SHA-512-locked `@visa/cli@5.1.2` dependency tree (and pinned Node.js runtime
 /// if needed) with scripts disabled, verifying all SHA-256 checksums before swapping it in.
 pub(crate) async fn install(request: &Request, allowed: &(dyn Fn() -> bool + Send + Sync)) -> io::Result<Inspection> {
     let dist = current_node_dist().ok_or_else(|| invalid("One-click Visa CLI install is available on macOS and Linux."))?;
@@ -604,7 +640,7 @@ pub(crate) async fn install(request: &Request, allowed: &(dyn Fn() -> bool + Sen
         _ = cancel.changed() => { let _ = child.kill().await; return Err(invalid("Visa CLI installation was stopped.")); }
         done = timeout(Duration::from_secs(90), child.wait()) => match done {
             Ok(Ok(s)) if s.success() => {}
-            Ok(Ok(_)) => return Err(invalid("npm could not download Visa CLI 5.0.1. Check your internet connection and try again.")),
+            Ok(Ok(_)) => return Err(invalid("npm could not download Visa CLI 5.1.2. Check your internet connection and try again.")),
             Ok(Err(_)) => return Err(invalid("Could not finish installing Visa CLI.")),
             Err(_) => {
                 let _ = child.kill().await;
@@ -713,17 +749,33 @@ impl Client<'_> {
         self.require_tool(name)?;
         let response = self.rpc("tools/call", json!({"name": name, "arguments": args})).await?;
         let data = &response["structuredContent"];
-        if matches!(name, "status" | "act") && args.get("idempotency_key").or(args.get("operation")).is_some()
-            && data["code"] == "owner_declined" && data["next"] == "stop"
+        if matches!(name, "status" | "act" | "pay")
+            && args.get("idempotency_key").or(args.get("operation")).is_some()
+            && data["code"] == "owner_declined"
+            && data["next"] == "stop"
+        {
+            return Ok(data.clone());
+        }
+        if name == "pay"
+            && ((data["code"] == "invalid_request" && data["detail"] == "card_checkout_look")
+                || data.get("card_question").is_some())
         {
             return Ok(data.clone());
         }
         if response["isError"] == true || data["ok"] == false || data.get("code").is_some() || data.get("error").is_some() {
             return Err(invalid(match data["code"].as_str().unwrap_or("") {
                 "owner_declined" => "You declined the request in Visa.",
+                "update_required" => "Visa CLI needs an update. Run Update Visa CLI in Overview.",
+                "grant_required" => "This agent has no active spending approval. Reconnect it in the Visa Console.",
                 "agent_inactive" | "setup_required" => "Check your original agent in Visa before continuing.",
                 "expired" => "The Visa request expired. Check its status.",
-                "over_max" | "wallet_funds_insufficient" => "Visa requires a fee. Cloak only submits free entries.",
+                "limit_reached" => "This amount exceeds your Visa spending limit or daily limit.",
+                "over_max" => "The cost is higher than the maximum amount you approved.",
+                "wallet_funds_insufficient" => "Your Visa OUSD wallet does not hold enough for this amount.",
+                "blocked" => "Visa refused this request. Nothing was charged or sent.",
+                "merchant_unsupported" => "This merchant or checkout page is not supported for Visa card pay yet.",
+                "conflict" => "This task or payment changed in Visa. Refresh status before trying again.",
+                "outcome_unknown" => "The result is not confirmed yet. Check status before trying anything else.",
                 "rate_limited" => "Visa is limiting requests. Try again later.",
                 "local_keystore" => "Visa could not access the system keychain.",
                 _ => "Visa could not complete this step. Check its status before continuing.",
@@ -739,9 +791,69 @@ pub(crate) fn owner_link(data: &Value) -> Option<String> {
     const POINTERS: &[&str] = &[
         "/approval_url", "/setup_url", "/owner_url", "/owner/url", "/setup/owner_url", "/connect_url",
         "/approval/url", "/connection/url", "/setup/url", "/connection/approval_url",
+        "/continuation/url", "/card_purchase/approval/url", "/payment/approval/url",
         "/waiting_on/approval_url", "/waiting_on/url", "/url",
     ];
     POINTERS.iter().find_map(|key| data.pointer(key)?.as_str().map(str::to_owned))
+}
+
+pub(crate) fn response_meta(envelope: &Value, include_link: bool) -> Response {
+    let ans = envelope.get("operation").filter(|o| o.is_object()).unwrap_or(envelope);
+    Response {
+        link: include_link.then(|| owner_link(ans).or_else(|| owner_link(envelope))).flatten(),
+        checklist: checklist_lines(ans).or_else(|| checklist_lines(envelope)).unwrap_or_default(),
+        retry_after_seconds: ans["retry_after_seconds"].as_u64().or(envelope["retry_after_seconds"].as_u64()),
+        message: ans["say"].as_str().or(envelope["say"].as_str())
+            .or(ans["message"].as_str()).or(envelope["message"].as_str()).map(str::to_owned),
+        ..Response::default()
+    }
+}
+
+pub(crate) fn checklist_lines(data: &Value) -> Option<Vec<String>> {
+    let raw = data.get("show")?;
+    let clean = |s: &str| {
+        let t: String = s.chars().filter(|c| !c.is_control()).take(240).collect();
+        (!t.trim().is_empty()).then_some(t)
+    };
+    let lines: Vec<String> = if let Some(arr) = raw.as_array() {
+        arr.iter().filter_map(Value::as_str).filter_map(clean).take(12).collect()
+    } else {
+        raw.as_str()?.lines().filter_map(clean).take(12).collect()
+    };
+    (!lines.is_empty()).then_some(lines)
+}
+
+fn parse_cap_bucket(val: &Value) -> Option<DailyCapBucket> {
+    let state = val["state"].as_str()?.to_owned();
+    let remaining_micros = val["remaining_micros"]
+        .as_str().and_then(|s| s.parse::<u64>().ok())
+        .or(val["remaining_micros"].as_u64());
+    let available_at = val["available_at"].as_str().map(str::to_owned);
+    Some(DailyCapBucket { state, remaining_micros, available_at })
+}
+
+fn parse_daily_cap(data: &Value) -> Option<DailyCapHeadroom> {
+    let dch = data.pointer("/money/daily_cap_headroom")?;
+    Some(DailyCapHeadroom {
+        owner: parse_cap_bucket(&dch["owner"])?,
+        agent: parse_cap_bucket(&dch["agent"])?,
+        agent_source: dch.pointer("/agent/source").and_then(Value::as_str).map(str::to_owned),
+        observed_at: dch["observed_at"].as_str().map(str::to_owned),
+    })
+}
+
+fn parse_owner_steps(data: &Value) -> Vec<OwnerStep> {
+    data["owner_steps"].as_array().into_iter().flatten().take(8).filter_map(|step| {
+        let message = step["message"].as_str()?.trim();
+        if message.is_empty() { return None; }
+        let url = step["url"].as_str().filter(|u| valid_handoff_url(u, true)).map(str::to_owned);
+        Some(OwnerStep {
+            capability: step["capability"].as_str().unwrap_or("account").to_owned(),
+            message: message.chars().take(240).collect(),
+            url,
+            due_at: step["due_at"].as_str().map(str::to_owned),
+        })
+    }).collect()
 }
 
 fn account(data: &Value, prior: Option<&Account>) -> io::Result<Account> {
@@ -768,6 +880,8 @@ fn account(data: &Value, prior: Option<&Account>) -> io::Result<Account> {
             .unwrap_or_else(|| "Unverified".into()),
         balance: micros("balance_micros"),
         allowance: micros("authorization_remaining_micros"),
+        daily_cap: parse_daily_cap(data),
+        owner_steps: parse_owner_steps(data),
         refreshed: chrono::Utc::now().timestamp(),
     })
 }
@@ -850,8 +964,59 @@ pub(crate) async fn read(
             Command::Find | Command::IncludeAll => {
                 result.search = Some(tasks::find(&mut client, &active.agent, query, *command == Command::IncludeAll).await?);
             }
-            Command::Submit | Command::Check => result = tasks::worker(data_dir, &mut client, request, &active, allowed).await?,
-            _ => {}
+            Command::Submit | Command::Check => {
+                result = tasks::worker(data_dir, &mut client, request, &active, allowed).await?;
+            }
+            Command::Settle => {
+                result = tasks::settle_task(data_dir, &mut client, request, &active).await?;
+            }
+            Command::PostCampaign => {
+                let Some(ActionSpec::PostCampaign(draft)) = &request.extra else {
+                    return Err(invalid("Enter campaign details before posting."));
+                };
+                result = campaigns::post_campaign(data_dir, &mut client, request, &active, draft, allowed).await?;
+            }
+            Command::CheckCampaign => {
+                result = campaigns::check_campaign(data_dir, &mut client, request, &active).await?;
+            }
+            Command::CampaignStatus => {
+                let Some(ActionSpec::CampaignStatus { task_id }) = &request.extra else {
+                    return Err(invalid("Choose a posted campaign to inspect."));
+                };
+                result = campaigns::campaign_status(&mut client, &active, task_id).await?;
+            }
+            Command::ManageCampaign => {
+                let Some(ActionSpec::ManageCampaign(spec)) = &request.extra else {
+                    return Err(invalid("Choose a campaign action before continuing."));
+                };
+                result = campaigns::manage_campaign(data_dir, &mut client, request, &active, spec).await?;
+            }
+            Command::CardPay => {
+                let Some(ActionSpec::CardPay(spec)) = &request.extra else {
+                    return Err(invalid("Enter checkout details before starting card pay."));
+                };
+                result = card_pay::start_or_resume(data_dir, &mut client, request, &active, spec, allowed).await?;
+            }
+            Command::CheckCardPay => {
+                result = card_pay::check_or_collect(data_dir, &mut client, request, &active).await?;
+            }
+            Command::CardCheckoutResult => {
+                let Some(ActionSpec::CardOutcome(spec)) = &request.extra else {
+                    return Err(invalid("Choose a checkout result to report."));
+                };
+                result = card_pay::report_outcome(data_dir, &mut client, request, &active, spec).await?;
+            }
+            Command::CancelPayment => {
+                result = card_pay::cancel_payment(data_dir, &mut client, request, &active).await?;
+            }
+            Command::Connect | Command::Refresh => {
+                result.checklist = checklist_lines(&status).unwrap_or_default();
+                result.message = status["say"].as_str().map(str::to_owned);
+            }
+            Command::State | Command::Inspect | Command::Install | Command::Enable
+            | Command::Disable | Command::Disconnect | Command::Save | Command::Stage
+            | Command::ClearFiles | Command::Compose | Command::Review
+            | Command::RecordPayout | Command::DismissProposal => {}
         }
         result.account = Some(active);
         Ok(result)
@@ -923,7 +1088,7 @@ mod tests {
         );
         let report = make_inspection(
             RuntimeState::DependenciesDrifted,
-            Some("5.0.1".into()),
+            Some("5.1.2".into()),
             Some("abc".into()),
             (true, true, false),
             true,
@@ -931,7 +1096,7 @@ mod tests {
         );
         assert!(!report.ready);
         assert!(report.can_install);
-        assert_eq!(report.expected_version, "5.0.1");
+        assert_eq!(report.expected_version, "5.1.2");
     }
 
     #[test]

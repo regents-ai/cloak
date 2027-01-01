@@ -252,7 +252,7 @@ impl WorkspaceWindow {
                     Sw(
                         "surplus-zdr-switch",
                         "Strict Zero Retention (:zdr)",
-                        "Sends x-si-require: data.zdr on /zdr route and stops if no ZDR provider is available.",
+                        "Checks model-specific ZDR before sending on /zdr and stops instead of falling back to standard.",
                         ui.surplus_require_zdr,
                         |st, v| st.surplus_require_zdr = v,
                     ),

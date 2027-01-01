@@ -282,7 +282,8 @@ pub fn dispatch_visa_mcp_tool(
                 let listings: Vec<Value> = ws.results.iter()
                     .filter(|l| (!eligible_only || l.eligible) && matches(&l.task)).take(limit)
                     .map(|l| json!({
-                        "taskId": l.task.id, "title": l.task.title, "rewardMicroOusd": l.task.reward,
+                        "taskId": l.task.id, "title": l.task.title, "mode": l.mode,
+                        "placesLeft": l.places_left, "rewardMicroOusd": l.task.reward,
                         "depositMicroOusd": l.deposit, "feeCapMicroOusd": l.fee_cap, "dueUnix": l.task.due,
                         "flagged": l.task.flagged, "verifiedWorker": l.verified_worker,
                         "eligible": l.eligible, "termsSha256": l.terms,
@@ -507,6 +508,8 @@ mod tests {
                 directory: "production".into(),
                 balance: Some(9_999_000),
                 allowance: Some(5_000_000),
+                daily_cap: None,
+                owner_steps: Vec::new(),
                 refreshed: Utc::now().timestamp(),
             });
             let ws = j.projects.entry("personal".into()).or_default();
@@ -524,6 +527,9 @@ mod tests {
                 deposit: Some(0),
                 fee_cap: Some(0),
                 visibility: Some("public".into()),
+                mode: Some("bounty".into()),
+                places_left: None,
+                task_url: None,
                 verified_worker: true,
                 terms,
                 eligible: true,

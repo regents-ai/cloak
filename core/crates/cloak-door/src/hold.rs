@@ -48,8 +48,32 @@ impl Pricing {
                 .filter(|v| v.is_finite() && *v >= 0.0)
                 .reduce(f64::max)
         };
-        let input = rate("input").or_else(|| rate("prompt").map(|p| p * 1_000_000.0));
-        let output = rate("output").or_else(|| rate("completion").map(|c| c * 1_000_000.0));
+        let has_override_container = [
+            "overrides",
+            "pricing_overrides",
+            "scheduled_overrides",
+            "schedule",
+            "windows",
+        ]
+        .iter()
+        .any(|k| {
+            entry.get(*k).is_some()
+                || entry.get("pricing").and_then(|p| p.get(*k)).is_some()
+        });
+        let sched = has_override_container
+            .then(|| cloak_core::orbio::service::parse_gateway_max_mtok_pricing(entry));
+        let input = rate("input")
+            .or_else(|| rate("prompt").map(|p| p * 1_000_000.0))
+            .into_iter()
+            .chain(sched.and_then(|s| s.max_input_usd_per_mtok))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .reduce(f64::max);
+        let output = rate("output")
+            .or_else(|| rate("completion").map(|c| c * 1_000_000.0))
+            .into_iter()
+            .chain(sched.and_then(|s| s.max_output_usd_per_mtok))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .reduce(f64::max);
         (protocol_cap_micro_usd.is_some() || min_output_tokens.is_some() || input.is_some() || output.is_some())
             .then_some(Self {
                 protocol_cap_micro_usd, min_output_tokens, input_bound,
@@ -116,7 +140,23 @@ pub(crate) fn charge_detailed(completion: &[u8], pricing: Option<Pricing>, route
             compute_micro_usd, diem_micro_usd: r.diem_micro_units(), usd_micro_usd: r.usd_micro_units(),
         };
     }
-    let Some(usage) = serde_json::from_slice::<Value>(completion).ok().and_then(|v| v.get("usage").cloned()) else {
+    let Ok(root) = serde_json::from_slice::<Value>(completion) else {
+        return ChargeOutcome::Unknown;
+    };
+    if route == DoorRoute::Phala {
+        if let Some(compute_micro_usd) = cloak_core::cloud_usage::extract_reported_cost_micro_usd(&root) {
+            return ChargeOutcome::Reported {
+                compute_micro_usd,
+                diem_micro_usd: None,
+                usd_micro_usd: Some(compute_micro_usd),
+            };
+        }
+        // Omitted or null `usage.cost` on Phala (#957) is unknown, never `$0` / free.
+        if pricing.is_none() {
+            return ChargeOutcome::Unknown;
+        }
+    }
+    let Some(usage) = root.get("usage") else {
         return ChargeOutcome::Unknown;
     };
     let count = |a: &str, b: &str| usage.get(a).or_else(|| usage.get(b)).and_then(Value::as_i64).unwrap_or(0);
@@ -139,6 +179,9 @@ fn is_uncharged_common_code(code: &str) -> bool {
         code,
         "provider_unavailable" | "provider_unreachable" | "disallowed_provider_origin" | "redirect_refused"
             | "chat_model_required" | "chat_storage_disabled" | "chat_request_declined" | "fluence_zdr_unavailable"
+            | "surplus_zdr_unavailable" | "surplus_zdr_incompatible_store"
+            | "gray_route_ineligible" | "malibu_model_unavailable"
+            | "venice_model_mismatch" | "venice_price_missing" | "orbio_gateway_invalid_request"
             | "chutes_attestation_failed" | "chutes_e2ee_not_configured" | "invalid_identity" | "tor_not_running"
             | "sender_sidecar_unavailable" | "sender_unreachable"
             | "pearl_not_configured" | "pearl_residency_mismatch" | "pearl_profile_blocked"
@@ -165,7 +208,9 @@ pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
                 | "surplus_guard_persist_failed" | "surplus_sign_failed" | "surplus_encode_failed"
                 | "boundless_x402_paused" | "boundless_x402_invalid_offer" | "boundless_x402_unavailable"
                 | "boundless_x402_refused" | "near_sidecar_missing" | "near_sidecar_spawn_failed"
-                | "near_not_sent" | "phala_not_sent" | "phala_no_verified_host" | "orbio_tor_not_qualified"
+                | "near_not_sent" | "phala_not_sent" | "phala_no_verified_host"
+                | "phala_pinned_instance_invalid" | "antseed_endpoint_not_served"
+                | "orbio_tor_not_qualified"
                 | "orbio_worker_unavailable" | "orbio_trust_policy_outdated" | "orbio_broker_blocked"
                 | "orbio_incognito_unavailable" | "orbio_gateway_unavailable" | "orbio_profile_blocked"
                 | "orbio_scope_required" | "orbio_not_connected" | "opengradient_not_configured"

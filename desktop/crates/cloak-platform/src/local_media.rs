@@ -98,7 +98,8 @@ mod macos_impl {
 
     type CFRef = *const c_void;
 
-    const MAX_IMAGE_PIXELS: u64 = 100_000_000;
+    const MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
+    const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
     const MAX_VISION_EDGE: usize = 1_600;
     const MAX_VISION_JPEG_BYTES: usize = 1_500_000;
     const MAX_PDF_RENDER_EDGE: f64 = 1_280.0;
@@ -618,6 +619,16 @@ mod macos_impl {
         }
     }
 
+    fn validate_image_dims(w: u64, h: u64, label: &str) -> Result<(u32, u32), String> {
+        if w == 0 || h == 0 || w > i32::MAX as u64 || h > i32::MAX as u64 {
+            return Err(format!("{label} dimensions exceed safety limit."));
+        }
+        if w.saturating_mul(h) > MAX_IMAGE_PIXELS {
+            return Err(format!("{label} exceeds the 64 megapixel safety limit."));
+        }
+        Ok((w as u32, h as u32))
+    }
+
     pub(super) fn decode_and_ocr_image(
         ext: &str,
         bytes: &[u8],
@@ -626,6 +637,12 @@ mod macos_impl {
     ) -> Result<DecodedLocalImage, String> {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled.".into());
+        }
+        if bytes.is_empty() {
+            return Err(format!("unreadable {ext} image"));
+        }
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return Err("Image exceeds the 25 MiB safety limit.".into());
         }
         let Ok(len) = isize::try_from(bytes.len()) else {
             return Err(format!("unreadable {ext} image"));
@@ -643,9 +660,7 @@ mod macos_impl {
         let h = dict_i64(props.as_ptr(), unsafe { kCGImagePropertyPixelHeight })
             .filter(|&v| v > 0)
             .ok_or_else(|| format!("unreadable {ext} image"))? as u64;
-        if w.saturating_mul(h) > MAX_IMAGE_PIXELS {
-            return Err("Image exceeds the 100 megapixel safety limit.".into());
-        }
+        validate_image_dims(w, h, "Image")?;
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled.".into());
         }
@@ -657,8 +672,11 @@ mod macos_impl {
             CGImageSourceCreateImageAtIndex(src.as_ptr(), 0, no_cache.as_ptr())
         })
         .ok_or_else(|| format!("unreadable {ext} image"))?;
-        let width = u32::try_from(w).unwrap_or(u32::MAX);
-        let height = u32::try_from(h).unwrap_or(u32::MAX);
+        let (width, height) = validate_image_dims(
+            unsafe { CGImageGetWidth(cg_img.as_ptr()) } as u64,
+            unsafe { CGImageGetHeight(cg_img.as_ptr()) } as u64,
+            "Decoded image",
+        )?;
         let jpeg_bytes = if transcode_to_jpeg {
             Some(
                 encode_cg_image_as_jpeg(&cg_img)
