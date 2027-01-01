@@ -17,19 +17,21 @@ permissions: {}
 
 jobs:
   lookup:
+    permissions: { actions: read }
     runs-on: ubuntu-24.04
     outputs:
       covered: ${{ steps.proof.outputs.covered }}
     steps:
-      # Read public metadata only. Any miss, API failure or incomplete attempt leaves the original jobs enabled.
+      # Read public run metadata with the job token. Any miss or API failure leaves the original jobs enabled.
       - id: proof
         env:
+          GH_TOKEN: ${{ github.token }}
           FILE: ${{ inputs.file }}
           EXPECTED: ${{ inputs.expected }}
         run: |
           set -o pipefail
           api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
-          get() { curl -fsS --max-time 10 "$api/$1"; }
+          get() { curl -fsS --max-time 10 -H @- "$api/$1" <<<"Authorization: Bearer $GH_TOKEN"; }
           query="branch=feat%2Fgpui-verify&event=push&head_sha=$GITHUB_SHA&per_page=1"
           prior=$(get "workflows/$FILE/runs?$query" | jq -er '
             .workflow_runs[0] | select(
