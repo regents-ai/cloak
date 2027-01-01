@@ -63,6 +63,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
   GPUI_LINUX_APT_PKGS: build-essential cmake pkg-config libclang-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev libxcb-randr0-dev libx11-dev libx11-xcb-dev libwayland-dev libvulkan-dev libfontconfig1-dev libfreetype-dev libdbus-1-dev libssl-dev desktop-file-utils
 
 jobs:
@@ -156,7 +158,7 @@ jobs:
         with:
           key: gpui-macos-check
           workspaces: desktop -> target
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+          save-if: ${{ github.event_name == 'push' && contains(fromJSON('["main","beta","feat/gpui-verify"]'), github.ref_name) }}
 
       - name: Strict clippy (default + fixture-pilot)
         run: |
@@ -219,7 +221,7 @@ jobs:
         with:
           key: gpui-macos-bundle-${{ hashFiles('core/Cargo.lock', 'agent-worker/Cargo.lock', 'guest/near/Cargo.lock', 'guest/sender/Cargo.lock') }}
           workspaces: desktop -> target
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+          save-if: ${{ github.event_name == 'push' && contains(fromJSON('["main","beta","feat/gpui-verify"]'), github.ref_name) }}
 
       - name: Cache pinned macOS llama.cpp archive
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -257,7 +259,7 @@ jobs:
         with:
           key: gpui-windows-check
           workspaces: desktop -> target
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+          save-if: ${{ github.event_name == 'push' && contains(fromJSON('["main","beta","feat/gpui-verify"]'), github.ref_name) }}
 
       - name: Strict clippy (default + fixture-pilot)
         run: |
