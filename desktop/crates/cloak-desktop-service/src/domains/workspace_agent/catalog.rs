@@ -412,7 +412,7 @@ route_catalog! {
         | [("pearl:qwen3-coder-480b", "Qwen3 Coder 480B (Pearl)", 128, 450, 1_500)];
     "malibu" / "Private Cloud" => "Malibu (Apple Silicon Pool)" | "Apple Silicon Pool"
         | "api.malibu.tech"
-        | "1M free tokens/day on GLM 5.3 Flash; serving hosts read plaintext."
+        | "Serving hosts read plaintext; free allowances depend on account entitlement and live model availability."
         | ["Standard"]
         | [("malibu:glm-5.3-flash-uncensored", "GLM 5.3 Flash Uncensored (Malibu)", 128, 0, 0)];
     "antseed" / "Private Cloud" => "Antseed (P2P Buyer)" | "Antseed Colony & P2P (127.0.0.1:8377)"

@@ -327,6 +327,32 @@ pub struct OrbioGatewayModel {
     pub supports_vision: bool,
     pub input_usd_per_mtok: Option<f64>,
     pub output_usd_per_mtok: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_usd_per_mtok: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_input_usd_per_mtok: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_output_usd_per_mtok: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    #[serde(default)]
+    pub input_modalities: Vec<String>,
+    #[serde(default)]
+    pub output_modalities: Vec<String>,
+    #[serde(default)]
+    pub supported_parameters: Vec<String>,
+    #[serde(default)]
+    pub has_scheduled_overrides: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct OrbioGatewayPricing {
+    pub max_input_usd_per_mtok: Option<f64>,
+    pub max_output_usd_per_mtok: Option<f64>,
+    pub max_cache_read_usd_per_mtok: Option<f64>,
+    pub base_input_usd_per_mtok: Option<f64>,
+    pub base_output_usd_per_mtok: Option<f64>,
+    pub has_scheduled_overrides: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -19,7 +19,8 @@ use uuid::Uuid;
 
 use super::{
     AMBIGUOUS_CHARGE_NOTICE, DEFAULT_ORBIO_PHALA_MODEL, ORBIO_API_V1_BASE, OrbioAccountKeyInfo,
-    OrbioConnectionStatus, OrbioError, OrbioGatewayModel, OrbioInfraCallRequest,
+    OrbioConnectionStatus, OrbioError, OrbioGatewayModel, OrbioGatewayPricing,
+    OrbioInfraCallRequest,
     OrbioInfraCallResult, OrbioInfraToolSpec, OrbioPendingOAuth, OrbioPrivateModel,
     OrbioPrivateTextRequest, OrbioPrivateTextResult, OrbioProgressStage, OrbioServingProvider,
     OrbioSpendSink, OrbioSuiteStatus, OrbioToolCallRequest, OrbioToolCallResult, OrbioToolSpec,
@@ -411,17 +412,237 @@ impl OrbioService {
     }
 }
 
-fn parse_per_token_to_mtok(pricing: Option<&serde_json::Map<String, Value>>, key: &str) -> Option<f64> {
-    let per_tok = pricing.and_then(|p| p.get(key))
+fn parse_rate_scaled(pricing: Option<&serde_json::Map<String, Value>>, key: &str, scale: f64) -> Option<f64> {
+    let raw = pricing.and_then(|p| p.get(key))
         .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
         .filter(|x| x.is_finite() && *x >= 0.0)?;
-    Some(per_tok * 1_000_000.0)
+    Some(raw * scale)
+}
+
+fn fold_max_rate(acc: &mut Option<f64>, candidate: Option<f64>) {
+    if let Some(v) = candidate.filter(|x| x.is_finite() && *x >= 0.0) {
+        *acc = Some(acc.map_or(v, |cur| cur.max(v)));
+    }
+}
+
+fn collect_override_rates(val: &Value, depth: u8, scale: f64, out: &mut OrbioGatewayPricing) {
+    if depth == 0 {
+        return;
+    }
+    match val {
+        Value::Array(arr) => {
+            if !arr.is_empty() {
+                out.has_scheduled_overrides = true;
+            }
+            for entry in arr {
+                collect_override_rates(entry, depth - 1, scale, out);
+            }
+        }
+        Value::Object(obj) => {
+            let nested = obj.get("pricing").and_then(Value::as_object);
+            for src in [Some(obj), nested].into_iter().flatten() {
+                let inp = parse_rate_scaled(Some(src), "prompt", scale)
+                    .or_else(|| parse_rate_scaled(Some(src), "input", scale));
+                let out_r = parse_rate_scaled(Some(src), "completion", scale)
+                    .or_else(|| parse_rate_scaled(Some(src), "output", scale));
+                let cache = parse_rate_scaled(Some(src), "input_cache_read", scale)
+                    .or_else(|| parse_rate_scaled(Some(src), "cache_read", scale));
+                if inp.is_some() || out_r.is_some() || cache.is_some() {
+                    out.has_scheduled_overrides = true;
+                }
+                fold_max_rate(&mut out.max_input_usd_per_mtok, inp);
+                fold_max_rate(&mut out.max_output_usd_per_mtok, out_r);
+                fold_max_rate(&mut out.max_cache_read_usd_per_mtok, cache);
+            }
+            for (_, child) in obj {
+                if child.is_array() || child.is_object() {
+                    collect_override_rates(child, depth - 1, scale, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Parses Gateway per-million pricing conservatively across base rates and every scheduled
+/// override window (`overrides`, `pricing_overrides`, `scheduled_overrides`, `schedule`,
+/// `windows`, `tiers`). Idempotent on both raw per-token JSON and Door-normalized `usd_per_mtok`
+/// JSON; never under-quotes when base < override.
+pub fn parse_gateway_max_mtok_pricing(item: &Value) -> OrbioGatewayPricing {
+    const OVERRIDE_KEYS: &[&str] = &[
+        "overrides",
+        "pricing_overrides",
+        "scheduled_overrides",
+        "schedule",
+        "windows",
+        "tiers",
+        "pricing_tiers",
+    ];
+    let p = item.get("pricing").and_then(Value::as_object);
+    let already_mtok = p
+        .and_then(|obj| obj.get("cloak_units"))
+        .and_then(Value::as_str)
+        == Some("usd_per_mtok");
+    let scale = if already_mtok { 1.0 } else { 1_000_000.0 };
+    let base_in = parse_rate_scaled(p, "prompt", scale)
+        .or_else(|| parse_rate_scaled(p, "input", scale));
+    let base_out = parse_rate_scaled(p, "completion", scale)
+        .or_else(|| parse_rate_scaled(p, "output", scale));
+    let base_cache = parse_rate_scaled(p, "input_cache_read", scale)
+        .or_else(|| parse_rate_scaled(p, "cache_read", scale));
+    let mut pricing = OrbioGatewayPricing {
+        max_input_usd_per_mtok: base_in,
+        max_output_usd_per_mtok: base_out,
+        max_cache_read_usd_per_mtok: base_cache,
+        base_input_usd_per_mtok: base_in,
+        base_output_usd_per_mtok: base_out,
+        has_scheduled_overrides: p
+            .and_then(|obj| obj.get("has_scheduled_overrides"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+    if let Some(p_obj) = p {
+        for key in OVERRIDE_KEYS {
+            if let Some(ov) = p_obj.get(*key) {
+                collect_override_rates(ov, 3, scale, &mut pricing);
+            }
+        }
+    }
+    for key in OVERRIDE_KEYS {
+        if let Some(ov) = item.get(*key) {
+            collect_override_rates(ov, 3, scale, &mut pricing);
+        }
+    }
+    pricing
+}
+
+/// Computes a conservative worst-case micro-USD quote assuming cache miss and maximum scheduled rates.
+/// Returns `None` when input or output pricing is absent (unknown price is never treated as free).
+pub fn estimate_gateway_max_cost_micro_usd(
+    model: &OrbioGatewayModel, prompt_tokens: u64, max_output_tokens: u64,
+) -> Option<u64> {
+    let (in_rate, out_rate) = (model.input_usd_per_mtok?, model.output_usd_per_mtok?);
+    if !in_rate.is_finite() || in_rate < 0.0 || !out_rate.is_finite() || out_rate < 0.0 {
+        return None;
+    }
+    let usd = (prompt_tokens as f64) * in_rate / 1_000_000.0 + (max_output_tokens as f64) * out_rate / 1_000_000.0;
+    if !usd.is_finite() || usd < 0.0 {
+        return None;
+    }
+    Some((usd * 1_000_000.0).ceil() as u64)
 }
 
 fn parse_mtok_pricing(item: &Value) -> (Option<f64>, Option<f64>) {
-    let p = item.get("pricing").and_then(Value::as_object);
-    (parse_per_token_to_mtok(p, "prompt").or_else(|| parse_per_token_to_mtok(p, "input")),
-     parse_per_token_to_mtok(p, "completion").or_else(|| parse_per_token_to_mtok(p, "output")))
+    let p = parse_gateway_max_mtok_pricing(item);
+    (p.max_input_usd_per_mtok, p.max_output_usd_per_mtok)
+}
+
+fn json_string_list(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// Validates an outbound Orbio Gateway chat request against the exact refreshed model metadata:
+/// refuses oversized prompts without truncating, rejects unsupported parameters (e.g. removed
+/// `logprobs`), and blocks unadvertised media modalities before upstream dispatch.
+pub fn validate_gateway_request_against_model(model: &OrbioGatewayModel, body: &Value) -> Result<(), OrbioError> {
+    let Some(obj) = body.as_object() else {
+        return Err(OrbioError::InvalidRequest("Orbio Gateway request body must be a JSON object.".into()));
+    };
+    let mut text_chars: u64 = 0;
+    let mut has_image = false;
+    let mut has_video = false;
+    let mut has_audio = false;
+    if let Some(msgs) = obj.get("messages").and_then(Value::as_array) {
+        for msg in msgs {
+            match msg.get("content") {
+                Some(Value::String(s)) => text_chars = text_chars.saturating_add(s.chars().count() as u64),
+                Some(Value::Array(parts)) => {
+                    for part in parts {
+                        let kind = part.get("type").and_then(Value::as_str).unwrap_or("");
+                        match kind {
+                            "text" => {
+                                if let Some(t) = part.get("text").and_then(Value::as_str) {
+                                    text_chars = text_chars.saturating_add(t.chars().count() as u64);
+                                }
+                            }
+                            "image_url" | "input_image" => has_image = true,
+                            "video_url" | "input_video" => has_video = true,
+                            "input_audio" | "audio" => has_audio = true,
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let lower_bound_prompt_tokens = text_chars / 4;
+    if let Some(ctx_len) = model.context_length
+        && ctx_len > 0
+        && lower_bound_prompt_tokens > ctx_len
+    {
+        return Err(OrbioError::InvalidRequest(format!(
+            "Orbio Gateway prompt (~{lower_bound_prompt_tokens} tokens minimum) exceeds '{}' \
+             context limit of {ctx_len} tokens (draft preserved without truncation).",
+            model.id
+        )));
+    }
+    let req_max_out = obj
+        .get("max_completion_tokens")
+        .or_else(|| obj.get("max_tokens"))
+        .and_then(Value::as_u64);
+    if let (Some(req_out), Some(limit_out)) = (req_max_out, model.max_output_tokens)
+        && limit_out > 0
+        && req_out > limit_out
+    {
+        return Err(OrbioError::InvalidRequest(format!(
+            "Orbio Gateway requested max output tokens ({req_out}) exceeds '{}' limit ({limit_out}).",
+            model.id
+        )));
+    }
+    let has_mod = |needle: &str| {
+        model.input_modalities.iter().any(|m| m.eq_ignore_ascii_case(needle))
+    };
+    if has_image && !model.supports_vision && !has_mod("image") {
+        return Err(OrbioError::InvalidRequest(format!(
+            "Orbio Gateway model '{}' does not advertise image input support.",
+            model.id
+        )));
+    }
+    if has_video && !has_mod("video") {
+        return Err(OrbioError::InvalidRequest(format!(
+            "Orbio Gateway model '{}' does not advertise video input support.",
+            model.id
+        )));
+    }
+    if has_audio && !has_mod("audio") {
+        return Err(OrbioError::InvalidRequest(format!(
+            "Orbio Gateway model '{}' does not advertise audio input support.",
+            model.id
+        )));
+    }
+    let has_tools = obj.get("tools").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+    if has_tools && !model.supports_tools {
+        return Err(OrbioError::InvalidRequest(format!(
+            "Orbio Gateway model '{}' does not advertise tool calling support.",
+            model.id
+        )));
+    }
+    if !model.supported_parameters.is_empty() {
+        for param in ["logprobs", "top_logprobs", "response_format", "structured_outputs"] {
+            if obj.get(param).is_some_and(|v| !v.is_null() && v != false)
+                && !model.supported_parameters.iter().any(|p| p.eq_ignore_ascii_case(param))
+            {
+                return Err(OrbioError::InvalidRequest(format!(
+                    "Orbio Gateway model '{}' does not support parameter '{param}'.",
+                    model.id
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn parse_incognito_models(body: &[u8]) -> Result<Vec<OrbioPrivateModel>, OrbioError> {
@@ -445,15 +666,33 @@ pub fn parse_gateway_models(body: &[u8]) -> Result<Vec<OrbioGatewayModel>, Orbio
     let items = super::parse_json_items(body, "gateway_models_parse", "data", "models")?;
     Ok(items.into_iter().filter_map(|item| {
         let id = item.get("id").and_then(Value::as_str)?;
-        let (input_usd_per_mtok, output_usd_per_mtok) = parse_mtok_pricing(&item);
-        let modalities = item.get("architecture").and_then(|a| a.get("input_modalities")).and_then(Value::as_array);
-        let supports_vision = modalities.is_some_and(|a| a.iter().filter_map(Value::as_str).any(|m| m.eq_ignore_ascii_case("image")));
-        let supports_tools = item.get("supported_parameters").and_then(Value::as_array)
-            .is_none_or(|p| p.iter().any(|v| v.as_str() == Some("tools")));
+        let pricing = parse_gateway_max_mtok_pricing(&item);
+        let input_modalities = json_string_list(item.pointer("/architecture/input_modalities"));
+        let output_modalities = json_string_list(item.pointer("/architecture/output_modalities"));
+        let supported_parameters = json_string_list(item.get("supported_parameters"));
+        let supports_vision = input_modalities.iter().any(|m| m.eq_ignore_ascii_case("image"));
+        let supports_tools = supported_parameters.is_empty()
+            || supported_parameters.iter().any(|p| p == "tools");
+        let max_output_tokens = item
+            .get("max_output_tokens")
+            .or_else(|| item.pointer("/top_provider/max_completion_tokens"))
+            .and_then(Value::as_u64);
         Some(OrbioGatewayModel {
-            id: id.to_string(), name: item.get("name").and_then(Value::as_str).unwrap_or(id).to_string(),
+            id: id.to_string(),
+            name: item.get("name").and_then(Value::as_str).unwrap_or(id).to_string(),
             context_length: item.get("context_length").or_else(|| item.get("context")).and_then(Value::as_u64),
-            supports_tools, supports_vision, input_usd_per_mtok, output_usd_per_mtok,
+            supports_tools,
+            supports_vision,
+            input_usd_per_mtok: pricing.max_input_usd_per_mtok,
+            output_usd_per_mtok: pricing.max_output_usd_per_mtok,
+            cache_read_usd_per_mtok: pricing.max_cache_read_usd_per_mtok,
+            base_input_usd_per_mtok: pricing.base_input_usd_per_mtok,
+            base_output_usd_per_mtok: pricing.base_output_usd_per_mtok,
+            max_output_tokens,
+            input_modalities,
+            output_modalities,
+            supported_parameters,
+            has_scheduled_overrides: pricing.has_scheduled_overrides,
         })
     }).collect())
 }

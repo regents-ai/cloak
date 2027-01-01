@@ -76,8 +76,9 @@ use cloak_door::{
     DoorFailure, DoorServer, DoorState, LoopbackUpstreamAdapter, ManagedLlamaConfig,
     ManagedLlamaRuntime, NearAttestationProof, NearResponseSignature, NearRoute, NearSidecarClient,
     NearSigner, SenderSidecarClient, StreamEvent, SurplusClient, UpstreamAdapter, VeniceClient,
-    canonicalize_loopback_to_numeric, compat_complete, compat_stream, discover_loopback_servers,
-    fresh_64_hex_identity, locate_llama_server, locate_near_sidecar, locate_sender_sidecar,
+    canonicalize_loopback_to_numeric, compat_complete, compat_stream_preflighted,
+    discover_loopback_servers, fresh_64_hex_identity, locate_llama_server, locate_near_sidecar,
+    locate_sender_sidecar,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -4254,8 +4255,9 @@ async fn execute_ask_async(
                 p.guard.mark_sent();
             }
             let rx = match cancel
-                .until_stopped(compat_stream(
+                .until_stopped(compat_stream_preflighted(
                     door_route,
+                    Some(data_dir),
                     &cloud.settings,
                     &api_key,
                     cloud.masked_body,
@@ -4370,6 +4372,19 @@ async fn execute_ask_async(
             )
             .await?;
             let client = VeniceClient::new(Arc::clone(&sender), fresh_64_hex_identity(), via_tor);
+            let key_opt = match &auth {
+                VeniceAskAuth::Key(k) => Some(k.as_str()),
+                VeniceAskAuth::Wallet(_) => None,
+            };
+            cancel
+                .until_stopped(client.verify_chat_before_dispatch(
+                    key_opt,
+                    &cloud.model_id,
+                    &cloud.settings,
+                    cloud.masked_body.len(),
+                ))
+                .await?
+                .map_err(|e| AskFailure::preserved(e.message))?;
             let unscrubber = Arc::new(Mutex::new(StreamingUnscrubber::new(cloud.redaction_map)));
             let streamed = Arc::new(Mutex::new(String::new()));
             let (s_cb, u_cb, t_cb, c_cb) = (

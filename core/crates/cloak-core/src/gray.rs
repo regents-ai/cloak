@@ -187,6 +187,35 @@ impl GrayRoutingHeaderConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrayOfferAvailability {
+    Available,
+    Unavailable,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GrayAcceptedClient {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GrayEndpointMetadata {
+    pub protocol: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_tier: Option<u32>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GrayModelPricing {
@@ -202,6 +231,64 @@ pub struct GrayModelPricing {
     pub max_input_microusd_per_million: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output_microusd_per_million: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit_microusd_per_million: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub per_unit_usd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit_name: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unit_price_selectors: BTreeMap<String, u64>,
+}
+
+impl GrayModelPricing {
+    pub fn has_nonzero_token_pricing(&self) -> bool {
+        [
+            self.input_microusd_per_million,
+            self.output_microusd_per_million,
+            self.max_input_microusd_per_million,
+            self.max_output_microusd_per_million,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|v| v > 0)
+    }
+
+    pub fn has_nonzero_media_unit_pricing(&self) -> bool {
+        self.unit_microusd_per_million.is_some_and(|v| v > 0)
+            || self.unit_price_selectors.values().any(|&v| v > 0)
+            || self
+                .per_unit_usd
+                .as_deref()
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .is_some_and(|v| v.is_finite() && v > 0.0)
+    }
+
+    /// True when token prices are absent or zero while per-unit media pricing is non-zero
+    /// (for example video-only models billed per second). Never treat such rows as free.
+    pub fn is_non_token_only(&self) -> bool {
+        !self.has_nonzero_token_pricing() && self.has_nonzero_media_unit_pricing()
+    }
+
+    pub fn display_summary(&self) -> String {
+        if self.is_non_token_only() {
+            if let Some(per_unit) = self.per_unit_usd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let unit = self.unit_name.as_deref().unwrap_or("unit");
+                return format!("${per_unit}/{unit} (non-token media; not available for chat)");
+            }
+            if let Some(um) = self.unit_microusd_per_million.filter(|&v| v > 0) {
+                let usd = (um as f64) / 1_000_000_000_000.0;
+                return format!("${usd:.4}/unit (non-token media; not available for chat)");
+            }
+            return "Non-token unit pricing (not available for chat)".into();
+        }
+        match (self.input_microusd_per_million, self.output_microusd_per_million) {
+            (Some(i), Some(o)) if i > 0 || o > 0 => {
+                format!("${:.4}/M in · ${:.4}/M out", (i as f64) / 1_000_000.0, (o as f64) / 1_000_000.0)
+            }
+            _ => "Price unknown".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,10 +299,37 @@ pub struct GrayProviderOffer {
     pub supplier_label: String,
     pub protocol: String,
     pub confidential: bool,
+    pub availability: GrayOfferAvailability,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub accepted_clients: Vec<GrayAcceptedClient>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay: Option<bool>,
     pub capabilities: Vec<String>,
     pub verification_status: String,
     pub compatibility_status: String,
     pub pricing: GrayModelPricing,
+}
+
+impl GrayProviderOffer {
+    pub fn is_explicitly_unavailable(&self) -> bool {
+        self.availability == GrayOfferAvailability::Unavailable
+    }
+
+    pub fn accepts_client(&self, client_id: &str) -> bool {
+        if self.accepted_clients.is_empty() {
+            return true;
+        }
+        let target = client_id.trim();
+        !target.is_empty() && self.accepted_clients.iter().any(|c| c.id.eq_ignore_ascii_case(target))
+    }
+
+    pub fn supports_required_capabilities(&self, required: &[&str]) -> bool {
+        required
+            .iter()
+            .all(|req| self.capabilities.iter().any(|cap| cap.eq_ignore_ascii_case(req)))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +342,10 @@ pub struct GrayCatalogModel {
     pub model_checked: bool,
     pub provider_count: u32,
     pub protocols: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub endpoints: Vec<GrayEndpointMetadata>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub output_modalities: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_length: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -262,14 +380,17 @@ impl Default for GrayDisclosureFacts {
     fn default() -> Self {
         Self {
             gateway_tee_boundary: concat!(
-                "Gray routes every API request through zero-retention Intel TDX confidential VMs ",
-                "that strip your account, API key, and IP before forwarding."
+                "Standard Gray routes (default when confidential routing is not enforced) can retain ",
+                "encrypted conversation history in Gray Activity until workspace closure. ",
+                "Verifiable confidential routes require explicit verifiable routing (provider.verifiable=true ",
+                "or a verifiable-only key) on a compatible model and protocol."
             )
             .into(),
             model_host_boundary: concat!(
-                "Upstream model hosts still receive prompt plaintext under their own terms ",
-                "(confidential GPU enclaves are not live yet). Enable Trusted hosts only to pin ",
-                "TLS-verified official vendors / AWS Bedrock, and keep Cloak Privacy Shield on."
+                "Upstream model hosts still receive prompt plaintext under their own terms on both ",
+                "standard and frontier confidential routes (confidential GPU enclaves require separate ",
+                "hardware evidence). Enable Trusted hosts only to pin TLS-verified official vendors / AWS Bedrock, ",
+                "and keep Cloak Privacy Shield on."
             )
             .into(),
             receipt_verification_note: concat!(
@@ -325,6 +446,28 @@ pub struct GrayKeyStatus {
 
 fn parse_pricing_val(v: &Value) -> GrayModelPricing {
     let pick = |k: &str| v.get(k).and_then(Value::as_u64);
+    let unit_microusd = v
+        .pointer("/media/unit_microusd_per_million")
+        .or_else(|| v.get("unit_microusd_per_million"))
+        .and_then(Value::as_u64);
+    let mut unit_price_selectors = BTreeMap::new();
+    if let Some(obj) = v
+        .get("unit_prices")
+        .or_else(|| v.pointer("/media/unit_prices"))
+        .and_then(Value::as_object)
+    {
+        for (k, val) in obj {
+            if let Some(n) = val.as_u64() {
+                unit_price_selectors.insert(k.clone(), n);
+            }
+        }
+    }
+    let per_unit_usd = v.get("per_unit").and_then(|val| match val {
+        Value::String(s) => Some(s.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    });
+    let unit_name = v.get("unit").and_then(Value::as_str).map(str::to_string);
     GrayModelPricing {
         input_microusd_per_million: pick("input_microusd_per_million"),
         output_microusd_per_million: pick("output_microusd_per_million"),
@@ -332,7 +475,93 @@ fn parse_pricing_val(v: &Value) -> GrayModelPricing {
         cache_write_microusd_per_million: pick("cache_write_microusd_per_million"),
         max_input_microusd_per_million: pick("max_input_microusd_per_million"),
         max_output_microusd_per_million: pick("max_output_microusd_per_million"),
+        unit_microusd_per_million: unit_microusd,
+        per_unit_usd,
+        unit_name,
+        unit_price_selectors,
     }
+}
+
+fn parse_accepted_clients(v: Option<&Value>) -> Vec<GrayAcceptedClient> {
+    v.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        return Some(GrayAcceptedClient { id: s.to_string(), name: None });
+                    }
+                    let id = item.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+                    Some(GrayAcceptedClient {
+                        id: id.to_string(),
+                        name: item.get("name").and_then(Value::as_str).map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_endpoints_meta(v: Option<&Value>) -> Vec<GrayEndpointMetadata> {
+    v.and_then(Value::as_array)
+        .map(|eps| {
+            eps.iter()
+                .filter_map(|e| {
+                    let protocol = e.get("protocol").and_then(Value::as_str)?.trim().to_string();
+                    let path = e
+                        .get("endpoint")
+                        .or_else(|| e.get("path"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let translated = e.get("translated").and_then(Value::as_bool);
+                    let agent_tier = e.get("agent_tier").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+                    Some(GrayEndpointMetadata { protocol, path, translated, agent_tier })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Returns true only when a `/v1/models` row is compatible with Gray's `/v1/chat/completions`
+/// OpenAI-chat adapter (excludes videos-only, messages-only, responses-only, unavailable, and
+/// non-token-only media models).
+pub fn is_gray_v1_model_chat_compatible(entry: &Value) -> bool {
+    if entry.get("available").and_then(Value::as_bool) == Some(false) {
+        return false;
+    }
+    let out_mods = string_vec(
+        entry.get("output_modalities").or_else(|| entry.pointer("/architecture/output_modalities")),
+    );
+    if !out_mods.is_empty() && !out_mods.iter().any(|m| m.eq_ignore_ascii_case("text")) {
+        return false;
+    }
+    if let Some(p) = entry.get("pricing").and_then(Value::as_object) {
+        let has_per_unit = p.get("per_unit").is_some() || p.get("unit").is_some();
+        let has_token = entry
+            .get("pricing_per_million")
+            .and_then(Value::as_object)
+            .is_some_and(|m| !m.is_empty())
+            || p.get("prompt").is_some()
+            || p.get("input").is_some()
+            || p.get("input_microusd_per_million").is_some();
+        if has_per_unit && !has_token {
+            return false;
+        }
+    }
+    if let Some(eps) = entry.get("endpoints").and_then(Value::as_array) {
+        return eps.iter().any(|ep| {
+            let is_chat = ep.get("protocol").and_then(Value::as_str) == Some("open_ai_chat")
+                || ep
+                    .get("endpoint")
+                    .or_else(|| ep.get("path"))
+                    .and_then(Value::as_str)
+                    == Some("/v1/chat/completions");
+            is_chat && ep.get("available").and_then(Value::as_bool) != Some(false)
+        });
+    }
+    if let Some(protos) = entry.get("protocols").and_then(Value::as_array) {
+        return protos.iter().any(|p| p.as_str() == Some("open_ai_chat"));
+    }
+    true
 }
 
 fn string_vec(v: Option<&Value>) -> Vec<String> {
@@ -366,18 +595,30 @@ struct GrayModelMeta {
     context_length: Option<u64>,
     max_completion_tokens: Option<u64>,
     protocols: Vec<String>,
+    endpoints: Vec<GrayEndpointMetadata>,
+    output_modalities: Vec<String>,
+    v1_pricing: Option<GrayModelPricing>,
 }
 
 fn parse_provider_offer(p: &Value) -> Option<GrayProviderOffer> {
     let pid = p["id"].as_str()?;
     let sup = p["supplier"].as_str().unwrap_or("");
     let short = sup.get(..8).unwrap_or(pid.get(..8).unwrap_or("unknown"));
+    let availability = match p.get("available").and_then(Value::as_bool) {
+        Some(true) => GrayOfferAvailability::Available,
+        Some(false) => GrayOfferAvailability::Unavailable,
+        None => GrayOfferAvailability::Unknown,
+    };
     Some(GrayProviderOffer {
         id: pid.to_string(),
         supplier: sup.to_string(),
         supplier_label: format!("Provider {short}"),
         protocol: p["protocol"].as_str().unwrap_or("open_ai_chat").to_string(),
         confidential: p["confidential"].as_bool().unwrap_or(false),
+        availability,
+        accepted_clients: parse_accepted_clients(p.get("accepted_clients")),
+        translated: p.get("translated").and_then(Value::as_bool),
+        relay: p.get("relay").and_then(Value::as_bool),
         capabilities: string_vec(p.get("capabilities")),
         verification_status: p.pointer("/verification/status").and_then(Value::as_str).unwrap_or("not_checked").to_string(),
         compatibility_status: p.pointer("/verification/compatibility").and_then(Value::as_str).unwrap_or("not_checked").to_string(),
@@ -400,12 +641,18 @@ pub fn parse_gray_catalog_snapshot(
             Ok(root) => {
                 for entry in root["data"].as_array().into_iter().flatten() {
                     let Some(id) = entry["id"].as_str() else { continue; };
-                    let protos: Vec<String> = entry["endpoints"].as_array().map(|eps| {
-                        eps.iter().filter_map(|e| e["protocol"].as_str().map(str::to_string))
-                            .collect::<BTreeSet<_>>().into_iter().collect()
-                    }).unwrap_or_default();
+                    let endpoints = parse_endpoints_meta(entry.get("endpoints"));
+                    let protos: Vec<String> = endpoints
+                        .iter()
+                        .map(|e| e.protocol.clone())
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
                     let disp = entry.get("display_name").or_else(|| entry.get("name"))
                         .and_then(Value::as_str).unwrap_or(id);
+                    let out_mods = string_vec(
+                        entry.get("output_modalities").or_else(|| entry.pointer("/architecture/output_modalities")),
+                    );
                     meta_by_id.insert(id.to_string(), GrayModelMeta {
                         display_name: disp.to_string(),
                         owner: entry["owned_by"].as_str().unwrap_or_else(|| id.split('/').next().unwrap_or("gray")).to_string(),
@@ -413,6 +660,9 @@ pub fn parse_gray_catalog_snapshot(
                             .or_else(|| entry.pointer("/top_provider/context_length").and_then(Value::as_u64)),
                         max_completion_tokens: entry.pointer("/top_provider/max_completion_tokens").and_then(Value::as_u64),
                         protocols: protos,
+                        endpoints,
+                        output_modalities: out_mods,
+                        v1_pricing: entry.get("pricing").map(parse_pricing_val),
                     });
                 }
             }
@@ -428,25 +678,58 @@ pub fn parse_gray_catalog_snapshot(
                     let Some(id) = entry["id"].as_str() else { continue; };
                     seen_ids.insert(id.to_string());
                     let meta = meta_by_id.get(id);
-                    let providers: Vec<GrayProviderOffer> = entry["providers"].as_array()
+                    let mut providers: Vec<GrayProviderOffer> = entry["providers"].as_array()
                         .map(|ps| ps.iter().filter_map(parse_provider_offer).collect()).unwrap_or_default();
-                    let caps: Vec<String> = providers.iter().flat_map(|p| p.capabilities.iter().cloned())
-                        .collect::<BTreeSet<_>>().into_iter().collect();
+                    if let Some(m) = meta {
+                        for offer in &mut providers {
+                            if offer.translated.is_none()
+                                && let Some(ep) = m.endpoints.iter().find(|e| e.protocol == offer.protocol)
+                            {
+                                offer.translated = ep.translated;
+                            }
+                        }
+                    }
+                    let caps: Vec<String> = providers
+                        .iter()
+                        .filter(|p| !p.is_explicitly_unavailable())
+                        .flat_map(|p| p.capabilities.iter().cloned())
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
                     let mut protos = string_vec(entry.get("protocols"));
                     if protos.is_empty() && let Some(m) = meta { protos = m.protocols.clone(); }
                     let provider_count = entry["provider_count"].as_u64()
                         .and_then(|n| u32::try_from(n).ok()).unwrap_or(providers.len() as u32);
+                    let mut pricing = entry.get("pricing").map(parse_pricing_val).unwrap_or_default();
+                    if let Some(vp) = meta.and_then(|m| m.v1_pricing.as_ref()) {
+                        if pricing.per_unit_usd.is_none() { pricing.per_unit_usd = vp.per_unit_usd.clone(); }
+                        if pricing.unit_name.is_none() { pricing.unit_name = vp.unit_name.clone(); }
+                        if pricing.unit_microusd_per_million.is_none() {
+                            pricing.unit_microusd_per_million = vp.unit_microusd_per_million;
+                        }
+                    }
+                    for offer in &providers {
+                        if pricing.unit_microusd_per_million.is_none() {
+                            pricing.unit_microusd_per_million = offer.pricing.unit_microusd_per_million;
+                        }
+                        if pricing.unit_price_selectors.is_empty() && !offer.pricing.unit_price_selectors.is_empty() {
+                            pricing.unit_price_selectors = offer.pricing.unit_price_selectors.clone();
+                        }
+                    }
                     models.push(GrayCatalogModel {
                         id: id.to_string(),
                         display_name: meta.map_or_else(|| id.to_string(), |m| m.display_name.clone()),
                         owned_by: meta.map_or_else(|| id.split('/').next().unwrap_or("gray").into(), |m| m.owner.clone()),
                         available: entry["available"].as_bool().unwrap_or(provider_count > 0),
                         model_checked: entry["model_checked"].as_bool().unwrap_or(false),
-                        provider_count, protocols: protos,
+                        provider_count,
+                        protocols: protos,
+                        endpoints: meta.map(|m| m.endpoints.clone()).unwrap_or_default(),
+                        output_modalities: meta.map(|m| m.output_modalities.clone()).unwrap_or_default(),
                         context_length: meta.and_then(|m| m.context_length),
                         max_completion_tokens: meta.and_then(|m| m.max_completion_tokens),
                         capabilities: caps,
-                        pricing: entry.get("pricing").map(parse_pricing_val).unwrap_or_default(),
+                        pricing,
                         providers,
                     });
                 }
@@ -458,9 +741,17 @@ pub fn parse_gray_catalog_snapshot(
     for (id, meta) in meta_by_id {
         if seen_ids.contains(&id) { continue; }
         models.push(GrayCatalogModel {
-            id, display_name: meta.display_name, owned_by: meta.owner, available: true,
-            protocols: meta.protocols, context_length: meta.context_length,
-            max_completion_tokens: meta.max_completion_tokens, ..Default::default()
+            id,
+            display_name: meta.display_name,
+            owned_by: meta.owner,
+            available: true,
+            protocols: meta.protocols,
+            endpoints: meta.endpoints,
+            output_modalities: meta.output_modalities,
+            context_length: meta.context_length,
+            max_completion_tokens: meta.max_completion_tokens,
+            pricing: meta.v1_pricing.unwrap_or_default(),
+            ..Default::default()
         });
     }
     models.sort_by(|a, b| {
@@ -1092,11 +1383,40 @@ pub struct GrayMatchedSelfRoute {
     pub protocol: String,
     pub verification_status: String,
     pub confidential: bool,
+    pub availability: GrayOfferAvailability,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_clients: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translated: Option<bool>,
+    pub eligible_for_cloak_chat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ineligible_reason: Option<String>,
     pub test_model_pin: String,
     pub test_routing_header: String,
 }
 
-/// Finds all live public catalog routes matching a 64-hex `provider_ref` or `supplier_ref`.
+fn cloak_chat_offer_ineligible_reason(p: &GrayProviderOffer, client_id: &str) -> Option<String> {
+    if p.protocol != "open_ai_chat" {
+        return Some(format!("protocol '{}' is not OpenAI Chat (/v1/chat/completions)", p.protocol));
+    }
+    if p.is_explicitly_unavailable() {
+        return Some("offer is explicitly marked available:false".into());
+    }
+    if !p.accepts_client(client_id) {
+        let allowed: Vec<&str> = p.accepted_clients.iter().map(|c| c.id.as_str()).collect();
+        return Some(format!(
+            "offer restricts accepted_clients to [{}] (excludes '{client_id}')",
+            allowed.join(", ")
+        ));
+    }
+    if p.translated == Some(true) {
+        return Some("endpoint is translated rather than native".into());
+    }
+    None
+}
+
+/// Finds all live public catalog routes matching a 64-hex `provider_ref` or `supplier_ref`,
+/// preserving per-offer availability, accepted client scope, and translation flags.
 pub fn find_routes_for_ref(snapshot: &GrayCatalogSnapshot, ref_hex: &str) -> Result<Vec<GrayMatchedSelfRoute>, String> {
     let needle = ref_hex.trim().to_ascii_lowercase();
     if !is_valid_gray_ref_hex(&needle) {
@@ -1104,15 +1424,137 @@ pub fn find_routes_for_ref(snapshot: &GrayCatalogSnapshot, ref_hex: &str) -> Res
     }
     Ok(snapshot.models.iter().flat_map(|m| {
         m.providers.iter().filter(|p| p.id.eq_ignore_ascii_case(&needle) || p.supplier.eq_ignore_ascii_case(&needle)).map(|p| {
+            let reason = cloak_chat_offer_ineligible_reason(p, "other-agent");
             GrayMatchedSelfRoute {
-                model_id: m.id.clone(), provider_ref: p.id.clone(), supplier_ref: p.supplier.clone(),
-                supplier_label: p.supplier_label.clone(), protocol: p.protocol.clone(),
-                verification_status: p.verification_status.clone(), confidential: p.confidential,
+                model_id: m.id.clone(),
+                provider_ref: p.id.clone(),
+                supplier_ref: p.supplier.clone(),
+                supplier_label: p.supplier_label.clone(),
+                protocol: p.protocol.clone(),
+                verification_status: p.verification_status.clone(),
+                confidential: p.confidential,
+                availability: p.availability,
+                accepted_clients: p.accepted_clients.iter().map(|c| c.id.clone()).collect(),
+                translated: p.translated,
+                eligible_for_cloak_chat: reason.is_none(),
+                ineligible_reason: reason,
                 test_model_pin: format!("{}@{}", m.id, p.id),
                 test_routing_header: format!(r#"x-gray-routing: {{"only":["{}"]}}"#, p.id),
             }
         })
     }).collect())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct GrayChatAdmissionRequest<'a> {
+    pub model_id: &'a str,
+    pub pin_ref: Option<&'a str>,
+    pub client_id: &'a str,
+    pub require_confidential: bool,
+    pub require_native_endpoint: bool,
+    pub required_capabilities: &'a [&'a str],
+}
+
+/// Evaluates Gray chat admission strictly per offer (never using model-level capability union
+/// and never falling back to unavailable, client-restricted, non-chat, ordinary, or translated
+/// routes).
+pub fn validate_gray_chat_admission<'a>(
+    snapshot: &'a GrayCatalogSnapshot,
+    req: &GrayChatAdmissionRequest<'_>,
+) -> Result<Vec<&'a GrayProviderOffer>, String> {
+    let target = req.model_id.trim();
+    let model = snapshot
+        .models
+        .iter()
+        .find(|m| m.id.eq_ignore_ascii_case(target))
+        .ok_or_else(|| format!("Gray model '{target}' was not found in the catalog."))?;
+    if !model.available {
+        return Err(format!("Gray model '{target}' is currently unavailable."));
+    }
+    if model.pricing.is_non_token_only() {
+        return Err(format!(
+            "Gray model '{target}' uses non-token media pricing ({}) and is not available for chat.",
+            model.pricing.display_summary()
+        ));
+    }
+    if !model.output_modalities.is_empty()
+        && !model.output_modalities.iter().any(|m| m.eq_ignore_ascii_case("text"))
+    {
+        return Err(format!("Gray model '{target}' does not support text chat output."));
+    }
+    let has_chat_proto = model.protocols.iter().any(|p| p == "open_ai_chat")
+        || model.endpoints.iter().any(|e| e.protocol == "open_ai_chat")
+        || model.providers.iter().any(|p| p.protocol == "open_ai_chat");
+    if !has_chat_proto {
+        return Err(format!(
+            "Gray model '{target}' does not support OpenAI Chat (/v1/chat/completions); available protocols: [{}].",
+            model.protocols.join(", ")
+        ));
+    }
+    if req.require_native_endpoint
+        && model
+            .endpoints
+            .iter()
+            .find(|e| e.protocol == "open_ai_chat")
+            .is_some_and(|e| e.translated == Some(true))
+    {
+        return Err(format!(
+            "Gray model '{target}' OpenAI Chat endpoint is translated rather than native."
+        ));
+    }
+    let pin = req.pin_ref.map(str::trim).filter(|s| !s.is_empty());
+    let mut matching_proto = Vec::new();
+    for offer in &model.providers {
+        if offer.protocol != "open_ai_chat" {
+            continue;
+        }
+        if let Some(p_hex) = pin
+            && !offer.id.eq_ignore_ascii_case(p_hex)
+            && !offer.supplier.eq_ignore_ascii_case(p_hex)
+        {
+            continue;
+        }
+        matching_proto.push(offer);
+    }
+    if matching_proto.is_empty() {
+        return Err(if let Some(p_hex) = pin {
+            format!("Pinned Gray route '{p_hex}' offers no OpenAI Chat route for '{target}'.")
+        } else {
+            format!("Gray model '{target}' has no OpenAI Chat provider offers.")
+        });
+    }
+    let mut eligible = Vec::new();
+    let mut reasons = Vec::new();
+    for offer in matching_proto {
+        if offer.is_explicitly_unavailable() {
+            reasons.push(format!("{} is unavailable", offer.supplier_label));
+            continue;
+        }
+        if !offer.accepts_client(req.client_id) {
+            reasons.push(format!("{} restricts accepted clients", offer.supplier_label));
+            continue;
+        }
+        if req.require_confidential && !offer.confidential {
+            reasons.push(format!("{} is not confidential", offer.supplier_label));
+            continue;
+        }
+        if req.require_native_endpoint && offer.translated == Some(true) {
+            reasons.push(format!("{} is translated", offer.supplier_label));
+            continue;
+        }
+        if !offer.supports_required_capabilities(req.required_capabilities) {
+            reasons.push(format!("{} lacks required capability", offer.supplier_label));
+            continue;
+        }
+        eligible.push(offer);
+    }
+    if eligible.is_empty() {
+        return Err(format!(
+            "No eligible Gray OpenAI Chat offer for '{target}': {}.",
+            reasons.join("; ")
+        ));
+    }
+    Ok(eligible)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

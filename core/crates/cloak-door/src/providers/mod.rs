@@ -21,6 +21,7 @@ pub mod pearl;
 pub mod prime;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use cloak_core::{DoorRoute, RedactionMap, SecurityProfile};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -137,12 +138,12 @@ pub use fireworks::{
     resolve_fireworks_model_for_residency,
 };
 use fluence::FluenceHooks;
-pub use gray::{GrayHooks, extract_gray_receipt_evidence};
+pub use gray::{GrayHooks, extract_gray_receipt_evidence, preflight_gray_chat_body};
 pub use lutheos::{
     LUTHEOS_API_BASE, LUTHEOS_DEFAULT_MODEL, LUTHEOS_DOCS_URL, LUTHEOS_PRIVACY_URL,
     LUTHEOS_PUBLIC_MODELS_URL, LUTHEOS_SIGN_IN_URL, LutheosHooks,
 };
-pub use malibu::{MALIBU_API_BASE, MALIBU_DEFAULT_MODEL, MalibuHooks};
+pub use malibu::{MALIBU_API_BASE, MALIBU_DEFAULT_MODEL, MalibuHooks, preflight_malibu_chat_model};
 pub use morph::{
     MORPH_API_BASE, MORPH_DASHBOARD_URL, MORPH_DEFAULT_MODEL, MORPH_DOCS_URL,
     MORPH_PRIVILEGED_ACCESS_URL, MORPH_PUBLIC_MODELS_URL, MorphHooks,
@@ -289,9 +290,87 @@ pub async fn compat_stream(
     route: DoorRoute, s: &CloudRouteSettings, api_key: &str, body: Vec<u8>,
     redaction_map: Option<RedactionMap>, transport: CompatTransport,
 ) -> Result<mpsc::Receiver<StreamEvent>, DoorFailure> {
-    let (hooks, (tx, rx), key) = (hooks_for_route(route, s, true)?, mpsc::channel(32), api_key.to_string());
+    compat_stream_preflighted(route, None, s, api_key, body, redaction_map, transport).await
+}
+
+/// Runs provider-specific pre-dispatch gates before opening an upstream chat stream:
+/// - Gray: blocks non-chat, unavailable, client-restricted, and missing per-offer capability routes.
+/// - Malibu: enforces explicit model ID and blocks unavailable/removed/zero-slot models.
+/// - OrbioGateway: refreshes live `/models` to verify exact model context/parameter/modality limits
+///   and checks conservative maximum scheduled pricing against `SpendPolicy` before any POST.
+pub async fn compat_stream_preflighted(
+    route: DoorRoute,
+    data_dir: Option<&Path>,
+    s: &CloudRouteSettings,
+    api_key: &str,
+    body: Vec<u8>,
+    redaction_map: Option<RedactionMap>,
+    transport: CompatTransport,
+) -> Result<mpsc::Receiver<StreamEvent>, DoorFailure> {
+    let hooks = hooks_for_route(route, s, true)?;
+    if let Ok(req_val) = serde_json::from_slice::<Value>(&body) {
+        if route == DoorRoute::Gray {
+            preflight_gray_chat_body(data_dir, &req_val, s.gray_pin_ref.as_deref(), false)?;
+        } else if route == DoorRoute::Malibu {
+            preflight_malibu_chat_model(data_dir, &req_val)?;
+        }
+    }
+    let adapter = OpenAiCompatAdapter::new(hooks, transport);
+    if route == DoorRoute::OrbioGateway {
+        let req_val: Value = serde_json::from_slice(&body)
+            .map_err(|e| DoorFailure::invalid(format!("Invalid Orbio Gateway request JSON: {e}")))?;
+        let model_id = req_val
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && *m != "cloak-local")
+            .ok_or_else(|| DoorFailure::bad_request("chat_model_required", "Choose an explicit Orbio Gateway model first."))?;
+        let listed = adapter
+            .discover_models((!api_key.trim().is_empty()).then_some(api_key))
+            .await
+            .map_err(DoorFailure::from)?;
+        let models = cloak_core::parse_gateway_models(&listed)
+            .map_err(|e| DoorFailure::bad_gateway("invalid_upstream_response", e.to_string()))?;
+        let rec = models
+            .iter()
+            .find(|m| m.id == model_id)
+            .ok_or_else(|| {
+                DoorFailure::not_found(
+                    "model_not_found",
+                    format!("Orbio Gateway does not list model '{model_id}' right now."),
+                )
+            })?;
+        cloak_core::validate_gateway_request_against_model(rec, &req_val)
+            .map_err(|e| DoorFailure::unprocessable("orbio_gateway_invalid_request", e.to_string()))?;
+        if s.spend_policy.enabled {
+            let est_in = (body.len() as u64).div_ceil(3).max(1);
+            let est_out = req_val
+                .get("max_completion_tokens")
+                .or_else(|| req_val.get("max_tokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(4_096);
+            let Some(max_micro) = cloak_core::estimate_gateway_max_cost_micro_usd(rec, est_in, est_out) else {
+                return Err(DoorFailure::new(
+                    axum::http::StatusCode::PAYMENT_REQUIRED,
+                    "budget_limit_exceeded",
+                    format!("Orbio Gateway pricing for '{model_id}' is missing or unknown; blocked before sending."),
+                ));
+            };
+            if max_micro > s.spend_policy.per_call_limit_micro_usd {
+                return Err(DoorFailure::new(
+                    axum::http::StatusCode::PAYMENT_REQUIRED,
+                    "budget_limit_exceeded",
+                    format!(
+                        "Orbio Gateway worst-case quote (${:.4}) for '{model_id}' exceeds per-call cap (${:.4}).",
+                        (max_micro as f64) / 1_000_000.0,
+                        (s.spend_policy.per_call_limit_micro_usd as f64) / 1_000_000.0
+                    ),
+                ));
+            }
+        }
+    }
+    let ((tx, rx), key) = (mpsc::channel(32), api_key.to_string());
     tokio::spawn(async move {
-        let adapter = OpenAiCompatAdapter::new(hooks, transport);
         let model = requested_model(route, &body);
         tokio::select! {
             biased;

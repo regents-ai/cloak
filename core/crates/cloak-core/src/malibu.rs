@@ -56,6 +56,19 @@ pub struct MalibuPoolCounts {
     pub unavailable: u32,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MalibuFreeAccess {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requirement: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paid_alternative: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_tokens: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MalibuMergedModel {
@@ -64,6 +77,16 @@ pub struct MalibuMergedModel {
     pub status_id: Option<String>,
     pub aliases: Vec<String>,
     pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pool_available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owned_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_tier: Option<String>,
     pub provider_count: u32,
     pub ready_provider_count: u32,
     pub total_slots: u32,
@@ -76,10 +99,18 @@ pub struct MalibuMergedModel {
     pub reasoning: bool,
     pub response_format: bool,
     pub vision: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free_access: Option<MalibuFreeAccess>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hash_verification_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verified_provider_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compute_integrity_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay_blind_chat_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttft_p50_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,9 +126,13 @@ pub struct MalibuMergedModel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct MalibuDisclosureFacts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scoped_model_id: Option<String>,
     pub is_hardware_tee_verified: bool,
+    pub hardware_attestation_status: String,
+    pub provider_leg_encryption_status: String,
     pub weight_hash_status: String,
     pub compute_integrity_status: String,
     pub plaintext_boundary_status: String,
@@ -109,11 +144,18 @@ pub struct MalibuDisclosureFacts {
 impl Default for MalibuDisclosureFacts {
     fn default() -> Self {
         Self {
+            scoped_model_id: None,
             is_hardware_tee_verified: false,
-            weight_hash_status: "Unknown (not yet checked)".into(),
+            hardware_attestation_status: "Unsupported (no hardware TEE attestation)".into(),
+            provider_leg_encryption_status: concat!(
+                "None or partial coordinator-to-provider leg only ",
+                "(NOT client-to-provider end-to-end encryption)"
+            )
+            .into(),
+            weight_hash_status: "Unreported (not verified)".into(),
             compute_integrity_status: "Unavailable (no cryptographic compute proof)".into(),
             plaintext_boundary_status: concat!(
-                "Unavailable (serving hosts see request plaintext; ",
+                "Unavailable (serving hosts and coordinator see request plaintext; ",
                 "Cloak Privacy Shield scrubs before sending)"
             )
             .into(),
@@ -261,53 +303,215 @@ fn parse_stats_map(raw: Option<&[u8]>, warnings: &mut Vec<String>) -> BTreeMap<S
     out
 }
 
-fn evaluate_disclosures(models: Option<&Value>) -> MalibuDisclosureFacts {
+fn format_provider_leg_disclosure(root: &Value) -> (String, String) {
+    let hw_att = root
+        .pointer("/tier1_disclosure/hardware_attestation")
+        .or_else(|| root.pointer("/tier2/attestation/state"))
+        .and_then(Value::as_str)
+        .unwrap_or("unsupported");
+    let hw_label = format!("Hardware attestation: {hw_att} (no hardware TEE verification)");
+    let leg_state = root
+        .pointer("/tier1_disclosure/provider_leg_encryption")
+        .or_else(|| root.pointer("/tier1_disclosure/tier2/encrypted_leg/state"))
+        .or_else(|| root.pointer("/tier2/encrypted_leg/state"))
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    let leg_scope = root
+        .pointer("/tier1_disclosure/tier2/encrypted_leg/scope")
+        .or_else(|| root.pointer("/tier2/encrypted_leg/scope"))
+        .and_then(Value::as_str)
+        .unwrap_or("coordinator_to_provider_only");
+    let mixed = root
+        .pointer("/tier1_disclosure/tier2/encrypted_leg/mixed")
+        .or_else(|| root.pointer("/tier2/encrypted_leg/mixed"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let leg_label = if leg_state.eq_ignore_ascii_case("none") {
+        "Provider-leg encryption: none (plaintext to coordinator and serving host)".into()
+    } else {
+        let mix_note = if mixed { ", mixed providers" } else { "" };
+        format!(
+            "Provider-leg encryption: {leg_state} ({leg_scope}{mix_note}; \
+             NOT client-to-provider E2EE; plaintext still reaches coordinator and serving host)"
+        )
+    };
+    (hw_label, leg_label)
+}
+
+fn relay_blind_mode_of(entry: &Value) -> Option<&str> {
+    entry
+        .pointer("/relay_blind_request_encryption/status")
+        .or_else(|| {
+            entry.pointer("/relay_blind_request_encryption/endpoint_families/chat_completions/required_mode")
+        })
+        .and_then(Value::as_str)
+}
+
+fn format_weight_hash_for_single(model_id: Option<&str>, status: Option<&str>) -> String {
+    let scope = model_id.map(|id| format!(" for '{id}'")).unwrap_or_default();
+    match status {
+        Some("all_verified") => format!("Weight hashes verified{scope} (model files only, not compute proof)"),
+        Some(other) => format!("Weight hash status{scope}: {other}"),
+        None => format!("Weight hashes unreported{scope} (not verified)"),
+    }
+}
+
+fn format_compute_status(status: Option<&str>) -> String {
+    match status {
+        None | Some("unavailable") => "Unavailable (weight hashes do not prove honest compute)".into(),
+        Some(other) => format!("Compute integrity: {other} (unverified by Cloak)"),
+    }
+}
+
+fn format_relay_blind_status(mode: Option<&str>) -> String {
+    match mode {
+        None => concat!(
+            "Relay-blind unreported (serving hosts and relays see plaintext; ",
+            "Cloak Privacy Shield scrubs prompts before sending)"
+        )
+        .into(),
+        Some(m) if m.contains("unavailable") || m.contains("unsupported") => concat!(
+            "Relay-blind unavailable on direct API (serving hosts see plaintext; ",
+            "Cloak Privacy Shield scrubs prompts before sending)"
+        )
+        .into(),
+        Some(m) => format!(
+            "Relay-blind request-only ({m}; responses remain visible to relays and serving hosts still see plaintext)"
+        ),
+    }
+}
+
+/// Evaluates Malibu disclosures either strictly for one exact `selected_model_id` or as an
+/// order-independent aggregate across the full `/v1/models` catalog (never picking the first
+/// non-missing row across heterogeneous models and never promoting partial leg encryption to TEE).
+pub fn evaluate_disclosures_for_model(
+    models: Option<&Value>,
+    selected_model_id: Option<&str>,
+) -> MalibuDisclosureFacts {
     let Some(root) = models else {
         return MalibuDisclosureFacts::default();
     };
+    let (hardware_attestation_status, provider_leg_encryption_status) = format_provider_leg_disclosure(root);
     let entries = root.get("data").and_then(Value::as_array);
-    let pick = |ptr: &str| {
-        root.pointer(ptr).and_then(Value::as_str).or_else(|| {
-            entries.and_then(|arr| {
+    if let Some(target) = selected_model_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let matched = entries
+            .and_then(|arr| {
                 arr.iter()
-                    .find_map(|m| m.pointer(ptr).and_then(Value::as_str))
-            })
-        })
-    };
-    let hash_raw = pick("/hash_verification/status").unwrap_or("unreported");
-    let compute_raw = pick("/compute_integrity/status").unwrap_or("unavailable");
-    let relay_raw = pick("/relay_blind_request_encryption/status")
-        .or_else(|| {
-            pick("/relay_blind_request_encryption/endpoint_families/chat_completions/required_mode")
-        })
-        .unwrap_or("required_unavailable");
+                    .find(|m| m.get("id").and_then(Value::as_str).is_some_and(|id| id.eq_ignore_ascii_case(target)))
+            });
+        let (hash_raw, compute_raw, relay_raw) = match matched {
+            Some(m) => (
+                m.pointer("/hash_verification/status").and_then(Value::as_str),
+                m.pointer("/compute_integrity/status").and_then(Value::as_str),
+                relay_blind_mode_of(m),
+            ),
+            None => (None, None, None),
+        };
+        return MalibuDisclosureFacts {
+            scoped_model_id: Some(target.to_string()),
+            is_hardware_tee_verified: false,
+            hardware_attestation_status,
+            provider_leg_encryption_status,
+            weight_hash_status: format_weight_hash_for_single(Some(target), hash_raw),
+            compute_integrity_status: format_compute_status(compute_raw),
+            plaintext_boundary_status: format_relay_blind_status(relay_raw),
+            app_attest_boundary: APP_ATTEST_NOTE.into(),
+            usdc_earnings_notice: USDC_NOTICE.into(),
+            malibu_points_notice: POINTS_NOTICE.into(),
+        };
+    }
 
+    let total = entries.map_or(0, Vec::len);
+    let (mut verified_n, mut failed_n, mut other_n, mut unreported_n) = (0usize, 0usize, 0usize, 0usize);
+    let (mut compute_reported_n, mut relay_avail_n) = (0usize, 0usize);
+    for m in entries.into_iter().flatten() {
+        match m.pointer("/hash_verification/status").and_then(Value::as_str) {
+            Some("all_verified") => verified_n += 1,
+            Some(s) if s.contains("fail") || s.contains("mismatch") => failed_n += 1,
+            Some(_) => other_n += 1,
+            None => unreported_n += 1,
+        }
+        if m.pointer("/compute_integrity/status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s != "unavailable")
+        {
+            compute_reported_n += 1;
+        }
+        if relay_blind_mode_of(m).is_some_and(|s| !s.contains("unavailable") && !s.contains("unsupported")) {
+            relay_avail_n += 1;
+        }
+    }
+    let weight_hash_status = if total == 0 {
+        format_weight_hash_for_single(None, root.pointer("/hash_verification/status").and_then(Value::as_str))
+    } else if failed_n > 0 {
+        format!(
+            "Weight hash mismatch/failure on {failed_n} of {total} models ({verified_n} all_verified, {unreported_n} unreported)"
+        )
+    } else if verified_n == total && other_n == 0 {
+        format!("Weight hashes verified for all {total} model(s) (model files only, not compute proof)")
+    } else if verified_n > 0 || other_n > 0 {
+        format!(
+            "Weight hashes: {verified_n} of {total} models report all_verified ({unreported_n} unreported, not verified; model files only)"
+        )
+    } else {
+        format!("Weight hashes unreported across all {total} models (not verified)")
+    };
+    let compute_integrity_status = if compute_reported_n == 0 {
+        format_compute_status(root.pointer("/compute_integrity/status").and_then(Value::as_str))
+    } else {
+        format!("Compute integrity reported on {compute_reported_n} of {total} models (unverified by Cloak)")
+    };
+    let plaintext_boundary_status = if relay_avail_n == 0 {
+        format_relay_blind_status(Some("required_unavailable"))
+    } else {
+        format!(
+            "Relay-blind request-only advertised on {relay_avail_n} of {total} models \
+             (responses visible to relays; serving hosts still see plaintext)"
+        )
+    };
     MalibuDisclosureFacts {
+        scoped_model_id: None,
         is_hardware_tee_verified: false,
-        weight_hash_status: if hash_raw == "all_verified" {
-            "Weight hashes verified (model files only)".into()
-        } else {
-            format!("Weight hash status: {hash_raw}")
-        },
-        compute_integrity_status: if compute_raw == "unavailable" {
-            "Unavailable (weight hashes do not prove honest compute)".into()
-        } else {
-            format!("Compute integrity: {compute_raw} (unverified by Cloak)")
-        },
-        plaintext_boundary_status: if relay_raw.contains("unavailable") {
-            concat!(
-                "Relay-blind unavailable on direct API (serving hosts see plaintext; ",
-                "Cloak Privacy Shield scrubs prompts before sending)"
-            )
-            .into()
-        } else {
-            format!(
-                "Relay-blind: {relay_raw} (serving hosts still see plaintext; Cloak Privacy Shield scrubs prompts before sending)"
-            )
-        },
+        hardware_attestation_status,
+        provider_leg_encryption_status,
+        weight_hash_status,
+        compute_integrity_status,
+        plaintext_boundary_status,
         app_attest_boundary: APP_ATTEST_NOTE.into(),
         usdc_earnings_notice: USDC_NOTICE.into(),
         malibu_points_notice: POINTS_NOTICE.into(),
+    }
+}
+
+fn evaluate_disclosures(models: Option<&Value>) -> MalibuDisclosureFacts {
+    evaluate_disclosures_for_model(models, None)
+}
+
+impl MalibuPoolSnapshot {
+    /// Returns disclosures scoped strictly to one exact model ID from this snapshot
+    /// (never transferring another model's hash or relay-blind status).
+    pub fn disclosures_for_model(&self, model_id: &str) -> MalibuDisclosureFacts {
+        let target = model_id.trim();
+        let matched = self.models.iter().find(|m| m.id.eq_ignore_ascii_case(target));
+        MalibuDisclosureFacts {
+            scoped_model_id: Some(target.to_string()),
+            is_hardware_tee_verified: false,
+            hardware_attestation_status: self.disclosures.hardware_attestation_status.clone(),
+            provider_leg_encryption_status: self.disclosures.provider_leg_encryption_status.clone(),
+            weight_hash_status: format_weight_hash_for_single(
+                Some(target),
+                matched.and_then(|m| m.hash_verification_status.as_deref()),
+            ),
+            compute_integrity_status: format_compute_status(
+                matched.and_then(|m| m.compute_integrity_status.as_deref()),
+            ),
+            plaintext_boundary_status: format_relay_blind_status(
+                matched.and_then(|m| m.relay_blind_chat_mode.as_deref()),
+            ),
+            app_attest_boundary: self.disclosures.app_attest_boundary.clone(),
+            usdc_earnings_notice: self.disclosures.usdc_earnings_notice.clone(),
+            malibu_points_notice: self.disclosures.malibu_points_notice.clone(),
+        }
     }
 }
 
@@ -339,6 +543,20 @@ fn apply_stat(model: &mut MalibuMergedModel, stat: Option<&WireStat>) {
         model.cache_hit_rate_pct = pct(s.cache_hit_rate_pct);
         model.sample_count_24h = s.sample_count_24h;
     }
+}
+
+fn parse_free_access(entry: &Value) -> Option<MalibuFreeAccess> {
+    let fa = entry.get("free_access")?;
+    if fa.is_null() || fa == &Value::Bool(false) {
+        return None;
+    }
+    let str_of = |k: &str| fa.get(k).and_then(Value::as_str).map(str::to_string);
+    Some(MalibuFreeAccess {
+        tier: str_of("tier").or_else(|| str_of("plan")),
+        requirement: str_of("requirement").or_else(|| str_of("entitlement")),
+        paid_alternative: str_of("paid_alternative"),
+        daily_tokens: fa.get("daily_tokens").and_then(Value::as_u64),
+    })
 }
 
 /// Parses and merges live Malibu `/v1/status`, `/v1/stats/models`, and `/v1/models`
@@ -384,17 +602,18 @@ pub fn parse_malibu_pool_snapshot(
             let jp = JsonParams(entry);
             let Some(id) = jp.opt_str_raw("id") else { continue };
             let aliases = jp.str_vec("aliases");
+            let routed = entry.get("routed").and_then(Value::as_bool);
             let key = norm(id);
-            let joined = status_by_key
-                .get(&key)
-                .copied()
-                .or_else(|| aliases.iter().find_map(|a| status_by_key.get(&norm(a)).copied()))
-                .or_else(|| {
-                    status_by_key
-                        .iter()
-                        .find(|(k, _)| !key.is_empty() && k.rsplit('/').next().is_some_and(|t| t.starts_with(&key)))
-                        .map(|(_, v)| *v)
-                });
+            // Only join Apple Silicon pool telemetry on exact ID or explicit alias match,
+            // and never join local pool status onto externally routed (`routed: true`) models.
+            let joined = if routed == Some(true) || key.is_empty() {
+                None
+            } else {
+                status_by_key
+                    .get(&key)
+                    .copied()
+                    .or_else(|| aliases.iter().find_map(|a| status_by_key.get(&norm(a)).copied()))
+            };
             let sid = joined.map(|s| s.id.clone());
             if let Some(ref s) = sid {
                 matched.insert(norm(s));
@@ -403,24 +622,50 @@ pub fn parse_malibu_pool_snapshot(
             let cap_bool = |ptr: &str| entry.pointer(ptr).and_then(Value::as_bool).unwrap_or(false);
             let total_slots = joined.map_or(u32_of("/total_slots").unwrap_or(0), |s| s.total_slots);
             let provider_count = joined.map_or(u32_of("/provider_count").unwrap_or(0), |s| s.provider_count);
-            let entry_avail = entry.get("available").and_then(Value::as_bool);
-            let ready = joined.map_or(if entry_avail.unwrap_or(false) { provider_count } else { 0 }, |s| {
+            let catalog_available = entry.get("available").and_then(Value::as_bool);
+            let pool_available = joined.and_then(|s| s.available);
+            let ready = joined.map_or(if catalog_available == Some(true) { provider_count } else { 0 }, |s| {
                 s.ready_provider_count
             });
+            let available = if routed == Some(true) {
+                catalog_available == Some(true)
+            } else if catalog_available == Some(false) || pool_available == Some(false) {
+                false
+            } else {
+                catalog_available == Some(true) || (catalog_available.is_none() && pool_available == Some(true))
+            };
+            // Live exact-ID context limit takes priority; status join may narrow it, never widen it.
+            let exact_ctx = jp
+                .opt_u64("max_context_tokens")
+                .or_else(|| jp.opt_u64("context_length"))
+                .or_else(|| entry.pointer("/capabilities/max_context_tokens").and_then(Value::as_u64));
+            let max_context_tokens = match (exact_ctx, joined.and_then(|s| s.max_context_tokens)) {
+                (Some(live), Some(st)) => Some(live.min(st)),
+                (Some(live), None) => Some(live),
+                (None, Some(st)) => Some(st),
+                (None, None) => None,
+            };
+            let reasoning_efforts = entry
+                .pointer("/capabilities/reasoning_efforts")
+                .or_else(|| entry.get("reasoning_efforts"))
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
             let mut row = MalibuMergedModel {
                 id: id.to_string(),
                 status_id: sid.clone(),
                 aliases: aliases.clone(),
-                available: joined.and_then(|s| s.available).or(entry_avail).unwrap_or(ready > 0),
+                available,
+                catalog_available,
+                pool_available,
+                routed,
+                owned_by: jp.opt_str_raw("owned_by").map(str::to_string),
+                verification_tier: jp.opt_str_raw("verification_tier").map(str::to_string),
                 provider_count,
                 ready_provider_count: ready,
                 total_slots,
                 slots_free: joined.map_or(0, |s| s.slots_free.min(total_slots)),
-                max_context_tokens: joined
-                    .and_then(|s| s.max_context_tokens)
-                    .or_else(|| jp.opt_u64("max_context_tokens"))
-                    .or_else(|| jp.opt_u64("context_length"))
-                    .or_else(|| entry.pointer("/capabilities/max_context_tokens").and_then(Value::as_u64)),
+                max_context_tokens,
                 max_output_tokens: jp
                     .opt_u64("max_output_tokens")
                     .or_else(|| entry.pointer("/capabilities/max_output_tokens").and_then(Value::as_u64)),
@@ -428,12 +673,19 @@ pub fn parse_malibu_pool_snapshot(
                 reasoning: cap_bool("/capabilities/reasoning"),
                 response_format: cap_bool("/capabilities/response_format"),
                 vision: cap_bool("/capabilities/vision"),
+                reasoning_efforts,
+                free_access: parse_free_access(entry),
                 hash_verification_status: entry
                     .pointer("/hash_verification/status")
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 verified_provider_count: u32_of("/hash_verification/verified_provider_count")
                     .or_else(|| u32_of("/hash_verification/verified_count")),
+                compute_integrity_status: entry
+                    .pointer("/compute_integrity/status")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                relay_blind_chat_mode: relay_blind_mode_of(entry).map(str::to_string),
                 ..Default::default()
             };
             apply_stat(&mut row, find_stat(&stats_map, id, sid.as_deref(), &aliases));
@@ -639,8 +891,8 @@ fn validate_tor_socks_proxy(tor_socks_proxy: Option<&str>) -> Result<&str, Strin
     Ok(proxy_url)
 }
 
-/// Sanitizes a model ID with a strict ASCII allowlist before interpolating into shell/TOML snippets.
-pub fn sanitize_malibu_model_id(raw: Option<&str>) -> String {
+/// Validates an explicitly provided Malibu model ID without silently falling back to a static default.
+pub fn validate_explicit_malibu_model_id(raw: Option<&str>) -> Result<String, String> {
     raw.map(|s| s.trim_matches([' ', '\t']))
         .filter(|m| {
             !m.is_empty()
@@ -651,8 +903,44 @@ pub fn sanitize_malibu_model_id(raw: Option<&str>) -> String {
                         || matches!(b, b'.' | b'_' | b':' | b'/' | b'@' | b'-')
                 })
         })
-        .unwrap_or(MALIBU_DEFAULT_MODEL)
-        .to_string()
+        .map(str::to_string)
+        .ok_or_else(|| {
+            "Choose an explicit available Malibu model ID before sending (no automatic default substitution).".into()
+        })
+}
+
+/// Checks whether `model_id` is explicitly available in `snapshot` without silently redirecting
+/// to a paid alternative or a static default model.
+pub fn check_malibu_model_ready<'a>(
+    snapshot: &'a MalibuPoolSnapshot,
+    model_id: &str,
+) -> Result<&'a MalibuMergedModel, String> {
+    let target = model_id.trim();
+    let model = snapshot
+        .models
+        .iter()
+        .find(|m| m.id.eq_ignore_ascii_case(target))
+        .ok_or_else(|| {
+            format!(
+                "Malibu model '{target}' is not in the live catalog (it may have been removed or require a different entitlement)."
+            )
+        })?;
+    if !model.available {
+        let detail = if model.pool_available == Some(false) || (model.total_slots > 0 && model.slots_free == 0) {
+            "no free host slots right now"
+        } else if model.catalog_available.is_none() {
+            "availability is unreported"
+        } else {
+            "marked unavailable in live catalog"
+        };
+        return Err(format!("Malibu model '{target}' cannot be called right now ({detail})."));
+    }
+    Ok(model)
+}
+
+/// Sanitizes a model ID with a strict ASCII allowlist before interpolating into shell/TOML snippets.
+pub fn sanitize_malibu_model_id(raw: Option<&str>) -> String {
+    validate_explicit_malibu_model_id(raw).unwrap_or_else(|_| MALIBU_DEFAULT_MODEL.to_string())
 }
 
 /// Builds a secret-free Cloak Incognito (`127.0.0.1:<port>/v1`) coding-agent routing plan.
@@ -744,7 +1032,9 @@ pub fn build_malibu_agent_route_plan(input: MalibuRoutePlanInput<'_>) -> MalibuA
         )
         .into(),
         plaintext_disclosure: concat!(
-            "Serving Malibu hosts read prompt plaintext (weight hashes only, no compute proofs). ",
+            "Serving Malibu hosts and coordinator read prompt plaintext. Weight-hash verification is ",
+            "model-specific (unreported on routed models), compute proofs and hardware TEE attestation ",
+            "are unavailable, and any provider-leg encryption covers coordinator-to-provider only (not client E2EE). ",
             "Privacy Shield scrubs before sending."
         )
         .into(),

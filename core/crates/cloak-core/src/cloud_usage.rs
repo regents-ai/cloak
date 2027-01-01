@@ -161,8 +161,17 @@ impl CloudUsageReceipt {
         } else if let Some(gwei) = self.eth_spent_gwei.filter(|&g| g > 0) { format!("{:.6} ETH", gwei as f64 / 1_000_000_000.0)
         } else if let Some(micro) = self.compute_value_micro_usd { format_micro_usd(micro) } else { "cost unknown".into() } } }
 // Venice DIEM Credits & Per-Model Rate Limits (`GET /api_keys/rate_limits`)
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct VeniceModelRateLimit { pub api_model_id: String, pub rpm: Option<u64>,
-    pub rpd: Option<u64>, pub tpm: Option<u64>, pub tpd: Option<u64>, }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VeniceModelRateLimit {
+    pub api_model_id: String,
+    pub rpm: Option<u64>,
+    pub rpd: Option<u64>,
+    pub tpm: Option<u64>,
+    pub tpd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+}
 /// Decoded Venice API-key DIEM/USD/bundled credits and rate limits.
 /// Strictly separate from on-chain Base USDC wallet balances (`totalSpendableMicroUSD`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)] #[serde(rename_all = "camelCase")] pub struct VeniceAccountStatus { pub access_permitted: bool,
@@ -178,7 +187,26 @@ impl VeniceAccountStatus {
                         let api_model_id = item.get("apiModelId")?.as_str()?.to_string(); let (mut rpm, mut rpd, mut tpm, mut tpd) = (None, None, None, None);
                         for lim in item.get("rateLimits").and_then(Value::as_array).into_iter().flatten() { let amt = json_u64(lim.get("amount"));
                             match lim.get("type").and_then(Value::as_str).unwrap_or("").to_ascii_uppercase().as_str() { "RPM" => rpm = amt, "RPD" => rpd = amt, "TPM" => tpm = amt,
-                                "TPD" => tpd = amt, _ => {} } } Some(VeniceModelRateLimit { api_model_id, rpm, rpd, tpm, tpd }) }).collect() }).unwrap_or_default(); Some(Self {
+                                "TPD" => tpd = amt, _ => {} } }
+                        let tier = item
+                            .get("tier")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        Some(VeniceModelRateLimit {
+                            api_model_id,
+                            rpm,
+                            rpd,
+                            tpm,
+                            tpd,
+                            tier,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
             access_permitted: data.get("accessPermitted").and_then(Value::as_bool).unwrap_or(true), usd_balance: json_f64(balances.and_then(|b| b.get("USD"))),
             diem_balance: json_f64(balances.and_then(|b| b.get("DIEM"))), bundled_credits: json_f64(balances.and_then(|b| b.get("BUNDLED_CREDITS"))),
             next_epoch_begins: data.get("nextEpochBegins").and_then(Value::as_str).map(str::to_string),

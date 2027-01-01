@@ -801,8 +801,15 @@ fn dispatch_malibu_mcp_tool(
                     "creditsNotice": "USDC earnings are recorded per served work on Base Mainnet (chain 8453) with payouts gated by coordinator beta flag; MALIBU beta points have no withdrawals yet and no ROI claims.",
                     "usdcEarningsNotice": "USDC earnings are recorded per served work on Base Mainnet (chain 8453); payouts remain gated by coordinator beta flag (payoutsEnabled).",
                     "malibuPointsNotice": "MALIBU beta points track Provisional/Trusted tier progress; held points are not released and have no withdrawals yet. No ROI or $/time claims.",
-                    "plaintextBoundary": "Serving Apple Silicon hosts see request plaintext; Cloak Privacy Shield scrubs PII/secrets before prompts leave your Mac.",
-                    "verificationBoundary": "Weight hashes are verified (all_verified), which is NOT cryptographic compute-integrity proof or hardware TEE attestation.",
+                    "plaintextBoundary": concat!(
+                        "Serving hosts and coordinator see request plaintext; any coordinator-to-provider ",
+                        "leg encryption is partial and NOT client-to-provider E2EE. ",
+                        "Cloak Privacy Shield scrubs PII/secrets before prompts leave your computer."
+                    ),
+                    "verificationBoundary": concat!(
+                        "Weight hash verification is model-specific (unreported on routed models) ",
+                        "and is NOT cryptographic compute-integrity proof or hardware TEE attestation."
+                    ),
                     "appAttestBoundary": "macOS 27+ Apple App Attest binds to Malibu.app's bundle ID; Cloak never forges another app's attestation."
                 },
                 "noteChecked": note_checked,
@@ -844,6 +851,11 @@ fn dispatch_malibu_mcp_tool(
                         || m.aliases.iter().any(|x| x.to_ascii_lowercase().contains(f))
                 })).cloned().collect()
             }).unwrap_or_default();
+            let exact_model_disclosures = a
+                .opt_str("model")
+                .zip(cached.as_ref())
+                .filter(|(m, snap)| snap.models.iter().any(|row| row.id.eq_ignore_ascii_case(m)))
+                .map(|(m, snap)| snap.disclosures_for_model(m));
             Ok(json!({
                 "domain": "malibu", "postureSupport": "privateCloudOnly", "egress": egress,
                 "clientPlatforms": ["macos", "windows", "linux"], "hostingPlatforms": ["macos-apple-silicon"],
@@ -855,6 +867,7 @@ fn dispatch_malibu_mcp_tool(
                 "fetchedAt": cached.as_ref().map(|s| s.fetched_at.clone()),
                 "pool": cached.as_ref().map(|s| s.pool.clone()), "models": models,
                 "disclosures": cached.as_ref().map(|s| s.disclosures.clone()).unwrap_or_default(),
+                "selectedModelDisclosures": exact_model_disclosures,
             }))
         }
         "cloak_malibu_agent_route_plan" => {
@@ -935,7 +948,8 @@ fn dispatch_gray_mcp_tool(
         "cloak_gray_catalog_status" => {
             let query = a.opt_str("query").map(str::to_ascii_lowercase);
             let ref_hex = a.opt_str("refHex");
-            let (models, incidents, matched_routes, fetched_at) = match crate::gray::load_cached_gray_catalog_snapshot(data_dir) {
+            let (models, incidents, matched_routes, disclosures, fetched_at) =
+                match crate::gray::load_cached_gray_catalog_snapshot(data_dir) {
                 Some(snap) => {
                     let matched = ref_hex
                         .map(|r| crate::gray::find_routes_for_ref(&snap, r).map_err(|e| (400, "invalid_gray_ref", e)))
@@ -945,13 +959,14 @@ fn dispatch_gray_mcp_tool(
                             || m.display_name.to_ascii_lowercase().contains(q)
                             || m.protocols.iter().any(|p| p.to_ascii_lowercase().contains(q))
                     })).take(40).collect();
-                    (filtered, snap.incidents, matched, Some(snap.fetched_at))
+                    (filtered, snap.incidents, matched, snap.disclosures, Some(snap.fetched_at))
                 }
-                None => (Vec::new(), Vec::new(), None, None),
+                None => (Vec::new(), Vec::new(), None, crate::gray::GrayDisclosureFacts::default(), None),
             };
             Ok(json!({
                 "domain": "gray", "cached": fetched_at.is_some(), "fetchedAt": fetched_at, "egress": egress,
-                "modelCount": models.len(), "models": models, "incidents": incidents, "matchedSelfRoutes": matched_routes,
+                "modelCount": models.len(), "models": models, "incidents": incidents,
+                "matchedSelfRoutes": matched_routes, "disclosures": disclosures,
             }))
         }
         "cloak_gray_validate_provider_endpoint" => {

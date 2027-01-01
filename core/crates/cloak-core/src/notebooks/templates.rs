@@ -366,7 +366,7 @@ _programs = [
     {"BioDAO": "CerebrumDAO", "Program": "Blood-Brain Barrier & Myelin Repair", "Focus": "Early Alzheimer's biomarker panels & neuroprotection", "Stage": "Preclinical", "Citations": 64, "Evidence": "Documented", "URL": "https://bio.xyz"},
     {"BioDAO": "CryoDAO", "Program": "Cryoprotectant Database & Organ Vitrification", "Focus": "Open searchable cryoprotectant biophysics & tissue preservation", "Stage": "Open Utility / Tooling", "Citations": 31, "Evidence": "Documented", "URL": "https://bio.xyz"},
     {"BioDAO": "HairDAO", "Program": "Anagen Follicular Biology & Alopecia Data", "Focus": "Clinical real-world dermatology telemetry & follicle pathways", "Stage": "Clinical / Real-World", "Citations": 27, "Evidence": "Documented", "URL": "https://bio.xyz"},
-    {"BioDAO": "OpenLabs", "Program": "Open Science Index & BioAgents Literature", "Focus": "Open scientific software, datasets & reproducible benchmarks", "Stage": "Open Utility / Tooling", "Citations": 115, "Evidence": "Documented", "URL": "https://openlabs.bio"},
+    {"BioDAO": "OpenLabs", "Program": "Open Science Index & BioAgents Literature", "Focus": "Open scientific software, datasets & reproducible benchmarks", "Stage": "Open Utility / Tooling", "Citations": 115, "Evidence": "Documented", "URL": "https://openlabs.bio.xyz"},
 ]
 _q = search_box.value.strip().lower()
 _rows = [

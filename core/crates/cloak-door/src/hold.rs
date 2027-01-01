@@ -48,8 +48,32 @@ impl Pricing {
                 .filter(|v| v.is_finite() && *v >= 0.0)
                 .reduce(f64::max)
         };
-        let input = rate("input").or_else(|| rate("prompt").map(|p| p * 1_000_000.0));
-        let output = rate("output").or_else(|| rate("completion").map(|c| c * 1_000_000.0));
+        let has_override_container = [
+            "overrides",
+            "pricing_overrides",
+            "scheduled_overrides",
+            "schedule",
+            "windows",
+        ]
+        .iter()
+        .any(|k| {
+            entry.get(*k).is_some()
+                || entry.get("pricing").and_then(|p| p.get(*k)).is_some()
+        });
+        let sched = has_override_container
+            .then(|| cloak_core::orbio::service::parse_gateway_max_mtok_pricing(entry));
+        let input = rate("input")
+            .or_else(|| rate("prompt").map(|p| p * 1_000_000.0))
+            .into_iter()
+            .chain(sched.and_then(|s| s.max_input_usd_per_mtok))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .reduce(f64::max);
+        let output = rate("output")
+            .or_else(|| rate("completion").map(|c| c * 1_000_000.0))
+            .into_iter()
+            .chain(sched.and_then(|s| s.max_output_usd_per_mtok))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .reduce(f64::max);
         (protocol_cap_micro_usd.is_some() || min_output_tokens.is_some() || input.is_some() || output.is_some())
             .then_some(Self {
                 protocol_cap_micro_usd, min_output_tokens, input_bound,
@@ -155,6 +179,9 @@ fn is_uncharged_common_code(code: &str) -> bool {
         code,
         "provider_unavailable" | "provider_unreachable" | "disallowed_provider_origin" | "redirect_refused"
             | "chat_model_required" | "chat_storage_disabled" | "chat_request_declined" | "fluence_zdr_unavailable"
+            | "surplus_zdr_unavailable" | "surplus_zdr_incompatible_store"
+            | "gray_route_ineligible" | "malibu_model_unavailable"
+            | "venice_model_mismatch" | "venice_price_missing" | "orbio_gateway_invalid_request"
             | "chutes_attestation_failed" | "chutes_e2ee_not_configured" | "invalid_identity" | "tor_not_running"
             | "sender_sidecar_unavailable" | "sender_unreachable"
             | "pearl_not_configured" | "pearl_residency_mismatch" | "pearl_profile_blocked"
