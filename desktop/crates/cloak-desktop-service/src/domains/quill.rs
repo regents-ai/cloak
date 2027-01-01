@@ -386,8 +386,9 @@ fn reconcile_journal(g: &mut ServiceInner, removed: Option<&str>) -> Result<Vec<
     Ok(entries)
 }
 
-// Forget in one instance also withdraws evidence cached by other open instances.
-fn refresh_deletions(g: &mut ServiceInner) -> Result<(), String> {
+// A change of mind or withdrawal in another window retires the original match.
+// Marking a call reviewed leaves its forecast unchanged.
+fn refresh_forecasts(g: &mut ServiceInner) -> Result<(), String> {
     let q = &mut g.skycloak.quill;
     if q.journal.as_ref().is_none_or(Vec::is_empty) && !q.daily.has_saved() {
         q.watch = None;
@@ -399,11 +400,16 @@ fn refresh_deletions(g: &mut ServiceInner) -> Result<(), String> {
             .watch
             .insert(store::Watch::open(&g.workspace_agent.workspace_root)?),
     };
-    if let Some(live) = watch.live_ids_if_changed()? {
-        if let Some(records) = &mut q.journal {
-            records.retain(|record| live.contains(&record.id));
+    if let Some(records) = watch.records_if_changed(&g.workspace_agent.workspace_root)? {
+        let unchanged = records
+            .iter()
+            .filter(|record| record.revisions.is_empty())
+            .map(|record| record.id)
+            .collect();
+        q.daily.retain_saved(&unchanged);
+        if let Some(open) = &mut q.journal {
+            *open = records;
         }
-        q.daily.retain_saved(&live);
     }
     Ok(())
 }
@@ -481,7 +487,7 @@ impl DesktopService {
         if !available(&g) {
             return None;
         }
-        let verified = refresh_deletions(&mut g).is_ok();
+        let verified = refresh_forecasts(&mut g).is_ok();
         let q = &g.skycloak.quill;
         let board = daily::view(&g, mode, verified);
         if !mode.markets() {

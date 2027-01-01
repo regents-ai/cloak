@@ -309,7 +309,7 @@ impl WorkspaceWindow {
             };
             return panel.child(UiSurface::quiet(hint, cx));
         }
-        if b.feed.public() && !filter.is_empty() {
+        if !filter.is_empty() {
             let query = filter.to_lowercase();
             b.rows.retain(|row| {
                 let title = format!("{} {}", row.id, row.title).to_lowercase();

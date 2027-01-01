@@ -347,10 +347,12 @@ impl Desk {
         in_catalogue: bool,
         check: impl Fn() -> Result<CoinbasePosture, String>,
     ) -> Result<Option<Vec<Market>>, String> {
-        self.notice_for = self
-            .browser_for
-            .filter(|_| action.browses())
-            .unwrap_or_else(|| self.source(action));
+        // Contract reviews finish in Chainagent even when the request depends on Coinbase.
+        self.notice_for = match action {
+            Action::Confirm(_) => Mode::Chainagent,
+            _ if action.browses() => self.browser_for.unwrap_or_else(|| self.source(action)),
+            _ => self.source(action),
+        };
         if matches!(action, Action::Discover | Action::PublicEvent(_)) {
             // Public reads leave the Coinbase tab’s search and Back history intact.
             if self.browser_for != Some(Mode::Coinbase) {

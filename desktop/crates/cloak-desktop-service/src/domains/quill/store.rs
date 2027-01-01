@@ -3,7 +3,6 @@ use super::{Event, Record};
 use crate::domains::host_fs_ops::{open_owner_sqlite, with_immediate_tx};
 use cloak_core::storage::SecretStore;
 use rusqlite::{Connection, params};
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 use uuid::Uuid;
@@ -157,7 +156,10 @@ impl Watch {
         Ok(Self { db, version: None })
     }
 
-    pub(super) fn live_ids_if_changed(&mut self) -> Result<Option<BTreeSet<Uuid>>, String> {
+    pub(super) fn records_if_changed(
+        &mut self,
+        root: &Path,
+    ) -> Result<Option<Vec<Record>>, String> {
         let version = self
             .db
             .prepare_cached("PRAGMA data_version")
@@ -167,17 +169,8 @@ impl Watch {
         if self.version == Some(version) {
             return Ok(None);
         }
-        let mut query = self
-            .db
-            .prepare("SELECT DISTINCT stream FROM quill_events")
-            .map_err(fail)?;
-        let mut rows = query.query([]).map_err(fail)?;
-        let mut live = BTreeSet::new();
-        while let Some(row) = rows.next().map_err(fail)? {
-            let stream: String = row.get(0).map_err(fail)?;
-            live.insert(Uuid::parse_str(&stream).map_err(fail)?);
-        }
+        let records = read(&self.db, root)?;
         self.version = Some(version);
-        Ok(Some(live))
+        Ok(Some(records))
     }
 }

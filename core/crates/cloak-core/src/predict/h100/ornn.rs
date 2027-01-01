@@ -1,6 +1,6 @@
 //! Only the official H100 SXM series can supply the daily settlements.
 use super::{PUBLISHER, Prices, get};
-use crate::storage::SecretStore;
+use crate::storage::{SecretStore, StorageError, with_file_lock};
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc, Weekday};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
@@ -48,21 +48,23 @@ pub(super) async fn read(
         .ok_or(UNAVAILABLE)?;
     allowed()?;
     let stored = dir.join("ocpi-h100-2027-03.sealed");
-    let store = SecretStore::new(dir);
-    let mut locked: DaysInMarch = store
-        .load_sealed_json(&stored, PURPOSE)
-        .map_err(|_| CACHE)?
-        .unwrap_or_default();
-    let count = locked.len();
-    let result = calculate(&raw, Utc::now(), &mut locked);
-    // Freeze only observed March finals, even when one of the other days is late.
-    if count != locked.len() {
-        allowed()?;
-        store
-            .save_sealed_json(&stored, &locked, PURPOSE)
-            .map_err(|_| CACHE)?;
-    }
-    result.map_err(String::from)
+    with_file_lock(&stored, || -> Result<_, StorageError> {
+        let store = SecretStore::new(dir);
+        let mut locked: DaysInMarch = store
+            .load_sealed_json(&stored, PURPOSE)?
+            .unwrap_or_default();
+        let count = locked.len();
+        let result = calculate(&raw, Utc::now(), &mut locked);
+        // Freeze only observed March finals, even when one of the other days is late.
+        if count != locked.len() {
+            if let Err(reason) = allowed() {
+                return Ok(Err(reason));
+            }
+            store.save_sealed_json(&stored, &locked, PURPOSE)?;
+        }
+        Ok(result.map_err(String::from))
+    })
+    .map_err(|_| CACHE)?
 }
 
 fn cents(value: &serde_json::Number) -> Option<u32> {
