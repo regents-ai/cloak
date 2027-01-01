@@ -77,4 +77,7 @@ runs:
       env:
         MANIFEST: ${{ inputs.key == 'windows-tauri-shell' && 'windows/src-tauri/Cargo.toml' || 'desktop/Cargo.toml' }}
         PROFILE: ${{ inputs.key == 'gpui-windows-bundle' && 'verify' || 'dev' }}
-      run: cargo build --locked --manifest-path "$MANIFEST" --profile "$PROFILE" -p ort-sys
+      run: |
+        # ort-sys watches both DLL paths but only populates existing directories.
+        mkdir -p "$CARGO_BUILD_BUILD_DIR/${PROFILE/dev/debug}"/{deps,examples}
+        cargo build --locked --manifest-path "$MANIFEST" --profile "$PROFILE" -p ort-sys
