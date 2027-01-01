@@ -889,17 +889,20 @@ impl WorkspaceWindow {
             .selected_profile
             .filter(|(base, _)| !disabled && shown.same_network_posture(*base))
             .map_or(shown.profile, |(_, profile)| profile);
-        let tor_note = (!disabled && chosen == SecurityProfile::AnonCloud).then_some(Format::pick(
-            door.cover_traffic.tor_available,
-            "Tor connected.",
-            "Tor will start when needed.",
-        ));
-
         UiSurface::col()
             .gap_2()
             .children(MODE_CHOICES.iter().map(|choice| {
                 let profile = choice.profile;
                 let selected = chosen == profile;
+                let badge = if profile == SecurityProfile::AnonCloud && !disabled {
+                    Format::pick(
+                        door.cover_traffic.tor_available,
+                        "Tor connected",
+                        "Tor on demand",
+                    )
+                } else {
+                    choice.badge
+                };
                 let label = Format::pick(selected, "Selected", "Use");
                 let button = Btn::view(
                     choice.id,
@@ -918,16 +921,17 @@ impl WorkspaceWindow {
                     cx,
                 )
                 .accessibility_label(format!("{} · {label}", choice.title))
-                .aria_selected(selected);
-                choice_row(choice.title, choice.badge, choice.summary, button, cx)
+                .aria_selected(selected)
+                .w(px(80.))
+                .flex_shrink_0()
+                .opacity(0.)
+                .group_hover("welcome-mode", |s| s.opacity(1.))
+                .focus_visible(|s| s.opacity(1.));
+                choice_row(choice.title, badge, choice.summary, button, cx)
+                    .group("welcome-mode")
                     .when(selected, |row| row.border_color(cx.theme().primary))
             }))
-            .children(
-                disabled_note
-                    .into_iter()
-                    .chain(tor_note)
-                    .map(|note| UiSurface::quiet(note, cx)),
-            )
+            .children(disabled_note.map(|note| UiSurface::quiet(note, cx)))
             .children(
                 self.onboarding
                     .mode_error
