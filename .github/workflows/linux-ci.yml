@@ -49,8 +49,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Let Git unpack large pinned dependencies on fresh verification runners.
-  CARGO_NET_GIT_FETCH_WITH_CLI: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/gpui-verify' }}
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
   BASE_APT_PKGS: build-essential cmake pkg-config libssl-dev libdbus-1-dev libxdo-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf bubblewrap fakeroot file

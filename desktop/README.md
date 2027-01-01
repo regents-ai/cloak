@@ -73,9 +73,10 @@ Use the full Dev bundle for helpers, permissions, signing and upgrade checks.
 ### Verifying a beta change
 
 For an approved verification push, use `feat/gpui-verify`. Each push runs the applicable checks and packaging commands.
-The first successful run stores each Rust job’s intermediate files as a GitHub Actions artifact for one day.
-Later pushes can reuse them on the same runner image with matching compilers and lockfiles.
-Cargo still checks changed sources. A missing or unreadable archive starts a fresh build.
+On a cache miss, each Rust job saves its intermediate files for one day. Later pushes can reuse files from a
+successful run of the same workflow on that branch with matching runner images, compilers and lockfiles.
+Look for `Restored rust-` in the build log. Cargo rebuilds changed sources and Windows recreates the native
+inference libraries on each runner. A missing or unreadable archive starts a fresh build.
 
 Once the checks pass, fast-forward `beta` to that exact commit.
 Each platform workflow links its own completed results for 24 hours. A new commit, a missing result or a manual rerun
