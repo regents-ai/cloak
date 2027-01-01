@@ -688,9 +688,11 @@ mod managed {
         let tmp_c = canon(&tmp_dir)?;
         let mlx = bin.kind == ManagedMlxKind::MlxServe;
         let tmp = Path::new(&tmp_c);
+        #[cfg(unix)]
         let port_s = port.to_string();
         #[cfg(unix)]
         let key_path = tmp.join("inference.key");
+        #[cfg(unix)]
         let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         let engine_args = match bin.kind {
             ManagedMlxKind::MlxServe => options
