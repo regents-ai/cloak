@@ -15,7 +15,7 @@ runs:
       run: |
         tar -cf - --exclude='.env*' --exclude='.git' --exclude='*.p12' --exclude='*.p8' --exclude='*.pem' \
           --exclude='*.key' --exclude='*.pfx' --exclude='*.cer' --exclude='*.mobileprovision' \
-          cloak-build/sources.json cloak-build/intermediates | zstd -1 -T2 -o build.tar.zst
+          cloak-build/sources.json cloak-build/intermediates | zstd -3 --long=27 -T2 -o build.tar.zst
 
     - name: Keep this build for one day
       if: steps.pack.outcome == 'success'
