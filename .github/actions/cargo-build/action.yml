@@ -54,6 +54,7 @@ runs:
       env:
         DOWNLOAD: ${{ steps.download.outcome }}
         BUILD_NAME: ${{ steps.build.outputs.name }}
+        JOB_KEY: ${{ inputs.key }}
       run: |
         # Git Bash understands the runner's drive letter. Keep it out of tar's arguments.
         if [[ "$DOWNLOAD" == success ]] && (
@@ -66,3 +67,14 @@ runs:
           echo "save=$BUILD_NAME" >> "$GITHUB_OUTPUT"
         fi
         ${{ runner.os == 'Windows' && 'python' || 'python3' }} "$GITHUB_WORKSPACE/scripts/ci/cargo_source_times.py"
+
+    # The first download is newer than the build script watching it. Let Cargo
+    # observe the finished library before compiling the rest of the app.
+    - name: Prepare DirectML on a fresh Windows build
+      if: steps.prepare.outputs.save != '' && (startsWith(inputs.key, 'gpui-windows-') || inputs.key == 'windows-tauri-shell')
+      continue-on-error: true
+      shell: bash
+      env:
+        MANIFEST: ${{ inputs.key == 'windows-tauri-shell' && 'windows/src-tauri/Cargo.toml' || 'desktop/Cargo.toml' }}
+        PROFILE: ${{ inputs.key == 'gpui-windows-bundle' && 'verify' || 'dev' }}
+      run: cargo build --locked --manifest-path "$MANIFEST" --profile "$PROFILE" -p ort-sys

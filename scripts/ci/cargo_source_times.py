@@ -38,8 +38,13 @@ def main():
     manifest.write_text(json.dumps(snapshot))
     print(f"Retained timestamps for {reused} of {len(snapshot)} tracked files.")
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
-        print(f"CARGO_BUILD_BUILD_DIR={cache / 'intermediates'}", file=env)
-        print("CARGO_INCREMENTAL=0", file=env)
+        build = cache / "intermediates"
+        print(f"CARGO_BUILD_BUILD_DIR={build}", file=env)
+        if os.environ.get("RUNNER_OS") == "Windows":
+            print(f"ORT_CACHE_DIR={build / 'ort'}", file=env)
+        # Tauri regenerates resources for each smoke build. Reuse the unchanged code on ARM.
+        incremental = os.environ.get("JOB_KEY") == "linux-tauri-arm64"
+        print(f"CARGO_INCREMENTAL={int(incremental)}", file=env)
         print("CARGO_NET_GIT_FETCH_WITH_CLI=true", file=env)
 
 
