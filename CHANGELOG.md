@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- The welcome window stays the same size when you switch modes. Hover over a row or tab to its button to see **Use** or **Selected**.
+
 ## v0.12.0-beta.8 (macOS Beta) — 2027-01-01
 
 - In **Local → Voice → Speech to Text**, download **TinyASR** to transcribe WAV files offline. On macOS 26 or later, the same pack handles live dictation in English, Spanish, Italian and Portuguese.
