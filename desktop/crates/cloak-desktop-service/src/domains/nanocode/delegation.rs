@@ -69,6 +69,9 @@ impl<'a> Context<'a> {
 
     fn current(&self) -> Result<(), Error> {
         let task = self.turn;
+        if task.voice_assignment {
+            return Err(UNAVAILABLE);
+        }
         if task.cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }

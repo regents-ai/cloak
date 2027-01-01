@@ -2,19 +2,50 @@
 use super::voice_guide::Cue;
 use super::*;
 use cloak_core::voice::{
-    SpokenReply, ends_voice_call, guide::Guide, speech_words, spoken_text_from_markdown,
+    SpokenReply, VoiceCommand, guide::Guide, speech_words, spoken_text_from_markdown, voice_command,
 };
-use cloak_desktop_service::domains::voice::{PlaybackState, VoiceInput, VoiceRevision};
+use cloak_desktop_service::domains::skycloak::{ScreenVoice, VoiceTask};
+use cloak_desktop_service::domains::voice::{
+    PlaybackState, VoiceInput, VoiceRevision, VoiceSpeechStream,
+};
 use std::time::Instant;
+mod team;
+use cloak_desktop_service::domains::workspace_agent::{VOICE_MENU_RETRY, VoiceProject};
+use team::ProjectRun;
 
 #[derive(PartialEq, Eq)]
 enum Turn {
     Listening,
     Ready,
     Preparing,
+    Assigning,
     Pointing,
     Waiting,
     Reading,
+}
+
+pub(super) enum VoiceTarget {
+    Project(ProjectRun),
+    Screen(ScreenVoice),
+}
+
+enum Heard {
+    Quiet,
+    Updated,
+    Speech,
+    End,
+}
+
+struct PlaybackEcho {
+    reply: SpokenReply,
+    stopped: Option<Instant>,
+    phrase: Option<u64>,
+}
+
+struct StreamingReply {
+    owner: String,
+    received: String,
+    speech: VoiceSpeechStream,
 }
 
 pub(super) struct VoiceCall {
@@ -24,12 +55,14 @@ pub(super) struct VoiceCall {
     pub(super) window: AnyWindowHandle,
     pub(super) screen: voice_guide::Screen,
     pub(super) guide: Option<Cue>,
-    pub(super) task: Option<cloak_desktop_service::domains::skycloak::VoiceTask>,
+    pub(super) task: Option<VoiceTarget>,
     pub(super) last_cue: Option<voice_guide::FollowUp>,
     taken_over: Option<u64>,
+    project: Option<VoiceProject>,
+    notice: bool,
     pointer: Point<Pixels>,
-    // The timer runs only between utterances. A pending correction has no deadline.
-    echo: Option<(SpokenReply, Option<Instant>)>,
+    echo: Option<PlaybackEcho>,
+    early_reply: Option<StreamingReply>,
     parked_draft: String,
     indicator: Option<std::sync::Arc<cloak_platform::NativeTrayHandle>>,
     _task: Task<()>,
@@ -37,6 +70,8 @@ pub(super) struct VoiceCall {
 
 impl Drop for VoiceCall {
     fn drop(&mut self) {
+        // Retire directions before closing the mic. A user stop isn't a mic failure.
+        self.task.take();
         if let Some(tray) = &self.indicator {
             tray.voice_level(None);
         }
@@ -44,44 +79,109 @@ impl Drop for VoiceCall {
 }
 
 impl VoiceCall {
+    pub(super) fn screen(&self) -> Option<&ScreenVoice> {
+        match &self.task {
+            Some(VoiceTarget::Screen(screen)) => Some(screen),
+            _ => None,
+        }
+    }
+
     pub(super) fn revision(&self) -> Option<(u64, VoiceRevision)> {
         Some((self.mic.generation(), self.mic.voice_revision()?))
     }
 
     pub(super) fn cue_id(&self) -> Option<String> {
-        self.guide
-            .as_ref()
-            .map(|_| format!("voice-guide:{}", self.mic.generation()))
+        (self.guide.is_some() || self.notice)
+            .then(|| format!("voice-guide:{}", self.mic.generation()))
     }
 
     fn filter_echo(&mut self, text: &mut String, ready: bool) -> bool {
-        let Some((reply, when)) = &mut self.echo else {
+        let phrase = self.revision().map(|(_, revision)| revision.phrase);
+        let Some(echo) = &mut self.echo else {
             return false;
         };
-        if self.turn != Turn::Reading
-            && when.is_some_and(|at| at.elapsed() >= Duration::from_millis(1250))
-        {
-            self.echo = None;
-            return false;
+        // A partial can outlive playback. Only that same phrase gets the longer grace.
+        if self.turn != Turn::Reading {
+            let elapsed = echo.stopped.get_or_insert_with(Instant::now).elapsed();
+            let continuing = phrase.is_some() && phrase == echo.phrase;
+            if elapsed >= Duration::from_millis(if continuing { 4000 } else { 1250 }) {
+                self.echo = None;
+                return false;
+            }
         }
-        *when = ready.then(Instant::now);
-
-        let matched = reply.filter(text, ready);
-        if ready && self.turn != Turn::Reading {
-            self.echo = None;
+        let before = text.len();
+        let matched = echo.reply.filter(text, ready);
+        if ready {
+            echo.phrase = None;
+            if self.turn != Turn::Reading {
+                self.echo = None;
+            }
+        } else if matched || text.len() != before {
+            echo.phrase = phrase;
         }
         matched
     }
 }
 
 impl ShellOverlayWindowState {
-    // Update the draft and the call together. Playback and cancellation run after this borrow.
-    fn hear(&mut self) -> Result<Option<bool>, String> {
-        let Some(call) = &mut self.call else {
-            return Ok(None);
+    // The model reports the full reply on each update. Hand only new text to the
+    // sentence queue. A replacement cancels the old voice rather than replaying it.
+    fn read_stream(&mut self, text: String, complete: bool) {
+        let Some(call) = &mut self.call else { return };
+        let Some(mut reply) = call.early_reply.take() else {
+            return;
         };
-        let Some(voice) = call.mic.next_voice_input()? else {
-            return Ok(None);
+        let Some(delta) = text.strip_prefix(&reply.received) else {
+            call.turn = Turn::Listening;
+            self.voice_contours = Default::default();
+            return;
+        };
+        let mut queued = reply.speech.push_delta(delta);
+        if !complete && queued.is_empty() {
+            reply.received = text;
+            call.early_reply = Some(reply);
+            return;
+        }
+        let mut spoken = reply.speech.spoken_so_far().to_owned();
+        if complete {
+            if let Some(tail) = reply.speech.finish() {
+                spoken.push(' ');
+                spoken.push_str(&tail);
+                queued.push(tail);
+            }
+        } else {
+            reply.received = text;
+            call.early_reply = Some(reply);
+        }
+        if !queued.is_empty() {
+            let lang = self
+                .quick_bar
+                .language
+                .or_else(|| call.mic.speech_language());
+            let english = lang.is_some_and(|l| l.locale == "en-US");
+            self.voice_contours.prepare_reply(&queued.join(" "));
+            call.echo = Some(PlaybackEcho {
+                reply: SpokenReply::new(&spoken, english),
+                stopped: None,
+                phrase: call.echo.as_ref().and_then(|echo| echo.phrase),
+            });
+        }
+    }
+
+    // Update the draft and the call together. Playback and cancellation run after this borrow.
+    fn hear(&mut self) -> Result<Heard, String> {
+        let Some(call) = &mut self.call else {
+            return Ok(Heard::Quiet);
+        };
+        if let Some(VoiceTarget::Screen(screen)) = &call.task {
+            return Ok(if screen.listen(&mut call.mic) {
+                Heard::Quiet
+            } else {
+                Heard::End
+            });
+        }
+        let Some(voice) = call.mic.next_voice_reply()? else {
+            return Ok(Heard::Quiet);
         };
         let (mut text, ready) = match voice {
             VoiceInput::Hearing(s) => (s, false),
@@ -92,12 +192,9 @@ impl ShellOverlayWindowState {
             return Err("This question is too long. Try a shorter one.".into());
         }
         let command = speech_words(&text, false);
-        let stop = ends_voice_call(&text, &command);
-        let cancel = stop
-            || matches!(
-                command.as_str(),
-                "stop" | "wait" | "cancel" | "para" | "espera" | "cancela"
-            );
+        let intent = ready.then(|| voice_command(&text)).flatten();
+        let stop = intent == Some(VoiceCommand::EndVoice);
+        let cancel = intent.is_some();
         // A manual takeover also dismisses the unfinished answer, including late revisions.
         if !stop
             && call
@@ -105,33 +202,40 @@ impl ShellOverlayWindowState {
                 .is_some_and(|(_, rev)| call.taken_over == Some(rev.phrase))
         {
             self.quick_bar.model.draft.clear();
+            self.voice_contours = Default::default();
+            call.early_reply = None;
+            self.quick_bar_prepare = None;
             call.turn = Turn::Listening;
-            return Ok(None);
+            return Ok(Heard::Updated);
         }
         // A short answer can repeat one word of the clarification prompt.
         let choosing = call.last_cue.as_ref().filter(|cue| cue.choice.asking());
         let choice = ready && choosing.is_some_and(|cue| cue.choice.accepts_answer(&command));
-        if !cancel && !choice && echo {
+        let dismiss = ready
+            && !choice
+            && choosing.is_some()
+            && matches!(command.as_str(), "yes" | "no" | "sí" | "si");
+        if !cancel && !choice && !dismiss && (echo || command.is_empty()) {
             if call.turn == Turn::Listening && !self.quick_bar.model.draft.is_empty() {
                 self.quick_bar.model.draft.clear();
                 self.voice_contours = Default::default();
-                return Ok(Some(false));
+                return Ok(Heard::Updated);
             }
-            return Ok(None);
+            return Ok(Heard::Quiet);
         }
+        call.early_reply = None;
         self.quick_bar_prepare = None;
         self.quick_bar.last_status = None;
-        let dismiss = choosing.is_some() && matches!(command.as_str(), "yes" | "no" | "sí" | "si");
-        let skip = ready && (cancel || dismiss || command.is_empty());
+        let skip = stop || dismiss || cancel && call.task.is_none();
         if skip {
             call.last_cue = None;
         } else if let Some(cue) = &mut call.last_cue {
             cue.idle_since = (!ready).then(Instant::now);
         }
-        if skip || cancel || call.turn == Turn::Reading {
+        if skip || call.turn == Turn::Reading {
             self.voice_contours = Default::default();
         }
-        if !skip && !cancel {
+        if !skip {
             self.voice_contours
                 .revise(&self.quick_bar.model.draft, &text);
             self.voice_contours.hear(&text, ready);
@@ -142,7 +246,7 @@ impl ShellOverlayWindowState {
         } else {
             Turn::Listening
         };
-        Ok(Some(ready && stop))
+        Ok(if stop { Heard::End } else { Heard::Speech })
     }
 }
 
@@ -158,6 +262,69 @@ impl WorkspaceWindow {
             .is_some_and(|call| call.indicator.is_some())
     }
 
+    pub(crate) fn start_live_screen(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !self.can_use_workspace_shortcut(window, cx)
+            || self.is_any_break_ui_active(cx)
+            || self.is_quick_bar_open(cx)
+            || self.is_command_wheel_open(cx)
+            || self.active_review.is_some()
+            || self.active_context_prompt.is_some()
+            || self.service.has_external_readonly_host()
+            || self.shell_overlay_state(cx).is_some_and(|st| {
+                st.quick_dictation.is_some()
+                    || st.call.is_some()
+                    || st.quick_bar.review.is_some()
+                    || st.quick_bar_prepare.is_some()
+                    || !st.quick_bar.model.draft.is_empty()
+                    || st.quick_bar.attached_selection.is_some()
+                    || st
+                        .quick_bar
+                        .active_run
+                        .as_ref()
+                        .is_some_and(|r| self.quick_bar_run_active(r))
+            })
+        {
+            return Err("Finish the current task or close Quick Bar first.".into());
+        }
+        self.service.check_live_screen_access()?;
+        self.toggle_quick_bar(window, cx);
+        if !self.quick_bar_actions_allowed(cx) || !self.select_quick_bar_route("local", cx) {
+            self.dismiss_quick_bar(window, cx);
+            return Err("Local voice is unavailable. Check your voice settings.".into());
+        }
+        // An ordinary dictation fallback would leave the owner speaking into a draft.
+        self.start_call(false, window, cx);
+        let result = ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
+            let Some(call) = &mut st.call else {
+                return Err(st
+                    .quick_bar
+                    .last_status
+                    .clone()
+                    .unwrap_or_else(|| "Couldn’t start voice.".into()));
+            };
+            if call.indicator.is_none() {
+                return Err(
+                    "Show Cloak in the menu bar so you can stop voice from another window.".into(),
+                );
+            }
+            let screen = self
+                .service
+                .guide_screen_by_voice(&call.mic)
+                .map_err(|e| e.to_string())?;
+            call.task = Some(VoiceTarget::Screen(screen));
+            Ok(())
+        });
+        if result.is_err() {
+            self.end_call(window, cx);
+            self.dismiss_quick_bar(window, cx);
+        }
+        result
+    }
+
     pub(crate) fn guide_task_by_voice(
         &mut self,
         thread: &str,
@@ -171,10 +338,21 @@ impl WorkspaceWindow {
         let Some(task) = self.service.guide_by_voice(thread, generation) else {
             return;
         };
+        let Some(scope) = self
+            .service
+            .voice_project()
+            .filter(|p| p.thread_id == thread)
+        else {
+            return;
+        };
         self.start_voice_bar(false, window, cx);
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             if let Some(call) = &mut st.call {
-                call.task = Some(task);
+                call.task = Some(VoiceTarget::Project(ProjectRun::new(
+                    scope,
+                    generation,
+                    Some(task),
+                )));
             }
         });
     }
@@ -195,9 +373,10 @@ impl WorkspaceWindow {
         };
         let generation = mic.generation();
         let task = cx.spawn_in(window, async move |weak, cx| {
+            let mut interval = 90;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(90))
+                    .timer(Duration::from_millis(interval))
                     .await;
                 let current = weak.update_in(cx, |this, w, cx| {
                     let call = this.shell_overlay_state(cx).and_then(|st| st.call.as_ref());
@@ -205,7 +384,21 @@ impl WorkspaceWindow {
                         return false;
                     }
                     this.advance_call(w, cx);
-                    this.voice_call(cx)
+                    let Some(st) = this.shell_overlay_state(cx) else {
+                        return false;
+                    };
+                    let Some(call) = st.call.as_ref() else {
+                        return false;
+                    };
+                    // Poll faster only until playback begins. Idle calls keep their usual cadence.
+                    interval = if matches!(call.turn, Turn::Preparing | Turn::Waiting)
+                        || call.turn == Turn::Listening && !st.quick_bar.model.draft.is_empty()
+                    {
+                        25
+                    } else {
+                        90
+                    };
+                    true
                 });
                 if !matches!(current, Ok(true)) {
                     break;
@@ -232,8 +425,11 @@ impl WorkspaceWindow {
                 task: None,
                 last_cue: None,
                 taken_over: None,
+                project: self.service.voice_project(),
+                notice: false,
                 pointer,
                 echo: None,
+                early_reply: None,
                 _task: task,
             });
         });
@@ -246,6 +442,13 @@ impl WorkspaceWindow {
             return;
         }
         self.clear_cue(cx);
+        // Live Screen opens its own empty bar. On stop, return to Agent controls
+        // without closing an ordinary voice draft or leaving Start unavailable.
+        let close_screen_bar = self.shell_overlay_state(cx).is_some_and(|st| {
+            st.call
+                .as_ref()
+                .is_some_and(|call| call.screen().is_some() && call.parked_draft.is_empty())
+        });
         let (input, draft) = ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             st.quick_bar.offer_mac_mic = st.quick_bar.active_run.is_none()
                 && st.quick_bar.model.draft.is_empty()
@@ -267,6 +470,11 @@ impl WorkspaceWindow {
             st.quick_bar_prepare = None;
             (st.quick_bar.input.clone(), st.quick_bar.model.draft.clone())
         });
+        if close_screen_bar {
+            self.dismiss_quick_bar(window, cx);
+            cx.notify();
+            return;
+        }
         self.stop_quick_bar_run_if_active(cx);
         if let Some(input) = input {
             show_voice_draft(&input, draft, window, cx);
@@ -288,6 +496,7 @@ impl WorkspaceWindow {
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             if let Some(call) = &mut st.call {
                 call.guide = None;
+                call.notice = false;
                 if matches!(call.turn, Turn::Pointing | Turn::Reading) {
                     st.voice_contours = Default::default();
                     call.turn = Turn::Listening;
@@ -310,7 +519,7 @@ impl WorkspaceWindow {
         if !guiding && call.task.is_none() {
             return;
         }
-        let paused = call.task.as_ref().is_some_and(|task| task.take_over());
+        let paused = matches!(&call.task, Some(VoiceTarget::Project(run)) if run.worker.as_ref().is_some_and(VoiceTask::take_over));
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             if let Some(call) = &mut st.call {
                 if let Some(position) = pointer {
@@ -337,19 +546,28 @@ impl WorkspaceWindow {
         });
     }
 
+    pub(super) fn stop_voice_answer(&mut self, cx: &mut Context<Self>) {
+        self.stop_quick_bar_run_if_active(cx);
+        self.set_voice_turn(Turn::Listening, cx);
+    }
+
     fn set_voice_turn(&self, turn: Turn, cx: &mut App) {
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             if let Some(call) = &mut st.call {
                 if call.turn == Turn::Reading {
                     st.voice_contours = Default::default();
-                    if let Some((_, Some(when))) = &mut call.echo {
-                        *when = Instant::now();
+                    if let Some(echo) = &mut call.echo {
+                        echo.stopped = Some(Instant::now());
                     }
                 }
                 if turn == Turn::Listening
                     && let Some(cue) = &mut call.last_cue
                 {
                     cue.idle_since = Some(Instant::now());
+                }
+                if turn != Turn::Reading {
+                    call.notice = false;
+                    call.early_reply = None;
                 }
                 call.turn = turn;
             }
@@ -387,7 +605,11 @@ impl WorkspaceWindow {
                 st.voice_contours
                     .prepare_reply(&spoken_text_from_markdown(reply));
                 call.turn = Turn::Reading;
-                call.echo = Some((spoken, Some(Instant::now())));
+                call.echo = Some(PlaybackEcho {
+                    reply: spoken,
+                    stopped: None,
+                    phrase: None,
+                });
             }
         });
         cx.notify();
@@ -426,10 +648,6 @@ impl WorkspaceWindow {
             .as_ref()
             .is_some_and(|tray| !tray.voice_level(Some(peak)))
             || call.service_generation != self.session.read(cx).service_generation
-            || call
-                .task
-                .as_ref()
-                .is_some_and(|t| !t.is_current(&self.service))
             || !st.quick_bar.model.visible
             || self.active_review.is_some()
             || self.active_context_prompt.is_some()
@@ -465,59 +683,69 @@ impl WorkspaceWindow {
                 self.end_call(window, cx);
                 return self.set_quick_bar_status(&reason, cx);
             }
-            Ok(Some(stop)) => {
+            Ok(Heard::End) => return self.end_call(window, cx),
+            Ok(Heard::Speech) => {
                 self.clear_cue(cx);
                 if interrupt {
                     self.stop_quick_bar_run_if_active(cx);
                 }
-                if stop {
-                    return self.end_call(window, cx);
+                cx.notify();
+            }
+            Ok(Heard::Updated) => {
+                if interrupt {
+                    self.stop_quick_bar_run_if_active(cx);
                 }
                 cx.notify();
             }
-            Ok(None) => {}
+            Ok(Heard::Quiet) => {}
+        }
+        let Some(st) = self.shell_overlay_state(cx) else {
+            return;
+        };
+        let Some(call) = st.call.as_ref() else { return };
+        if call.screen().is_some() {
+            return;
+        }
+        if call.task.is_some() && call.turn != Turn::Reading {
+            self.project_tick(matches!(input, Ok(Heard::Speech)), cx);
+            return;
+        }
+        if call.turn == Turn::Preparing {
+            let qb = &st.quick_bar;
+            if st.quick_bar_prepare.is_some() || call.revision().is_none() {
+                return;
+            }
+            if qb.last_status.as_deref() == Some(VOICE_MENU_RETRY)
+                && let Some(cue) = &call.last_cue
+                && cue.choice.choosing_control()
+                && !cue.expired(window, &self.current_destination(cx), &call.screen.borrow())
+            {
+                let guide = Guide::Choose(cue.choice.clone());
+                return self.point_to(Cue::new(guide, false), window, cx);
+            }
+            // Keep the draft and the microphone on a local preparation error.
+            if qb.last_status.is_some() {
+                self.set_voice_turn(Turn::Listening, cx);
+                return;
+            }
+            if qb.active_run.is_none() || qb.submitted != call.revision() {
+                return self.end_call(window, cx);
+            }
+            // A warm model may already have a sentence ready on this frame.
+            self.set_voice_turn(Turn::Waiting, cx);
+        } else if call.turn == Turn::Ready
+            && (call.revision().is_none() || self.team_request(window, cx))
+        {
+            return;
         }
         let Some(st) = self.shell_overlay_state(cx) else {
             return;
         };
         let Some(call) = st.call.as_ref() else { return };
         let qb = &st.quick_bar;
-        if let Some(task) = &call.task {
-            if let Ok(Some(_)) = input {
-                if call.revision().is_none() {
-                    return;
-                }
-                let words = qb.model.draft.trim();
-                if words.is_empty() {
-                    task.pause();
-                    return;
-                }
-                let settled = call.turn == Turn::Ready;
-                if words.chars().count() > 1024
-                    || !task.update(&self.service, settled.then_some(words))
-                {
-                    self.end_call(window, cx);
-                    return self.set_quick_bar_status(
-                        "Direction not applied. Review the task in Quill.",
-                        cx,
-                    );
-                }
-                if settled {
-                    ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
-                        st.quick_bar.last_status =
-                            Some(std::mem::take(&mut st.quick_bar.model.draft));
-                    });
-                    self.set_voice_turn(Turn::Listening, cx);
-                }
-            }
-            return;
-        }
         match call.turn {
-            Turn::Listening => {}
+            Turn::Listening | Turn::Assigning | Turn::Preparing => {}
             Turn::Ready => {
-                if call.revision().is_none() {
-                    return;
-                }
                 let guide = Guide::request(
                     &qb.model.draft,
                     &call.screen.borrow(),
@@ -531,7 +759,13 @@ impl WorkspaceWindow {
                     return;
                 }
                 if !self.service.workspace_chat_route_status().1 {
-                    return self.end_call(window, cx);
+                    let hint = if qb.spanish() {
+                        "Elige un modelo local para responder. Aún puedes preguntar por los controles."
+                    } else {
+                        "Choose a local model for answers. You can still ask about controls."
+                    };
+                    self.set_voice_turn(Turn::Listening, cx);
+                    return self.set_quick_bar_status(hint, cx);
                 }
                 ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
                     if let Some(call) = &mut st.call {
@@ -565,34 +799,41 @@ impl WorkspaceWindow {
                 });
                 self.read_voice_reply(&id, &reply, cx);
             }
-            Turn::Preparing => {
-                if st.quick_bar_prepare.is_some() || call.revision().is_none() {
-                    return;
-                }
-                // If the model can't see the menu, repeat the choices locally.
-                // A name or number can still be resolved without sending another request.
-                if qb.last_status.is_some()
-                    && let Some(cue) = &call.last_cue
-                    && cue.choice.choosing_control()
-                    && !cue.expired(window, &self.current_destination(cx), &call.screen.borrow())
-                {
-                    let guide = Guide::Choose(cue.choice.clone());
-                    return self.point_to(Cue::new(guide, false), window, cx);
-                }
-                if qb.last_status.is_some()
-                    || qb.active_run.is_none()
-                    || qb.submitted != call.revision()
-                {
-                    return self.end_call(window, cx);
-                }
-                self.set_voice_turn(Turn::Waiting, cx);
-            }
             Turn::Waiting => {
                 let run = self.inspect_quick_bar_run(qb, cx);
                 if run.activity_label.is_some() {
+                    if run.streaming_reply
+                        && call.last_cue.is_none()
+                        && let Some(id) = qb.speech_id()
+                        && let Some(text) = run.answer_text
+                        && VoiceSpeechStream::first_sentence(&text).is_some()
+                        && self.service.voice_playback_state().active_turn().is_none()
+                    {
+                        let lang = qb.language.or_else(|| call.mic.speech_language());
+                        let speech = match self.service.voice_begin_stream_reply(&id, lang, true) {
+                            Ok(stream) => stream,
+                            Err(reason) => {
+                                self.set_voice_turn(Turn::Listening, cx);
+                                return self.voice_playback_error(&reason, cx);
+                            }
+                        };
+                        qb.transcript_scroll.scroll_to_bottom();
+                        ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
+                            if let Some(call) = &mut st.call {
+                                call.early_reply = Some(StreamingReply {
+                                    owner: id,
+                                    received: String::new(),
+                                    speech,
+                                });
+                                call.turn = Turn::Reading;
+                                st.read_stream(text, false);
+                            }
+                        });
+                        cx.notify();
+                    }
                     return;
                 }
-                if run.cancelled {
+                if run.cancelled || run.error_text.is_some() {
                     self.forget_cue(cx);
                     // Stop in the answer panel cancels just this turn. End voice closes the mic.
                     self.set_voice_turn(Turn::Listening, cx);
@@ -615,6 +856,25 @@ impl WorkspaceWindow {
             Turn::Reading => {
                 let playback = self.service.voice_playback_state();
                 let owner = call.cue_id().or_else(|| qb.speech_id());
+                if let Some(reply) = &call.early_reply {
+                    let run = self.inspect_quick_bar_run(qb, cx);
+                    let complete = run.answered();
+                    if owner.as_ref() != Some(&reply.owner)
+                        || run.cancelled
+                        || !run.streaming_reply && !complete
+                    {
+                        self.set_voice_turn(Turn::Listening, cx);
+                        return;
+                    }
+                    if reply.speech.is_active()
+                        && let Some(text) = run.answer_text
+                        && (complete || text != reply.received)
+                    {
+                        ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
+                            st.read_stream(text, complete)
+                        });
+                    }
+                }
                 if playback
                     .active_turn()
                     .is_some_and(|id| owner.as_deref() == Some(id))

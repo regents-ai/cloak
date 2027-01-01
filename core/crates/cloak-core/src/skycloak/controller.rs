@@ -104,8 +104,9 @@ pub struct WindowBounds {
 
 impl WindowBounds {
     pub fn within_tolerance(self, other: Self, px: i32) -> bool {
-        (self.x - other.x).abs() <= px && (self.y - other.y).abs() <= px
-            && self.width.abs_diff(other.width) <= px as u32 && self.height.abs_diff(other.height) <= px as u32
+        let Ok(px) = u32::try_from(px) else { return false };
+        self.x.abs_diff(other.x) <= px && self.y.abs_diff(other.y) <= px
+            && self.width.abs_diff(other.width) <= px && self.height.abs_diff(other.height) <= px
     }
 }
 
@@ -628,6 +629,20 @@ pub struct EmergencyStopReport {
     pub stopped_at: DateTime<Utc>,
 }
 
+/// One reconciled action. The desktop can release its service lock while Accessibility replies.
+#[must_use]
+pub struct PendingPress {
+    principal: String,
+    key: String,
+    epoch: u64,
+    target: ActionableTarget,
+}
+
+enum Admission {
+    Dispatch(ActionableTarget),
+    Replay(ControllerActionReceipt),
+}
+
 /// Core cross-platform Rust NOCA-style computer controller.
 pub struct SkycloakComputerController {
     mode: SkycloakMode,
@@ -711,11 +726,10 @@ impl SkycloakComputerController {
         obs
     }
 
-    /// Executes one strictly reconciled, idempotent, lease-checked action.
-    pub fn execute_action(
+    fn admit_action(
         &mut self, principal_id: &str, idempotency_key: &str, state_id: &str,
         live: &LiveTargetProbe, request: &ControllerActionRequest,
-    ) -> Result<ControllerActionReceipt, SkycloakError> {
+    ) -> Result<Admission, SkycloakError> {
         if !self.admission_open {
             return Err(SkycloakError::AdmissionClosed("Controller was stopped; explicitly reopen before acting.".into()));
         }
@@ -745,10 +759,46 @@ impl SkycloakComputerController {
             IdempotencyOutcome::Join => return Err(SkycloakError::ActionUncertain(
                 idempotency_key.to_owned(), "Identical action is already in flight.".into(),
             )),
-            IdempotencyOutcome::Replay(mut stored) => { stored.replayed = true; return Ok(stored); }
+            IdempotencyOutcome::Replay(mut stored) => { stored.replayed = true; return Ok(Admission::Replay(stored)); }
             IdempotencyOutcome::Conflict => return Err(SkycloakError::IdempotencyConflict(idempotency_key.to_owned())),
             IdempotencyOutcome::Uncertain(r) => return Err(SkycloakError::ActionUncertain(idempotency_key.to_owned(), r)),
         }
+        Ok(Admission::Dispatch(target))
+    }
+
+    /// A live window is owned by its observer thread. Authorize exactly the named
+    /// semantic press before dispatch, without ever issuing a coordinate click.
+    pub fn prepare_press(
+        &mut self, principal: &str, key: &str, state: &str, live: &LiveTargetProbe, handle_id: &str,
+    ) -> Result<PendingPress, SkycloakError> {
+        let request = ControllerActionRequest::Semantic(SemanticActionKind::Press { handle_id: handle_id.to_owned() });
+        let Admission::Dispatch(target) = self.admit_action(principal, key, state, live, &request)? else {
+            return Err(SkycloakError::IdempotencyConflict(key.to_owned()));
+        };
+        Ok(PendingPress { principal: principal.into(), key: key.into(), epoch: self.authority.epoch(), target })
+    }
+
+    pub fn finish_press(
+        &mut self, press: PendingPress, result: Result<(), &'static str>,
+    ) -> Result<ControllerActionReceipt, SkycloakError> {
+        if press.epoch != self.authority.epoch() {
+            return Err(SkycloakError::ActionUncertain(press.key, "Stopped during the press.".into()));
+        }
+        self.complete_action(
+            &press.principal, &press.key, press.target,
+            result.map(|()| "Pressed a button by voice.".into()).map_err(|e| SkycloakError::Driver(e.into())),
+        )
+    }
+
+    /// Executes one strictly reconciled, idempotent, lease-checked action.
+    pub fn execute_action(
+        &mut self, principal_id: &str, idempotency_key: &str, state_id: &str,
+        live: &LiveTargetProbe, request: &ControllerActionRequest,
+    ) -> Result<ControllerActionReceipt, SkycloakError> {
+        let target = match self.admit_action(principal_id, idempotency_key, state_id, live, request)? {
+            Admission::Dispatch(target) => target,
+            Admission::Replay(stored) => return Ok(stored),
+        };
         let summary_res = match request {
             ControllerActionRequest::Semantic(sem) => self.driver.execute_semantic(&target, sem),
             ControllerActionRequest::Physical(phys) => {
@@ -766,10 +816,20 @@ impl SkycloakComputerController {
                 res
             }
         };
+        self.complete_action(principal_id, idempotency_key, target, summary_res)
+    }
+
+    fn complete_action(
+        &mut self, principal_id: &str, idempotency_key: &str, target: ActionableTarget,
+        summary_res: Result<String, SkycloakError>,
+    ) -> Result<ControllerActionReceipt, SkycloakError> {
         let summary = match summary_res {
             Ok(s) => s,
             Err(err) => {
-                BasicSuccessorService::mark_owner_lost(&mut self.idempotency, owner_epoch, &err.to_string());
+                let key = (principal_id.to_owned(), idempotency_key.to_owned());
+                if let Some(entry) = self.idempotency.records.get_mut(&key) {
+                    entry.state = IdempotencyRecordState::Uncertain { reason: err.to_string() };
+                }
                 return Err(err);
             }
         };

@@ -122,7 +122,9 @@ impl WorkspaceWindow {
         let has_held_inputs = snap.has_unresolved_held_inputs || !snap.held_inputs.is_empty();
         let in_recovery =
             snap.admission_open && snap.uncertain_calls.iter().any(|u| u.is_unresolved());
-        let can_stop = has_running_tasks
+        let watching = snap.live_screen.is_some_and(|screen| screen.active);
+        let can_stop = watching
+            || has_running_tasks
             || has_held_inputs
             || snap.active_lease.is_some()
             || in_recovery
@@ -179,6 +181,8 @@ impl WorkspaceWindow {
         };
         let mode_body = if !snap.admission_open {
             "Desktop actions are stopped. Resume Guide when ready.".to_owned()
+        } else if watching {
+            "Live Screen can press buttons you name in one window.".to_owned()
         } else if snap.mode == SkycloakMode::Guide {
             "Supervising model steps. Desktop clicks and typing stay off.".to_owned()
         } else {
@@ -244,7 +248,8 @@ impl WorkspaceWindow {
         let mut posture_card = UiSurface::card("local-skycloak-posture-card", cx)
             .child(UiSurface::section_header(
                 "Desktop access",
-                Some("Guide mode supervises model steps. It doesn’t click or type.".into()),
+                (!watching)
+                    .then(|| "Guide mode supervises model steps. It doesn’t click or type.".into()),
                 cx,
             ))
             .child(
@@ -340,10 +345,65 @@ impl WorkspaceWindow {
                 cx,
             );
         }
+        if self.service.platform_capabilities().supports_live_screen()
+            && self.service.local_conversation_available()
+        {
+            page = page.standalone(self.live_screen_row(&snap, cx), cx);
+        }
         page.standalone(guide_card, cx)
             .standalone(posture_card, cx)
             .standalone(lite_card, cx)
             .finish_scroll(cx)
+    }
+
+    fn live_screen_row(
+        &self,
+        snap: &cloak_desktop_service::SkycloakSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let row = Row::new("Live Screen")
+            .help("Say “Click Next”, “Cancel” or “Stop”. Changing windows ends control.");
+        let status = snap.live_screen.map(|s| {
+            let count = Format::plural(s.presses as usize, "button pressed", "buttons pressed");
+            format!("{} · {count}", s.message)
+        });
+        let row = if snap.live_screen.is_some_and(|s| s.active) {
+            row.subtitle(status.unwrap_or_default()).trailing(Btn::view(
+                "quill-screen-stop",
+                "Stop Live Screen",
+                Btn::Danger,
+                false,
+                |this, cx| {
+                    this.service.stop_live_screen();
+                    cx.notify();
+                },
+                cx,
+            ))
+        } else if let Err(reason) = self.service.live_screen_availability() {
+            row.subtitle(reason)
+        } else if !self.voice_available {
+            row.subtitle("Set up the microphone in Local → Voice.")
+        } else if self.is_quick_bar_open(cx) {
+            row.subtitle("Close Quick Bar to start voice control.")
+        } else {
+            row.subtitle(status.unwrap_or_else(|| {
+                "Press named buttons in one Mac window for up to five minutes.".into()
+            }))
+            .trailing(Btn::v_win(
+                "quill-screen-start",
+                "Start voice control",
+                Btn::Primary,
+                false,
+                |this, window, cx| {
+                    this.update_local_ui(cx, |ui| ui.skycloak_notice = None);
+                    if let Err(reason) = this.start_live_screen(window, cx) {
+                        this.set_skycloak_notice(reason, cx);
+                    }
+                },
+                cx,
+            ))
+        };
+        UiSurface::card("quill-live-screen", cx).child(row.render(cx))
     }
 
     fn render_skycloak_guide_card(

@@ -4,6 +4,8 @@
 //! 3-OS Execution-Only Linux Guest controller (`PRD §4, §6-§11`).
 
 pub mod attachments;
+mod voice_team;
+pub use voice_team::VoiceProject;
 pub mod catalog;
 mod cloud_disclosure;
 mod comparison;
@@ -2253,6 +2255,8 @@ fn validate_agent_attachments(
     Ok(references)
 }
 
+pub const VOICE_MENU_RETRY: &str = "Say the name or number of a choice on this screen.";
+
 const ATTACHMENT_CONTEXT: &str =
     "Shorten the message or remove files to fit this model’s context window.";
 
@@ -4473,7 +4477,7 @@ impl DesktopService {
                 self.workspace_agent_snapshot(),
             ));
         }
-        self.execute_turn_with_local_context(thread_id, trimmed, None, None, prepared_context)
+        self.execute_turn_with_local_context(thread_id, trimmed, None, None, prepared_context, None)
     }
 
     fn execute_turn_internal(
@@ -4483,7 +4487,14 @@ impl DesktopService {
         approved_review: Option<(u64, u64)>,
         saved_turn: Option<&saved_chat::SavedTurn>,
     ) -> Result<TurnSubmissionOutcome, ServiceError> {
-        self.execute_turn_with_local_context(thread_id, trimmed, approved_review, saved_turn, None)
+        self.execute_turn_with_local_context(
+            thread_id,
+            trimmed,
+            approved_review,
+            saved_turn,
+            None,
+            None,
+        )
     }
 
     fn execute_turn_with_local_context(
@@ -4493,11 +4504,21 @@ impl DesktopService {
         approved_review: Option<(u64, u64)>,
         saved_turn: Option<&saved_chat::SavedTurn>,
         prepared_context: Option<LocalAskContext>,
+        assignment: Option<&voice_team::VoiceAssignment>,
     ) -> Result<TurnSubmissionOutcome, ServiceError> {
+        let check_assignment = |g: &ServiceInner| {
+            if assignment.is_some_and(|a| !a.current(g)) {
+                return Err(ServiceError::ExecutionBlocked(
+                    "Check the project and draft in Quill first.".into(),
+                ));
+            }
+            Ok(())
+        };
         let waiting_id = saved_turn.and_then(|turn| turn.item_id.as_deref());
-        let restore_draft_on_fail = waiting_id.is_none();
+        let restore_draft_on_fail = waiting_id.is_none() && assignment.is_none();
         let (start_route, start_mode, exclude_personal_pre, thread_gen) = {
             let g = self.lock_inner();
+            check_assignment(&g)?;
             check_turn_access(&g, thread_id)?;
             let t = g.workspace_agent.require_thread(thread_id)?;
             (
@@ -4524,6 +4545,7 @@ impl DesktopService {
         let personal = local.as_mut().and_then(LocalAskContext::take_personal);
 
         let mut g = self.lock_chat_writer(thread_id);
+        check_assignment(&g)?;
         check_turn_access(&g, thread_id)?;
         let current = g.workspace_agent.require_thread(thread_id)?;
         if saved_turn.is_none()
@@ -4923,7 +4945,7 @@ impl DesktopService {
             {
                 return Ok(reject(
                     &mut g,
-                    "Say the name or number of a choice on this screen.".into(),
+                    VOICE_MENU_RETRY.into(),
                     None,
                     restore_unsent,
                 ));
@@ -5010,7 +5032,8 @@ impl DesktopService {
         let managed_mlx = g.workspace_agent.managed_mlx_endpoint.clone();
         let data_dir = active_data_dir(&g);
         // A local selection can otherwise resolve to a separately configured loopback server.
-        let allow_approved_external = agent_references.is_none()
+        let allow_approved_external = assignment.is_none()
+            && agent_references.is_none()
             && route_by_id("external_local").is_allowed(profile, offline);
         let generation = g.meta.service_generation;
         let thread = g
@@ -5057,6 +5080,7 @@ impl DesktopService {
         let current = |g: &ServiceInner| {
             !g.meta.locked
                 && saved_turn.is_none_or(|turn| turn.current(g))
+                && assignment.is_none_or(|a| a.current(g))
                 && g.meta.service_generation == generation
                 && g.meta.policy_epoch == policy_epoch
                 && (approved_review.is_none()
@@ -5223,6 +5247,7 @@ impl DesktopService {
                 spawn_agent_turn(
                     self.runtime_bridge(),
                     AgentTurnTask {
+                        voice_assignment: assignment.is_some(),
                         job_id,
                         retry_key,
                         service: OffRuntimeServiceHandle::new(self.clone()),

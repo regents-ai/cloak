@@ -19,6 +19,8 @@ pub use macos::LoginItem;
 pub mod macos;
 pub mod macos_apple_fm;
 pub mod macos_keychain;
+#[cfg(target_os = "macos")]
+pub mod macos_live_screen;
 pub mod macos_move_app;
 pub mod macos_personal_data;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

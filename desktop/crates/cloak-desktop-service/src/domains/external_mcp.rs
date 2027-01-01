@@ -155,6 +155,7 @@ pub struct WorkspaceMcpTools {
 
 #[derive(Clone, Copy)]
 pub(crate) struct LocalAskMcp<'a> {
+    pub voice: bool,
     pub mode: ChatMode,
     pub thread_id: &'a str,
     /// Run generation, policy epoch and the originating assistant message.
@@ -920,6 +921,7 @@ impl DesktopService {
             thread.mode
         };
         self.workspace_mcp_tools(Some(LocalAskMcp {
+            voice: false,
             mode,
             thread_id,
             run: None,
@@ -982,6 +984,7 @@ impl DesktopService {
     /// Local Ask needs the original conversation. A worker profile alone cannot select it.
     pub fn workspace_ask_mcp_tools(&self, thread_id: &str) -> WorkspaceMcpTools {
         self.workspace_mcp_tools(Some(LocalAskMcp {
+            voice: false,
             mode: ChatMode::Ask,
             thread_id,
             run: None,
@@ -1043,7 +1046,7 @@ impl DesktopService {
                 .and_then(|servers| servers.get(&srv.id))
                 .and_then(|state| state.live_tools.as_ref())
                 .unwrap_or(&srv.cached_tools);
-            if ask.is_some() && srv.is_remote() {
+            if ask.is_some_and(|scope| srv.is_remote() || scope.voice && srv.requires_network) {
                 if tools.iter().any(|tool| {
                     srv.is_tool_enabled(&tool.name)
                         && !(srv.policy == ExternalMcpPolicyMode::ReadOnly && tool.likely_mutating)
@@ -1060,7 +1063,7 @@ impl DesktopService {
                     continue;
                 }
                 if let Some(scope) = ask {
-                    if scope.mode == ChatMode::Agent
+                    if (scope.mode == ChatMode::Agent || scope.voice)
                         && srv.policy != ExternalMcpPolicyMode::ReadOnly
                     {
                         out.non_readonly_unavailable = true;
@@ -1119,6 +1122,7 @@ impl DesktopService {
     ) -> Result<ExternalMcpCallResult, ServiceError> {
         self.execute_workspace_mcp_tool(
             thread_id.map(|thread_id| LocalAskMcp {
+                voice: false,
                 mode: ChatMode::Ask,
                 thread_id,
                 run: None,

@@ -56,7 +56,9 @@ TinyASR detects which of the four languages the recording uses. Audio stays on y
 
 Change your wording before you pause. The transcript updates in place. A clock means Quill is sending the question.
 One check means the model has started responding. Two checks mean the reply is complete. A stop symbol marks an interrupted turn.
-Between questions the microphone stays on, but the local model waits.
+For longer replies Quill can read the first sentence while the rest is still being written.
+Say “Wait” to interrupt the answer, then ask your revised question. Say “Stop listening” to end the call.
+If Quill misses a short command, use the menu bar wave or **Stop voice**. Check important answers against the source.
 
 ### Find a control
 
@@ -76,12 +78,35 @@ It also clears after ten seconds without a reply.
 Try “Suggest a Cloak workflow for model downloads.” Quill can explain where to check model fit and
 review a proposal in Swarm. Asking for a workflow leaves the download and permissions unchanged.
 
+Ask “Which tools can you use?” to check project access and available integrations.
+A highlight never presses a button or grants access.
+
+### Press buttons in one Mac window
+
+Use **Local only** or an **Offline Session** on macOS 26 or later. Live Screen requires Mac Accessibility access.
+Open **Quill → Agents → Agent controls**, choose **Start voice control** and switch to the window you want to use.
+Say “Click Next” or name a button. If you say “Open the second note” and the notes are still loading,
+say “Actually, the green one” to replace the request. Completed presses stay in effect.
+
+Say “Cancel” to clear pending steps and keep listening. Say “Stop” to end control.
+Switching away from that window also ends control. Sessions last up to five minutes.
+Use English button names. Quill reads button labels on your Mac. It does not read the document behind a button.
+Keep passwords, payments and approvals in your own hands.
+
+### Start a project task by voice
+
+Choose **Local only** or an **Offline Session**. Open an Agent chat with an approved project and a local model.
+Leave the draft empty and start voice. Name a file in your project, for example “Ask Nanocode to read README.md and summarize it.”
+Ask “Team status” to check progress. A second opinion uses a local reviewer when available.
+An external handoff requires a separate action in Team. Voice cannot approve changes or contact a peer.
+
 ### Guide a running task
 
 With **Local Only** or an enforced offline session, start a Quill project task using the built-in local model.
 Open **Quill → Agents → Agent controls** and choose **Guide by voice** on that task.
 If a task is reading a daily report, try “Read the weekly report instead.” The same project permissions and review steps apply.
 
+Say “Wait” to pause, give a new direction and say “Resume” to continue. Say “Stop the task” to request cancellation.
 Move the pointer in Cloak, type or switch apps to pause. The current step may finish before **Paused** appears.
 In Chat, expand the steps under the reply to check what Quill could confirm. Check an uncertain result before trying again.
 Ending voice discards any direction still waiting to be sent. Use the task’s **Stop** button to end the task itself.

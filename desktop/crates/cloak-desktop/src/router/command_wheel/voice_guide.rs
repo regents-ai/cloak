@@ -55,6 +55,17 @@ impl Cue {
         page: CloakDestination,
         spanish: bool,
     ) -> Option<(String, Option<FollowUp>)> {
+        if self.guide.choice().is_some_and(|c| c.overview_only()) {
+            return Some((
+                Format::pick(
+                    spanish,
+                    "Puedo responder preguntas. No veo controles disponibles.",
+                    "I can answer questions. There are no controls to highlight here.",
+                )
+                .into(),
+                None,
+            ));
+        }
         let Some(choice) = self.guide.choice().filter(|c| c.still_visible(screen)) else {
             let message = Format::pick(
                 spanish,
@@ -132,7 +143,10 @@ impl WorkspaceWindow {
                     && !w.has_active_dialog(cx)
                     && outer.intersect(&w.content_mask().bounds) == outer;
                 if visible {
-                    screen.borrow_mut().push(control);
+                    let mut list = screen.borrow_mut();
+                    if !list.iter().any(|c| c.id == control.id) {
+                        list.push(control);
+                    }
                 }
                 let Some(drawn) = drawn else { return };
                 drawn.set(visible);

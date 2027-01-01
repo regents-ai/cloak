@@ -20,6 +20,11 @@ pub(super) fn render_quick_bar_strip(
     let landing = !state.quick_bar.model.visible;
     let live = state.call.is_some();
     let guiding = state.call.as_ref().is_some_and(|call| call.task.is_some());
+    let screen = state
+        .call
+        .as_ref()
+        .and_then(|call| call.screen())
+        .map(|s| s.message());
     let capture = state
         .call
         .as_ref()
@@ -129,7 +134,10 @@ pub(super) fn render_quick_bar_strip(
                 .line_height(rems(1.38))
                 .when_else(
                     draft.is_empty(),
-                    |v| v.child(UiSurface::quiet(label("Speak…", "Habla…"), cx)),
+                    |v| {
+                        let prompt = screen.unwrap_or_else(|| label("Speak…", "Habla…"));
+                        v.child(UiSurface::quiet(prompt, cx))
+                    },
                     |v| {
                         v.child(
                             gpui_kit::base::SelectableText::new("voice-words", draft.clone())
@@ -485,7 +493,7 @@ pub(super) fn render_quick_bar_strip(
     let close = Btn::symbol(
         "quick-bar-close",
         if live {
-            title
+            label("End voice session", "Terminar conversación")
         } else if listening || in_review {
             label("Cancel", "Cancelar")
         } else {
@@ -648,6 +656,8 @@ pub(super) fn render_quick_bar_strip(
                     )
                 } else if live && preparing {
                     ("voice-asking", label("Asking…", "Preguntando…"))
+                } else if screen.is_some() {
+                    ("voice-screen", label("Live Screen", "Pantalla en vivo"))
                 } else if guiding {
                     (
                         "voice-task",
@@ -892,9 +902,7 @@ fn render_quick_bar_inline_panel(
                             .and_then(|st| st.quick_bar.active_run.as_ref())
                             == Some(&target)
                         {
-                            let _ = this
-                                .service
-                                .workspace_stop_thread_run(&target.0, Some(target.1));
+                            this.stop_voice_answer(cx);
                             this.refresh_all_stores(cx);
                             cx.notify();
                         }

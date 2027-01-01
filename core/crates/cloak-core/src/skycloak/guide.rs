@@ -67,12 +67,12 @@ impl PacingSnapshot {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum VoiceDirection {
-    Idle,
-    Hearing,
-    // Ephemeral. Spoken words never enter the shared pacing snapshot.
-    Queued(String),
+// A paused task can have both a correction ready and a new utterance in progress
+// (for example, "Resume"). Neither belongs in the shared pacing snapshot.
+#[derive(Debug, Default)]
+struct VoiceDirection {
+    hearing: bool,
+    queued: Option<String>,
 }
 
 #[derive(Debug)]
@@ -88,7 +88,7 @@ struct PacingInner {
 
 impl PacingInner {
     fn interrupt_voice(&mut self, reason: &str) {
-        self.voice = VoiceDirection::Idle;
+        self.voice = VoiceDirection::default();
         self.input_revision += 1;
         self.state = PacingState::Paused { reason: reason.into() };
     }
@@ -111,7 +111,7 @@ impl PredictionPacingGate {
             thread_id: thread_id.into(), run_gen, task_label: None,
             local_voice_source: None,
             inner: Arc::new(Mutex::new(PacingInner {
-                voice: VoiceDirection::Idle,
+                voice: VoiceDirection::default(),
                 input_revision: 0,
                 parent_revision: 0,
                 state: PacingState::Running, predictions_admitted: 0,
@@ -156,7 +156,7 @@ impl PredictionPacingGate {
         let trimmed = instruction.into().trim().to_owned();
         if trimmed.is_empty() { return; }
         self.update_if_active(|g| {
-            g.voice = VoiceDirection::Idle;
+            g.voice = VoiceDirection::default();
             g.pending_redirect = Some(trimmed);
             if matches!(g.state, PacingState::Paused { .. }) { g.state = PacingState::Running; }
         });
@@ -171,13 +171,13 @@ impl PredictionPacingGate {
             if g.pending_redirect.is_some() {
                 return; // Do not overwrite a typed direction.
             }
-            if g.voice != VoiceDirection::Hearing {
+            if !g.voice.hearing {
                 g.input_revision += 1;
             }
-            g.voice = match words {
-                None => VoiceDirection::Hearing,
-                Some(words) => VoiceDirection::Queued(words.to_owned()),
-            };
+            g.voice.hearing = words.is_none();
+            if let Some(words) = words {
+                g.voice.queued = Some(words.to_owned());
+            }
             accepted = true;
         });
         accepted
@@ -195,9 +195,14 @@ impl PredictionPacingGate {
         true
     }
 
+    /// Status and resume questions aren't directions for the model.
+    pub fn finish_voice_question(&self) {
+        self.update_if_active(|g| g.voice.hearing = false);
+    }
+
     pub fn withdraw_voice(&self) {
         self.update_if_active(|g| {
-            if g.voice != VoiceDirection::Idle {
+            if g.voice.hearing || g.voice.queued.is_some() {
                 g.interrupt_voice("Voice guidance ended.");
             }
         });
@@ -221,7 +226,7 @@ impl PredictionPacingGate {
         if let Ok(mut g) = self.inner.lock() {
             g.state = PacingState::Stopped { reason: reason.into() };
             g.pending_redirect = None;
-            g.voice = VoiceDirection::Idle;
+            g.voice = VoiceDirection::default();
         }
         self.notify.notify_waiters();
     }
@@ -276,7 +281,7 @@ impl PredictionPacingGate {
                         && (g.parent_revision != g.input_revision || g.pending_redirect.is_some()) => {
                         Some(PacingDecision::Stopped("review_superseded".into()))
                     }
-                    _ if g.voice == VoiceDirection::Hearing => {
+                    _ if g.voice.hearing => {
                         g.waiting_before_prediction = true;
                         None
                     }
@@ -288,10 +293,7 @@ impl PredictionPacingGate {
                         }
                         let direction = if accept_direction {
                             g.parent_revision = g.input_revision;
-                            match std::mem::replace(&mut g.voice, VoiceDirection::Idle) {
-                                VoiceDirection::Queued(note) => Some(note),
-                                _ => g.pending_redirect.take(),
-                            }
+                            g.voice.queued.take().or_else(|| g.pending_redirect.take())
                         } else {
                             None
                         };

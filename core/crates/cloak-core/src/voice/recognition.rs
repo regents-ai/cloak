@@ -180,14 +180,38 @@ fn append_words(text: &mut String, words: &[Word]) {
 pub fn read_dictation(
     mut input: impl std::io::BufRead,
     model: Option<(&Recognizer, &str)>,
+    live: bool,
     mut deliver: impl FnMut(SpeechUpdate<'_>) -> bool,
 ) -> bool {
     let mut stream = match model {
         None => None,
         Some((recognizer, language)) => {
-            let Ok(session) = recognizer.session(language) else {
+            let Ok(mut session) = recognizer.session(language) else {
                 return false;
             };
+            // Give the detector a quiet baseline before the first word, even if the
+            // user starts immediately. No real audio is buffered or delayed.
+            const PREROLL: usize = SAMPLE_RATE as usize * 240 / 1000;
+            session.push(&[0.0; PREROLL]);
+            // Give only English conversations a small vocabulary hint. Never bias
+            // toward Stop, which the recognizer can already confuse with Start.
+            if live && session.lang() == "en" {
+                session.set_context_phrases(
+                    &[
+                        "please wait",
+                        "wait",
+                        "pause",
+                        "start",
+                        "actually",
+                        "cancel",
+                        "resume",
+                        "continue",
+                        "nanocode",
+                        "quill",
+                    ],
+                    1.75,
+                );
+            }
             Some(session)
         }
     };

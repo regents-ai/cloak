@@ -2789,8 +2789,9 @@ struct CompletedTurnReply {
 }
 
 impl StreamTarget {
-    fn local_ask_mcp(&self) -> LocalAskMcp<'_> {
+    fn local_ask_mcp(&self, voice: bool) -> LocalAskMcp<'_> {
         LocalAskMcp {
+            voice,
             mode: super::ChatMode::Ask,
             thread_id: &self.thread_id,
             run: Some((self.run_gen, self.policy_epoch, self.asst_msg_id)),
@@ -4153,12 +4154,11 @@ async fn execute_ask_async(
                     .await;
             }
             // A menu reply can only name a visible control. It never starts a tool round.
+            let ask = target.local_ask_mcp(task.voice.is_some());
             let mut mcp_tools = if choosing {
                 Vec::new()
             } else {
-                service
-                    .workspace_mcp_tools(Some(target.local_ask_mcp()))
-                    .tools
+                service.workspace_mcp_tools(Some(ask)).tools
             };
             if endpoint.is_private_managed_local()
                 && let Some(note) = question
@@ -4181,6 +4181,7 @@ async fn execute_ask_async(
                     target,
                     &upstream,
                     LocalMcpEndpoint {
+                        ask,
                         resolved_url: &resolved_url,
                         model_id: &model_id,
                         is_local_builtin: !endpoint.is_external(),
@@ -4207,13 +4208,17 @@ async fn execute_ask_async(
                 }
                 return Ok(done);
             }
-            let raw_body = serde_json::to_vec(&json!({
+            let mut request = json!({
                 "model": model_id,
                 "messages": messages,
                 "stream": true,
                 "stream_options": { "include_usage": true },
-            }))
-            .map_err(|e| AskFailure::NotSent(e.to_string()))?;
+            });
+            if task.voice.is_some() && endpoint.is_private_managed_local() {
+                request["temperature"] = json!(0.0);
+            }
+            let raw_body =
+                serde_json::to_vec(&request).map_err(|e| AskFailure::NotSent(e.to_string()))?;
             let body = local_ask_body(
                 service,
                 &raw_body,
@@ -5112,6 +5117,7 @@ fn local_ask_body(
 }
 
 struct LocalMcpEndpoint<'a> {
+    ask: LocalAskMcp<'a>,
     direct_reply: bool,
     resolved_url: &'a str,
     model_id: &'a str,
@@ -5130,6 +5136,7 @@ async fn run_local_external_mcp_tool_loop(
 ) -> Result<AskCompletion, AskFailure> {
     const MAX_ROUNDS: usize = 6;
     let LocalMcpEndpoint {
+        ask,
         direct_reply,
         resolved_url,
         model_id,
@@ -5140,7 +5147,6 @@ async fn run_local_external_mcp_tool_loop(
     let mut total_prompt: Option<u64> = None;
     let mut total_completion: Option<u64> = None;
 
-    let ask = target.local_ask_mcp();
     for round in 0..MAX_ROUNDS {
         if round > 0 {
             mcp_tools = service.workspace_mcp_tools(Some(ask)).tools;
@@ -5741,6 +5747,7 @@ struct ObservingLocalUpstream {
     inner: LoopbackUpstreamAdapter,
     service: OffRuntimeServiceHandle,
     reasoning_effort: ReasoningEffort,
+    spoken: bool,
     meta: Mutex<ObservedAgentMeta>,
 }
 
@@ -5748,12 +5755,13 @@ impl ObservingLocalUpstream {
     fn new(
         inner: LoopbackUpstreamAdapter,
         service: OffRuntimeServiceHandle,
-        reasoning_effort: ReasoningEffort,
+        task: &AgentTurnTask,
     ) -> Self {
         Self {
             inner,
             service,
-            reasoning_effort,
+            reasoning_effort: task.reasoning_effort,
+            spoken: task.voice_assignment && task.prepared.is_local_builtin,
             meta: Mutex::new(ObservedAgentMeta::default()),
         }
     }
@@ -5762,12 +5770,28 @@ impl ObservingLocalUpstream {
         self.meta.lock().map(|m| m.clone()).unwrap_or_default()
     }
     fn prepare_body(&self, openai_body: &[u8]) -> Vec<u8> {
-        let (policy_body, _) = self
-            .service
-            .get()
-            .apply_local_inference_request_policy(openai_body);
         self.meta.lock().expect("agent metadata").request_started = true;
-        apply_local_reasoning_effort(&policy_body, self.reasoning_effort)
+        // Keep the model's planning step for choosing a file or asking for its name.
+        // After a tool result small models can finish with no words to speak.
+        let mut direct = false;
+        let spoken = if self.spoken
+            && let Ok(mut request @ Value::Object(_)) = serde_json::from_slice(openai_body)
+        {
+            direct = request["messages"]
+                .as_array()
+                .and_then(|m| m.last())
+                .is_some_and(|m| m["role"] == "tool");
+            request["temperature"] = json!(0.0);
+            serde_json::to_vec(&request).ok()
+        } else {
+            None
+        };
+        local_ask_body(
+            self.service.get(),
+            spoken.as_deref().unwrap_or(openai_body),
+            direct,
+            self.reasoning_effort,
+        )
     }
 }
 
@@ -7028,6 +7052,7 @@ pub(crate) fn prepare_agent_dispatch(
 }
 
 pub(crate) struct AgentTurnTask {
+    pub voice_assignment: bool,
     pub job_id: Uuid,
     pub retry_key: String,
     pub service: OffRuntimeServiceHandle,
@@ -7123,11 +7148,7 @@ async fn execute_agent_inner(
                     "Confined agent turn stopped before launch.",
                 );
             }
-            let obs = Arc::new(ObservingLocalUpstream::new(
-                loopback,
-                service.clone(),
-                task.reasoning_effort,
-            ));
+            let obs = Arc::new(ObservingLocalUpstream::new(loopback, service.clone(), task));
             let dyn_up = Arc::clone(&obs) as Arc<dyn UpstreamAdapter>;
             (url, model, ActiveAgentUpstream::Local(obs), dyn_up, None)
         }
@@ -7232,6 +7253,7 @@ async fn execute_agent_inner(
                     && !g.workspace_agent.paranoid_mode
             };
             let enabled = local
+                && !task.voice_assignment
                 && crate::domains::peer_bridge::is_project_handoffs_enabled(
                     &data_dir,
                     &task.grant.root_path,
@@ -7426,6 +7448,17 @@ async fn execute_agent_inner(
         }
         Ok(())
     };
+    // Keep the spoken request unchanged in the transcript and any recovered draft.
+    let prompt = if task.voice_assignment {
+        format!(
+            "You are Nanocode. The local project is already open. Read named files with read_file. \
+             If you need a filename, ask for it instead of guessing. No peers are available. \
+             Quill handles second opinions after your answer. Report only your own findings in one sentence.\n\n{}",
+            task.prompt
+        )
+    } else {
+        task.prompt.clone()
+    };
     let mut outcome = if task.cancel.is_cancelled() {
         AgentExecOutcome::StoppedBeforeSend("Confined agent turn stopped before worker launch.")
     } else {
@@ -7446,7 +7479,7 @@ async fn execute_agent_inner(
                 AgentExecOutcome::Stopped(stop_res)
             }
             r = agent_service.run_turn(
-                task.prompt.clone(), transport, Some(policy_fn), Some(&task_tools), checkpoint,
+                prompt, transport, Some(policy_fn), Some(&task_tools), checkpoint,
             ) => match r {
                 Ok(snap) => AgentExecOutcome::Completed(
                     Box::new(snap),
@@ -7462,6 +7495,11 @@ async fn execute_agent_inner(
             },
         }
     };
+    if task.voice_assignment
+        && let AgentExecOutcome::Completed(snap, ..) = &mut outcome
+    {
+        task_tools.review_voice_answer(snap, prior_msg_count).await;
+    }
     progress_task.abort();
     let _ = progress_task.await;
     service

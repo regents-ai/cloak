@@ -192,6 +192,7 @@ struct QuickBarRunView {
     footer: Option<String>,
     cancelled: bool,
     received: bool,
+    streaming_reply: bool,
 }
 
 impl QuickBarRunView {
@@ -1718,6 +1719,12 @@ impl WorkspaceWindow {
             })
             .unwrap_or_default();
         QuickBarRunView {
+            streaming_reply: !choosing
+                && t.mode == ChatMode::Ask
+                && t.effective_route_id() == "local"
+                && matches!(t.run_state, AgentRunState::Running { .. })
+                && t.route_change_prompt.is_none()
+                && answer.is_some_and(|m| m.streaming && m.completion_status.is_none()),
             received,
             earlier,
             stop_run: active_run.filter(|_| t.can_stop()).cloned(),

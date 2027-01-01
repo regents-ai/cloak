@@ -39,6 +39,14 @@ With Cloak in front, ask “What can you do here?” Say “Tabs” to hear the 
 Choose by name or position, or describe the one you need. Say “Next” to move the ring.
 You decide whether to click. Move the pointer or switch pages to clear the choice.
 
+Say “Wait” to interrupt a reply or “Stop listening” to end the call. Ask “Which tools can you use?” to check access.
+In **Local only**, open an authorized Agent project before starting voice. Name the file, for example “Ask Nanocode to read README.md and summarize it.”
+Say “Team status” to hear progress or “Stop the task” to cancel. Review edits and external handoffs yourself.
+
+On Mac, **Quill → Agents → Agent controls → Start voice control** uses Accessibility to press named buttons in one window.
+Switch to that window and say “Click Next.” Say “Cancel” to clear pending steps or “Stop” to end control.
+Switching away or reaching five minutes ends the session.
+
 Hold **Control+Shift+Space** to dictate a draft without sending. Locking Cloak or your Mac ends the call. Windows and Linux support typing.
 
 For offline transcription, choose **Local → Voice → Speech to Text → TinyASR → Download** in Normal Web.

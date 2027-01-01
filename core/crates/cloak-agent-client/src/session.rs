@@ -502,6 +502,11 @@ pub trait PeerToolHandler: Send + Sync {
 
 /// A turn borrows the host's tools. The worker receives data, never a credential.
 pub trait TaskTools: Send + Sync {
+    fn voice_assignment(&self) -> bool { false }
+
+    /// Narrow the model's tool list for this prediction. Execution still checks each grant.
+    fn filter_menu(&self, _menu: &mut Vec<Value>) {}
+
     fn execute<'a>(
         &'a self,
         call_id: &'a str,
@@ -1342,6 +1347,7 @@ impl AgentService {
         let mut cancel_worker = false;
         let voice_gate = pacing_gate.as_ref().filter(|gate| gate.local_voice_source().is_some());
         let reviewer = self.profile == WorkerProfile::Consult;
+        let mut retry_empty = voice_gate.is_some() && !reviewer && tools.is_some_and(TaskTools::voice_assignment);
         let superseded = |revision| voice_gate.is_some_and(|gate| gate.input_changed(revision));
         let mut prediction_revision = 0;
 
@@ -1478,6 +1484,12 @@ impl AgentService {
                         if let Some(note) = direction.as_deref() {
                             inject_redirect_into_responses_body(&mut request_body, note);
                         }
+                        if let Some(host) = tools
+                            && let Some(menu) =
+                                request_body.get_mut("tools").and_then(Value::as_array_mut)
+                        {
+                            host.filter_menu(menu);
+                        }
                         model_calls = model_calls.saturating_add(1);
                         self.update_progress(session_gen, ProgressStage::WaitingForModel, None);
 
@@ -1514,6 +1526,18 @@ impl AgentService {
                                 self.cancel_requested.store(true, Ordering::Release);
                                 continue 'turn;
                             }
+                            continue;
+                        }
+                        // A local decoder can finish without returning words or a tool.
+                        // Repeat only that prediction once per assignment. The loop counts
+                        // both attempts and rechecks Stop and any new spoken direction.
+                        if retry_empty
+                            && let Ok(reply) = &response
+                            && reply.status == 502
+                            && serde_json::from_str::<Value>(&reply.body)
+                                .is_ok_and(|v| v["error"]["code"] == "empty_result")
+                        {
+                            retry_empty = false;
                             continue;
                         }
                         break response;

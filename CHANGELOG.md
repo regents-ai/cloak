@@ -4,9 +4,12 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Mac, interrupt a local Quill reply or correct a question while the mic stays on. Quill can start reading the first sentence while the next one is still being written.
+- Ask Quill which tools are available, point to a visible control or give Nanocode a task in your open local project. Changes still need your review.
+- In **Quill → Agents → Agent controls**, start **Live Screen** to press named buttons in one Mac window. Say “Cancel” to drop a pending press or “Stop” to finish.
 - In **Money**, the welcome screen is centered. Gallery actions stay visible and Monerium opens without a second tooltip.
   **Coinbase** shows the next step for the selected profile. Mac users can check balances and spending limits from Cloak opened in Finder.
-- Ask **Quill** what you can do in the current window, then choose by name or position. Quill points to the control and leaves the click to you.
+- Ask **Quill** what you can do in the current window, then choose by name or position. Quill highlights your choice. You click it yourself unless you start voice control separately.
   Connected agents can search for tools in English or Spanish and see which actions need your approval.
 - On Apple silicon, share a running **Nanocode Offline** model between Terminal and Quill. Start the separately installed engine with
   `nanocode --model offline`, then approve it in **Local → Models → Engines** and choose **Use in Chat**.

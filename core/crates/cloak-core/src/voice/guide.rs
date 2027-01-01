@@ -31,23 +31,44 @@ impl Control {
 }
 
 fn label_words(text: &str) -> String {
-    speech_words(text, false).replace(" and ", " ")
+    speech_words(text, false)
+        .replace('\'', "")
+        .replace(" and ", " ")
 }
 
-// An exact label takes precedence over a shared word such as “model” in two page names.
+// Exact label wins over a shared word (e.g. "model" in two titles).
 fn named(controls: &[Control], query: &str) -> Vec<Control> {
-    let query = query.replace('\'', "");
-    let mut exact = Vec::new();
-    let mut partial = Vec::new();
+    let query = label_words(query);
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let needle = format!(" {query} ");
+    let (mut exact, mut partial) = (Vec::new(), Vec::new());
     for c in controls {
-        let label = speech_words(&c.label, false).replace('\'', "");
+        let label = label_words(&c.label);
         if label == query {
             exact.push(c.clone());
-        } else if label.split_whitespace().any(|w| w == query) {
+        } else if format!(" {label} ").contains(&needle) {
             partial.push(c.clone());
         }
     }
     if exact.is_empty() { partial } else { exact }
+}
+
+fn group_label(es: bool, group: &str) -> &str {
+    if !es {
+        return group;
+    }
+    match group {
+        "sidebar" => "barra lateral",
+        "tabs" => "pestañas",
+        "pages" => "páginas",
+        "voice controls" => "controles de voz",
+        "language" => "idioma",
+        "translation" => "traducción",
+        "notes" => "notas",
+        other => other,
+    }
 }
 
 fn groups(controls: &[Control]) -> Vec<&'static str> {
@@ -64,27 +85,45 @@ fn groups(controls: &[Control]) -> Vec<&'static str> {
 fn synonym(name: &str) -> &str {
     match name {
         "mic" | "micrófono" | "microfono" | "crown" => "microphone",
-        "input" | "text box" | "message box" | "transcripción" => "transcript",
-        "close" | "stop" | "cerrar" | "detener" | "how to stop voice" | "how to stop listening" => {
-            "stop voice"
-        }
+        "input" | "text box" | "message box" | "transcripción" | "transcripcion" => "transcript",
+        "close"
+        | "stop"
+        | "cerrar"
+        | "detener"
+        | "detener voz"
+        | "how to stop voice"
+        | "how to stop listening" => "stop voice",
         "local ai" => "local",
         "nube" => "cloud",
         "connected apps" | "aplicaciones" => "apps",
         "dinero" => "money",
         "trabajo" => "work",
-        "ajustes" | "configuración" => "settings",
+        "ajustes" | "configuración" | "configuracion" => "settings",
         "ayuda" => "help",
-        "translation" | "traducir" => "translate",
-        "idioma" | "languages" => "language",
+        "traducción" | "traduccion" => "translation",
+        "traducir" => "translate",
+        "idioma" | "idiomas" | "languages" => "language",
         "source" | "source language" | "input language" | "idioma de origen" | "origen" => "from",
         "target" | "target language" | "output language" | "idioma de destino" | "destino" => "to",
         "notas de voz" => "voice notes",
+        "note" | "nota" | "notas" => "notes",
         "side bar" | "barra lateral" => "sidebar",
-        "tab" | "pestañas" => "tabs",
-        "page" | "páginas" => "pages",
+        "tab" | "pestaña" | "pestana" | "pestañas" | "pestanas" => "tabs",
+        "page" | "página" | "pagina" | "páginas" | "paginas" => "pages",
+        "voice control" | "controls" | "controles" | "control de voz" | "controles de voz" => {
+            "voice controls"
+        }
         other => other,
     }
+}
+
+fn name(words: &str) -> &str {
+    let bare = strip(words, &["the ", "el ", "la ", "los ", "las "]).unwrap_or(words);
+    synonym(
+        bare.trim_end_matches(" button")
+            .trim_start_matches("botón de ")
+            .trim_start_matches("boton de "),
+    )
 }
 
 fn strip<'a>(words: &'a str, prefixes: &[&str]) -> Option<&'a str> {
@@ -94,16 +133,14 @@ fn strip<'a>(words: &'a str, prefixes: &[&str]) -> Option<&'a str> {
 }
 
 // Normalization is only for finding a label. The original transcript goes to the model unchanged.
-fn name(words: &str) -> &str {
-    let bare = strip(words, &["the ", "el ", "la ", "los ", "las "]).unwrap_or(words);
-    synonym(
-        bare.trim_end_matches(" button")
-            .trim_start_matches("botón de "),
-    )
-}
-
 fn position(words: &str) -> Option<usize> {
-    let words = words.trim_start_matches("number ");
+    let words = strip(
+        words,
+        &[
+            "number ", "número ", "numero ", "option ", "choice ", "opción ", "opcion ",
+        ],
+    )
+    .unwrap_or(words);
     let negative = strip(words, &["minus ", "negative ", "menos "]);
     let n = match negative.unwrap_or(words) {
         "one" | "first" | "uno" | "primero" | "primera" => 1,
@@ -128,6 +165,7 @@ fn position(words: &str) -> Option<usize> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
     Groups,
+    Overview,
     Choices,
     Target(usize),
 }
@@ -140,6 +178,10 @@ pub struct Choice {
 }
 
 impl Choice {
+    pub fn overview_only(&self) -> bool {
+        self.focus == Focus::Overview && self.options.is_empty()
+    }
+
     pub fn target(&self) -> Option<&Control> {
         match self.focus {
             Focus::Target(i) => self.options.get(i),
@@ -157,7 +199,11 @@ impl Choice {
 
     pub fn still_visible(&self, screen: &[Control]) -> bool {
         // Speech can list choices in a different order from their on-screen positions.
-        self.options.iter().all(|option| screen.contains(option))
+        !self.options.is_empty()
+            && self
+                .options
+                .iter()
+                .all(|option| option.enabled && screen.contains(option))
     }
 
     fn point(&self, index: Option<usize>) -> Guide {
@@ -213,7 +259,12 @@ impl Choice {
         if let Some(list) = Self::subset(phrase, &self.options) {
             return Some(list);
         }
-        let words = phrase.strip_suffix(" one").unwrap_or(phrase);
+        let words = [
+            " one", " option", " tab", " field", " page", " control", " choice",
+        ]
+        .into_iter()
+        .find_map(|suffix| phrase.strip_suffix(suffix))
+        .unwrap_or(phrase);
         let index = position(phrase).or_else(|| position(words));
         let last = matches!(words, "last" | "última" | "último");
         if self.focus == Focus::Groups {
@@ -226,7 +277,11 @@ impl Choice {
                 };
                 group
             } else {
-                names.into_iter().find(|&g| g == words)?
+                let Some(group) = names.into_iter().find(|&g| g == words) else {
+                    let hits = named(&self.options, words);
+                    return (!hits.is_empty()).then(|| Guide::present(hits));
+                };
+                group
             };
             return Some(Guide::present(
                 self.options
@@ -261,7 +316,8 @@ impl Choice {
                 let hits = if other {
                     self.options
                         .iter()
-                        .filter(|c| Some(*c) != self.target())
+                        .enumerate()
+                        .filter_map(|(i, c)| (Some(i) != reference).then_some(c))
                         .cloned()
                         .collect()
                 } else {
@@ -316,7 +372,7 @@ impl Choice {
     // unanswered menu when the user changes subjects.
     pub fn prepare_reply(&mut self, input: &str) -> bool {
         if self.focus == Focus::Groups {
-            return true;
+            return false;
         }
         let words = label_words(input);
         let asking = matches!(
@@ -423,7 +479,7 @@ impl Choice {
         let label = |name: &str| match (es, name) {
             (true, "From") => "Origen".to_owned(),
             (true, "To") => "Destino".to_owned(),
-            _ => name.to_owned(),
+            _ => group_label(es, name).to_owned(),
         };
         if let Some(target) = self.target() {
             return format!("{}.", label(&target.label));
@@ -436,10 +492,10 @@ impl Choice {
             (false, false) => format!("{} or {last}?", names.join(", ")),
         };
         match (self.focus, es) {
-            (Focus::Groups, true) => {
+            (Focus::Groups | Focus::Overview, true) => {
                 format!("Puedo responder y señalar. Tú decides dónde hacer clic. {question}")
             }
-            (Focus::Groups, false) => {
+            (Focus::Groups | Focus::Overview, false) => {
                 format!(
                     "I can answer questions. You decide what to click. Should I point to {question}"
                 )
@@ -517,11 +573,24 @@ impl Guide {
                         | " in cloak"
                 )
             });
-        if overview && screen.iter().any(|c| c.enabled) {
-            return Some(Self::Choose(Choice {
-                options: screen.iter().filter(|c| c.enabled).cloned().collect(),
-                focus: Focus::Groups,
-            }));
+        if overview
+            || matches!(
+                revised,
+                "what can i do here"
+                    | "what can you do on this page"
+                    | "qué puedes hacer"
+                    | "qué puedes hacer aquí"
+                    | "que puedes hacer aqui"
+                    | "what are my options"
+            )
+        {
+            let options: Vec<_> = screen.iter().filter(|c| c.enabled).cloned().collect();
+            let focus = if groups(&options).len() > 1 {
+                Focus::Groups
+            } else {
+                Focus::Overview
+            };
+            return Some(Self::Choose(Choice { options, focus }));
         }
         // Read back the actual menu for capability questions, even with a very small model.
         let list = strip(revised, &["which ", "what "])
@@ -556,10 +625,13 @@ impl Guide {
         )
         .or(list);
         let query = request.unwrap_or(revised);
-        let query = query
-            .rsplit_once(" actually ")
-            .or_else(|| query.rsplit_once(" mejor "))
-            .map_or(query, |(_, revised)| revised);
+        let query = [" actually ", " mejor ", " i meant ", " i mean "]
+            .into_iter()
+            .filter_map(|word| query.rsplit_once(word))
+            .max_by_key(|(head, _)| head.len())
+            .map_or(query, |(_, tail)| {
+                strip(tail, &["show me ", "highlight ", "point to "]).unwrap_or(tail)
+            });
         let query = name(query);
         if let Some(choice) = prior
             && let Some(resolved) = choice.resolve(query)
@@ -681,7 +753,9 @@ impl VoicePrompt {
             "You are Quill, a conversational assistant in Cloak Voice. You can answer questions, write, \
              translate and calculate. Answer in the speaker’s language. If they correct themselves, \
              answer only the corrected request. Use plain spoken text, usually one or two short sentences. \
-             Check calculations. Give exact results with any remainder. Use only tools provided on this turn. \
+             Use the previous answer for follow-ups. For calculations, give one equation, \
+             starting with the known quantities and ending with the result and units. \
+             Use only tools provided on this turn. \
              The user can say “Stop listening” to end the call. You cannot click or approve actions by voice.",
         );
         let names = groups(screen);

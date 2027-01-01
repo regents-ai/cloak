@@ -9,19 +9,49 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub mod guide;
 
-/// A recognizer may join a choice and a subsequent stop into one final utterance.
-/// Require a complete command, so a question about stopping is still a question.
-pub fn ends_voice_call(transcript: &str, words: &str) -> bool {
-    let stop = |s: &str| matches!(s, "stop listening" | "end voice" | "deja de escuchar");
-    if stop(words) {
-        return true;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceCommand {
+    EndVoice,
+    CancelTurn,
+}
+
+/// Only a complete command controls the mic. “Cancel the meeting” and “don't stop” are speech.
+pub fn voice_command(transcript: &str) -> Option<VoiceCommand> {
+    fn intent(words: &str) -> Option<VoiceCommand> {
+        let words = words
+            .trim_start_matches("hey cloak ")
+            .trim_start_matches("cloak ")
+            .trim_start_matches("hey quill ")
+            .trim_start_matches("quill ");
+        let words = words
+            .trim_start_matches("please ")
+            .trim_start_matches("por favor ")
+            .trim_end_matches(" please")
+            .trim_end_matches(" por favor");
+        match words {
+            "stop listening" | "end voice" | "stop voice" | "end voice mode" | "exit voice"
+            | "turn off voice" | "deja de escuchar" | "para de escuchar" | "termina la voz"
+            | "apaga la voz" => Some(VoiceCommand::EndVoice),
+            "stop" | "wait" | "pause" | "hold on" | "cancel" | "actually" | "mejor"
+            | "cancel that" | "stop reading" | "stop speaking" | "stop talking" | "never mind"
+            | "nevermind" | "para" | "espera" | "pausa" | "cancela" | "cancela eso" | "detente"
+            | "basta" | "deja de leer" | "deja de hablar" | "un momento" => {
+                Some(VoiceCommand::CancelTurn)
+            }
+            _ => None,
+        }
     }
+    if let Some(cmd) = intent(&speech_words(transcript, false)) {
+        return Some(cmd);
+    }
+    // Recognition can join a choice and a subsequent stop in one utterance.
     let breaks = [',', '.', '!', '?', ';', '…', '—', '\n'];
     let text = transcript.trim_end_matches(|c: char| c.is_whitespace() || breaks.contains(&c));
-    text.rsplit_once(breaks).is_some_and(|(_, clause)| {
-        let tail = clause.trim_start();
-        !tail.starts_with(['"', '“', '‘', '\'']) && stop(&speech_words(tail, false))
-    })
+    let tail = text.rsplit_once(breaks)?.1.trim_start();
+    if tail.starts_with(['"', '“', '‘', '\'']) {
+        return None;
+    }
+    intent(&speech_words(tail, false)).filter(|cmd| *cmd == VoiceCommand::EndVoice)
 }
 
 /// Continue waiting for a correction only when speech returns after a final transcript.
@@ -100,7 +130,11 @@ impl SpokenReply {
         // Speech can finalize the playback and the start of a follow-up in
         // one update. Remove only a complete matching sentence before it.
         let mut rest = text.as_str();
-        while let Some((sentence, tail)) = rest.split_once(['.', '!', '。', '！']) {
+        while let Some((i, mark)) = rest
+            .match_indices(['.', '!', '?', '。', '！', '？', '؟'])
+            .next()
+        {
+            let (sentence, tail) = rest.split_at(i + mark.len());
             if tail.trim().is_empty()
                 || tail.starts_with(char::is_numeric)
                 || !self.matches(sentence, true)
@@ -151,30 +185,42 @@ pub fn speech_words(text: &str, english: bool) -> String {
         .replace(['×', '*'], " times ")
         .replace('=', " equals ")
         .replace('+', " plus ");
-    let mut words: Vec<_> = spoken
-        .unicode_words()
-        .map(|word| {
-            if let Some((a, b)) = word.split_once('x')
-                && !a.is_empty()
-                && a.bytes().chain(b.bytes()).all(|d| d.is_ascii_digit())
+    let mut words = Vec::new();
+    let mut input = spoken.unicode_words().peekable();
+    while let Some(word) = input.next() {
+        if let Some((a, b)) = word.split_once('x')
+            && !a.is_empty()
+            && a.bytes().chain(b.bytes()).all(|d| d.is_ascii_digit())
+        {
+            words.push(format!("{a} times {b}"));
+            continue;
+        }
+        if let Some((a, b)) = word.split_once(',')
+            && (1..=3).contains(&a.len())
+            && !a.starts_with('0')
+            && b.len() == 3
+            && a.bytes().chain(b.bytes()).all(|d| d.is_ascii_digit())
+        {
+            words.push(format!("{a}{b}"));
+            continue;
+        }
+        // “Forty-two” and “forty two” are both 42. Don't merge two numeric tokens.
+        if let Some(i) = TENS.iter().position(|&d| d == word) {
+            let mut n = (i + 1) * 10;
+            if n >= 20
+                && let Some(unit @ 1..) = input
+                    .peek()
+                    .and_then(|next| DIGITS.iter().position(|d| d == next))
             {
-                return format!("{a} times {b}");
+                input.next();
+                n += unit;
             }
-            if let Some((a, b)) = word.split_once(',')
-                && (1..=3).contains(&a.len())
-                && !a.starts_with('0')
-                && b.len() == 3
-                && a.bytes().chain(b.bytes()).all(|d| d.is_ascii_digit())
-            {
-                return format!("{a}{b}");
-            }
-            let n = DIGITS
-                .iter()
-                .position(|&d| d == word)
-                .or_else(|| TENS.iter().position(|&n| n == word).map(|i| (i + 1) * 10));
-            n.map_or_else(|| word.to_owned(), |n| n.to_string())
-        })
-        .collect();
+            words.push(n.to_string());
+        } else {
+            let n = DIGITS.iter().position(|&d| d == word);
+            words.push(n.map_or_else(|| word.to_owned(), |n| n.to_string()));
+        }
+    }
     // “One thousand [and] eight” and “1,008” denote the same integer.
     if let Some(i @ 1..) = words.iter().position(|s| s == "thousand") {
         let j = i + 1 + usize::from(words.get(i + 1).is_some_and(|s| s == "and"));
