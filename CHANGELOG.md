@@ -4,6 +4,9 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- In **Regents → Predictions**, switch between Coinbase Markets and **Cloak {Predict}** without losing your search. You can browse public Kalshi markets without connecting Coinbase and compare a question with evidence from Chainagent.
+- Choose which chats to match. Set separate limits for your words and model replies, try the H100 example on your device and review paper estimates based on current offers. Predict places no orders.
+
 - The welcome window stays the same size when you switch modes. Hover over a row or tab to its button to see **Use** or **Selected**.
 
 ## v0.12.0-beta.8 (macOS Beta) — 2027-01-01

@@ -3137,7 +3137,7 @@ async fn acquire_sender_cancellable(
     Ok((None, client))
 }
 
-async fn start_local_model(
+pub(crate) async fn start_local_model(
     service: &DesktopService,
     runtime: &ManagedLlamaRuntime,
     auto: AutoStartGguf,

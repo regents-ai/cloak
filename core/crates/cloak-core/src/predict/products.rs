@@ -19,6 +19,8 @@ pub struct Choice {
 #[derive(Clone)]
 pub struct Listing {
     pub event: Choice,
+    pub closes: DateTime<Utc>,
+    pub kalshi_rules: Option<String>,
     pub contracts: Vec<Choice>,
     pub more: bool,
 }
@@ -79,43 +81,56 @@ pub(super) fn results(v: &Value) -> Result<Vec<Choice>, String> {
     Ok(found)
 }
 
-pub(super) fn event(id: &str, v: &Value) -> Result<Choice, String> {
+pub(super) fn event(id: &str, v: &Value) -> Result<Listing, String> {
+    let closes = time(&v["closesAt"]).ok_or(INVALID)?;
     if v["event"] != id
         || !v["status"]
             .as_str()
             .is_some_and(|s| s.eq_ignore_ascii_case("open"))
-        || time(&v["closesAt"]).is_none_or(|t| t <= Utc::now())
+        || closes <= Utc::now()
     {
         return Err("This event has closed or can’t be verified.".into());
     }
-    Ok(Choice {
-        id: id.into(),
-        name: label(&v["name"], 300).ok_or(INVALID)?,
+    // Coinbase sometimes publishes the terms on the event itself with an
+    // empty products page. That is information, not a tradable symbol.
+    let kalshi_rules = match v["derivatives"].as_array().map(Vec::as_slice) {
+        Some([d])
+            if d["issuer"] == "kalshi"
+                && d["status"] == "active"
+                && d["productType"] == "event"
+                && d["payoff"] == "binary"
+                && d["quote"] == "USD" =>
+        {
+            label(&d["rules"], 8000)
+        }
+        _ => None,
+    };
+    Ok(Listing {
+        event: Choice {
+            id: id.into(),
+            name: label(&v["name"], 300).ok_or(INVALID)?,
+        },
+        closes,
+        kalshi_rules,
+        contracts: Vec::new(),
+        more: false,
     })
 }
 
-pub(super) fn list(event: Choice, v: &Value) -> Result<Listing, String> {
+pub(super) fn list(mut listing: Listing, v: &Value) -> Result<Listing, String> {
     let mut seen = BTreeSet::new();
     let rows = v["products"].as_array().ok_or(INVALID)?;
-    let contracts = rows
+    listing.contracts = rows
         .iter()
         .take(100)
         .filter_map(|row| {
             let id = ident(&row["symbol"])?;
-            if !seen.insert(id.clone()) {
-                return None;
-            }
-            Some(Choice {
-                id,
-                name: label(&row["name"], 300)?,
-            })
+            let name = label(&row["name"], 300)?;
+            seen.insert(id.clone()).then_some(Choice { id, name })
         })
         .collect();
-    Ok(Listing {
-        event,
-        contracts,
-        more: v["nextPageToken"].as_str().is_some_and(|s| !s.is_empty()),
-    })
+    listing.more = v["nextPageToken"].as_str().is_some_and(|s| !s.is_empty());
+    Ok(listing)
 }
 
 pub(super) fn contract(symbol: &str, v: &Value) -> Result<Quote, String> {

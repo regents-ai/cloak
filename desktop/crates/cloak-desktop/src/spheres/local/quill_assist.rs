@@ -7,7 +7,10 @@ use cloak_core::predict::{
 };
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{Btn, UiSurface};
-use gpui_kit::{component::button::Button, *};
+use gpui_kit::{
+    component::{Sizable as _, button::Button},
+    *,
+};
 
 #[derive(Default, Clone)]
 pub(super) enum Page {
@@ -64,12 +67,24 @@ impl WorkspaceWindow {
             label,
             Btn::Primary,
             topic.is_empty(),
-            move |this: &mut Self, cx| match Brief::new(mode, &topic, &date) {
-                Ok(b) => this.show_predict_page(mode, Page::Assist(b, Reply::Choose), cx),
-                Err(e) => this.update_local_ui(cx, |ui| ui.quill_notice = Some(e)),
-            },
+            move |this: &mut Self, cx| this.open_ai_draft(mode, &topic, &date, cx),
             cx,
         )
+        .small()
+        .h_8()
+    }
+
+    pub(super) fn open_ai_draft(
+        &self,
+        mode: Mode,
+        topic: &str,
+        date: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match Brief::new(mode, topic, date) {
+            Ok(b) => self.show_predict_page(mode, Page::Assist(b, Reply::Choose), cx),
+            Err(e) => self.update_local_ui(cx, |ui| ui.quill_notice = Some(e)),
+        }
     }
 
     fn predict_chat(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
@@ -153,40 +168,52 @@ impl WorkspaceWindow {
         match reply {
             Reply::Choose => {
                 panel = panel.child(UiSurface::quiet_wrap(
-                    "Review before sending. Earlier chats stay out of this draft.",
+                    "Choose where to open a new chat. You can edit the question before sending it.",
                     cx,
                 ));
                 for (id, label, cloud) in [
-                    ("predict-local", "On device", false),
-                    ("predict-cloud", "Cloud", true),
+                    ("predict-local", "Open local chat", false),
+                    ("predict-cloud", "Open cloud chat", true),
                 ] {
                     let brief = b.clone();
-                    bar = bar.child(Btn::v_win_act(
-                        id,
-                        label,
-                        Btn::Secondary,
-                        move |this: &mut Self, w, cx| this.request_prediction(&brief, cloud, w, cx),
-                        cx,
-                    ));
+                    bar = bar.child(
+                        Btn::v_win_act(
+                            id,
+                            label,
+                            if cloud { Btn::Secondary } else { Btn::Primary },
+                            move |this: &mut Self, w, cx| {
+                                this.request_prediction(&brief, cloud, w, cx)
+                            },
+                            cx,
+                        )
+                        .small()
+                        .h_8(),
+                    );
                 }
-                bar = bar.child(Btn::view(
-                    "predict-desktop",
-                    "Copy for ChatGPT or Claude",
-                    Btn::Secondary,
-                    false,
-                    move |this: &mut Self, cx| {
-                        if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
-                            cx.write_to_clipboard(ClipboardItem::new_string(b.desktop_request()));
-                            let page = Page::Assist(b.clone(), Reply::Desktop);
-                            this.show_predict_page(mode, page, cx);
-                        }
-                    },
-                    cx,
-                ));
+                bar = bar.child(
+                    Btn::view(
+                        "predict-desktop",
+                        "Copy prompt",
+                        Btn::Ghost,
+                        false,
+                        move |this: &mut Self, cx| {
+                            if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    b.desktop_request(),
+                                ));
+                                let page = Page::Assist(b.clone(), Reply::Desktop);
+                                this.show_predict_page(mode, page, cx);
+                            }
+                        },
+                        cx,
+                    )
+                    .small()
+                    .h_8(),
+                );
             }
             Reply::Desktop => {
                 panel = panel.child(UiSurface::quiet_wrap(
-                    "Copied. Paste into your desktop agent, then bring its reply here.",
+                    "Paste the prompt into ChatGPT or Claude, then copy the reply and paste it here.",
                     cx,
                 ));
                 let brief = b.clone();
@@ -239,8 +266,16 @@ impl WorkspaceWindow {
             }
             Reply::Ready(draft) => return Self::suggestion(b, draft, cx),
         }
-        bar = bar.child(Page::Home.button("predict-done", "Back", mode, cx));
-        panel.child(bar)
+        UiSurface::col()
+            .gap_3()
+            .child(UiSurface::row_wrap().child(Page::Home.button(
+                "predict-done",
+                "← Back",
+                mode,
+                cx,
+            )))
+            .child(panel)
+            .child(bar)
     }
 
     fn suggestion(b: Brief, s: Suggestion, cx: &mut Context<Self>) -> Div {

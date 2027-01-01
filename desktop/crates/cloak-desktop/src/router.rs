@@ -192,10 +192,13 @@ pub(crate) fn destination_labels(dest: &CloakDestination) -> (Option<&'static st
                 RegentsSubRoute::Siwa => "SIWA",
                 RegentsSubRoute::Autolaunch => "Autolaunch",
                 RegentsSubRoute::Techtree => "Techtree",
+                RegentsSubRoute::Chainagent if item_id.as_deref() == Some("watches") => {
+                    "Chainagent watches"
+                }
                 RegentsSubRoute::Chainagent => "Chainagent",
                 RegentsSubRoute::Predict => match item_id.as_deref() {
                     Some("chainagent") => "Chainagent watches",
-                    Some("combined") => "Predict + Chainagent",
+                    Some("coinbase" | "only") => "Coinbase Markets",
                     _ => "Cloak {Predict}",
                 },
                 RegentsSubRoute::Defend => "Defend",

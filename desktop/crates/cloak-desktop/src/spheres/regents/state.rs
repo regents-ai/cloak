@@ -257,11 +257,14 @@ impl RegentsWorkbenchView {
 
     pub fn apply_sub_route(&mut self, sub: Option<&str>, item_id: Option<&str>) {
         let previous = self.st.active_slug;
-        self.st.prediction = (sub == Some("predict")).then_some(match item_id {
-            Some("chainagent") => Mode::Chainagent,
-            Some("combined") => Mode::Combined,
-            _ => Mode::Predict,
-        });
+        self.st.prediction = match (sub, item_id) {
+            (Some("chainagent"), Some("watches")) | (Some("predict"), Some("chainagent")) => {
+                Some(Mode::Chainagent)
+            }
+            (Some("predict"), Some("coinbase" | "only")) => Some(Mode::Coinbase),
+            (Some("predict"), _) => Some(Mode::Predict),
+            _ => None,
+        };
         let target = sub.map(RegentsSlug::from_slug).unwrap_or(previous);
         let changed = previous != target;
         self.invalidate_in_flight();
@@ -707,8 +710,10 @@ impl RegentsWorkbenchView {
         let route = RegentsSubRoute::Predict;
         match self.st.prediction {
             Some(Mode::Predict) => CloakDestination::regents(route),
-            Some(Mode::Chainagent) => CloakDestination::regents_item(route, "chainagent"),
-            Some(Mode::Combined) => CloakDestination::regents_item(route, "combined"),
+            Some(Mode::Chainagent) => {
+                CloakDestination::regents_item(RegentsSubRoute::Chainagent, "watches")
+            }
+            Some(Mode::Coinbase) => CloakDestination::regents_item(route, "coinbase"),
             None => CloakDestination::regents(regents_sub_route_for_slug(self.st.active_slug)),
         }
     }

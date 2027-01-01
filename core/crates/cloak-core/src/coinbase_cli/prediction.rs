@@ -1,10 +1,10 @@
 //! Coinbase for Agents reads used by Cloak {Predict}. The only text sent to
-//! search is what the owner submits in the separate Coinbase search field.
+//! search is the submitted query or the fixed public H100 example.
 //! Prices are last trades. No previews, orders, balances or trading permissions.
 use super::{
     CoinbaseAuthState, CoinbasePosture, LOCAL_CLI_TIMEOUT, NETWORK_CLI_TIMEOUT, extract_json,
     load_coinbase_journal_read_only, locate_coinbase_binary, parse_env_status_output,
-    run_coinbase_bounded, validate_env_name,
+    run_coinbase_read, validate_env_name,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -23,12 +23,15 @@ pub fn connection(dir: &Path, posture: CoinbasePosture) -> Result<Connection, St
     }
     let env = validate_env_name(&load_coinbase_journal_read_only(dir)?.active_env)?;
     let bin = locate_coinbase_binary().ok_or("Install the Coinbase CLI to read markets.")?;
-    let (code, out, err) = run_coinbase_bounded(
+    let (code, out, err) = run_coinbase_read(
         &bin,
         &["env".into(), env.clone(), "--status".into()],
         LOCAL_CLI_TIMEOUT,
     )
     .map_err(|_| "Couldn’t check Coinbase. Open Coinbase to reconnect.")?;
+    if code == 127 && err.contains("node") {
+        return Err("Coinbase needs Node.js. Check the CLI installation.".into());
+    }
     let (login, identity) = match parse_env_status_output(code, &out, &err) {
         CoinbaseAuthState::DeviceLoginActive { account, .. } if code == 0 => {
             ("Device login", account)
@@ -118,9 +121,14 @@ impl Connection {
             .map(str::to_owned)
             .collect();
         let bin = locate_coinbase_binary().ok_or("Install the Coinbase CLI to read markets.")?;
-        let Ok((0, output, _)) = run_coinbase_bounded(&bin, &args, NETWORK_CLI_TIMEOUT) else {
-            return Err("Couldn’t read Coinbase. Check the account and its market access.".into());
-        };
-        extract_json(&output).ok_or_else(|| "Unrecognized Coinbase response.".into())
+        match run_coinbase_read(&bin, &args, NETWORK_CLI_TIMEOUT) {
+            Ok((0, output, _)) => extract_json(&output)
+                .ok_or_else(|| "Unrecognized Coinbase response.".into()),
+            Ok((_, output, error)) if [&error, &output].iter().any(|s|
+                s.contains("Device sessions require a generated Agent API operation on the bound Agent API")) =>
+                Err("Signed in. This version of the Coinbase CLI can’t read markets with device login.".into()),
+            Err((true, _)) => Err("Coinbase didn’t reply in time. Try again.".into()),
+            _ => Err("Couldn’t read Coinbase. Check the account and its market access.".into()),
+        }
     }
 }

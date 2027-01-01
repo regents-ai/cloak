@@ -20,6 +20,7 @@ mod notebooks;
 mod profile_security;
 mod quill;
 mod quill_assist;
+mod quill_h100;
 mod quill_markets;
 mod quill_replay;
 mod quill_watches;

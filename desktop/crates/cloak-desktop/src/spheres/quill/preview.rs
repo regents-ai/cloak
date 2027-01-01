@@ -3,7 +3,7 @@ use super::{Local, Page, QuillView};
 use chrono::Duration;
 use cloak_desktop_service::domains::quill::{
     Prediction,
-    daily::{Board, Evidence, Lane, Limit, Row},
+    daily::{Board, Evidence, Feed, Lane, Limit, Row},
 };
 use cloak_ui_kit::{BreakUiHarness as H, BreakUiMode};
 use uuid::Uuid;
@@ -61,13 +61,13 @@ pub(super) fn view(mode: BreakUiMode, page: Option<Page>) -> QuillView {
         if i == 0 {
             evidence.push(Evidence {
                 lane: Lane::Conviction, thread: "preview".into(), message: 1,
-                attribution: "You · 09:42".into(), grade: 100, yes: true,
+                attribution: "You · 09:42".into(), grade: 100, yes: true, probability: None,
                 quote: format!("{subject} will be public by January 31, 2030."),
             });
             if long {
                 evidence.push(Evidence {
                     lane: Lane::Research, thread: "preview".into(), message: 2,
-                    attribution: format!("{} · 09:43", H::WORST_URL), grade: 100, yes: false,
+                    attribution: format!("{} · 09:43", H::WORST_URL), grade: 100, yes: false, probability: None,
                     quote: format!("{subject} will not be public by January 31, 2030."),
                 });
             }
@@ -75,22 +75,23 @@ pub(super) fn view(mode: BreakUiMode, page: Option<Page>) -> QuillView {
         Row {
             id: if long { format!("RELEASE-20300131-NORTHWIND-{}", "A".repeat(101)) } else { format!("RELEASE-{i}") },
             title: format!("Will {subject} be public by January 31, 2030?"),
-            closes: now + Duration::days(7 + i as i64), binary: true, evidence,
+            closes: now + Duration::days(7 + i as i64), binary: true, issuer: None, evidence,
             cents: if i == 0 && !long { 500 } else { 0 },
-            conflict: long, reason: long.then_some("Forecasts disagree"),
+            conflict: long, reason: long.then_some("Forecasts disagree"), estimate: None,
         }
     }).collect();
     QuillView {
         board: Board {
             desk: Default::default(),
+            feed: Feed::Samples,
             limits: [Limit { grade: 98, bps: 50 }, Limit::default()],
             bankroll: 1_000,
             rows,
             loaded: Some(now),
-            samples: false,
             stale: false,
             busy: false,
-            refresh_due: false,
+            discovering: false,
+            refresh_due: None,
             blocked: None,
             error: None,
         },
