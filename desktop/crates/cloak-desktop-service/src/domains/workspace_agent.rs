@@ -4917,6 +4917,17 @@ impl DesktopService {
                     ));
                 }
             };
+            // Only an engine that receives this menu can interpret its numbers.
+            if voice.as_ref().is_some_and(|v| v.menu.is_some())
+                && !prepared.receives_screen_controls()
+            {
+                return Ok(reject(
+                    &mut g,
+                    "Say the name or number of a choice on this screen.".into(),
+                    None,
+                    restore_unsent,
+                ));
+            }
             let mut pref_audit = pref_audit;
             prepared.reconcile_profile_audit(&mut pref_audit);
             let task_model_label = if prepared.is_apple_foundation() {

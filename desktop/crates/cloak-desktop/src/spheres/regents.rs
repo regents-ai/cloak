@@ -183,7 +183,7 @@ mod enabled {
             // The workspace is already rendering. Draw voice cues here without reopening it through the shell.
             let tabs = view.update(cx, |v, cx| {
                 v.prediction_tabs(window, cx, |id, name, active, app| {
-                    self.voice_ring(id, name, "pages", true, active, app)
+                    self.voice_ring(id, name, "tabs", true, active, app)
                 })
             });
             row.child(

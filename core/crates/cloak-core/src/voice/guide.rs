@@ -151,6 +151,10 @@ impl Choice {
         self.target().is_none()
     }
 
+    pub fn choosing_control(&self) -> bool {
+        self.focus == Focus::Choices
+    }
+
     pub fn still_visible(&self, screen: &[Control]) -> bool {
         // Speech can list choices in a different order from their on-screen positions.
         self.options.iter().all(|option| screen.contains(option))
@@ -384,7 +388,7 @@ impl Choice {
 
     /// Only complete titles from the same list can move the highlight.
     pub fn suggestion(&self, reply: &str) -> Option<Guide> {
-        if self.focus != Focus::Choices {
+        if !self.choosing_control() {
             return None;
         }
         let words = label_words(reply);
@@ -399,7 +403,12 @@ impl Choice {
     }
 
     pub fn accepts_answer(&self, input: &str) -> bool {
-        self.asking() && matches!(self.resolve(input), Some(Guide::Choose(_)))
+        // A speaker can echo the whole question. Only a single selection can interrupt it.
+        self.asking()
+            && matches!(
+                self.resolve(input),
+                Some(Guide::Choose(choice)) if self.focus == Focus::Groups || choice.target().is_some()
+            )
     }
 
     fn names(&self) -> Vec<&str> {
@@ -649,7 +658,7 @@ pub struct VoicePrompt {
 impl VoicePrompt {
     pub fn new(screen: &[Control], prior: Option<&Choice>) -> Self {
         let prior = prior.filter(|c| c.still_visible(screen));
-        let menu = prior.filter(|c| c.focus == Focus::Choices).cloned();
+        let menu = prior.filter(|c| c.choosing_control()).cloned();
         if let Some(choice) = &menu {
             let mut instructions = String::from(
                 "You match the spoken request to the numbered controls below. Use the meanings of \

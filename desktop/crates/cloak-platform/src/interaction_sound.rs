@@ -67,11 +67,13 @@ impl InteractionSound {
                         .stderr(Stdio::null())
                         .spawn()
                     {
-                        if let Some(mut input) = child.stdin.take() {
-                            let _ = input.write_all(self.wav());
+                        let sent = child
+                            .stdin
+                            .take()
+                            .is_some_and(|mut input| input.write_all(self.wav()).is_ok());
+                        if child.wait().is_ok_and(|s| s.success()) && sent {
+                            break;
                         }
-                        let _ = child.wait();
-                        break;
                     }
                 }
             });

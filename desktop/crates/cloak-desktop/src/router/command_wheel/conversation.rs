@@ -569,6 +569,16 @@ impl WorkspaceWindow {
                 if st.quick_bar_prepare.is_some() || call.revision().is_none() {
                     return;
                 }
+                // If the model can't see the menu, repeat the choices locally.
+                // A name or number can still be resolved without sending another request.
+                if qb.last_status.is_some()
+                    && let Some(cue) = &call.last_cue
+                    && cue.choice.choosing_control()
+                    && !cue.expired(window, &self.current_destination(cx), &call.screen.borrow())
+                {
+                    let guide = Guide::Choose(cue.choice.clone());
+                    return self.point_to(Cue::new(guide, false), window, cx);
+                }
                 if qb.last_status.is_some()
                     || qb.active_run.is_none()
                     || qb.submitted != call.revision()

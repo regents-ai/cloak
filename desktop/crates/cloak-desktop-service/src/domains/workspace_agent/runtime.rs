@@ -2121,6 +2121,14 @@ impl PreparedAskDispatch {
         }
     }
 
+    pub(super) fn receives_screen_controls(&self) -> bool {
+        match self {
+            Self::LocalLoopback { endpoint, .. } => endpoint.is_private_managed_local(),
+            Self::AppleFoundation { .. } => true,
+            Self::Cloud { .. } => false,
+        }
+    }
+
     pub(crate) const fn is_apple_foundation(&self) -> bool {
         matches!(self, Self::AppleFoundation { .. })
     }
@@ -3110,19 +3118,7 @@ pub(crate) fn spawn_ask_turn(
         let res = if task.cancel.is_cancelled() {
             Err(AskFailure::StoppedBeforeSend("Stopped before sending."))
         } else {
-            execute_ask_async(
-                task.service.get(),
-                &target,
-                &task.data_dir,
-                prepared,
-                &task.cancel,
-                &task.managed_llama,
-                task.voice
-                    .as_ref()
-                    .filter(|v| v.menu.is_none())
-                    .map(|_| task.user_msg.content.as_str()),
-            )
-            .await
+            execute_ask_async(&task, &target, prepared).await
         };
         let elapsed_ms = started.elapsed().as_millis() as u64;
         if let Some((service, thread_id, run_gen)) =
@@ -4014,15 +4010,20 @@ impl ProtectedCloudPayload {
 }
 
 async fn execute_ask_async(
-    service: &DesktopService,
+    task: &AskTurnTask,
     target: &StreamTarget,
-    data_dir: &Path,
     prepared: PreparedAskDispatch,
-    cancel: &ActiveRunCancel,
-    managed_llama: &Arc<ManagedLlamaRuntime>,
-    question: Option<&str>,
 ) -> Result<AskCompletion, AskFailure> {
     use cloak_door::context_api::discovery::guide;
+    let service = task.service.get();
+    let data_dir = task.data_dir.as_path();
+    let cancel = &task.cancel;
+    let managed_llama = &task.managed_llama;
+    let (question, choosing) = match &task.voice {
+        Some(voice) if voice.menu.is_some() => (None, true),
+        Some(_) => (Some(task.user_msg.content.as_str()), false),
+        None => (None, false),
+    };
     let activity = |message: String| set_thread_activity(target, message, 2);
     let spend_sink = || {
         service.door_spend_sink().ok_or_else(|| {
@@ -4122,9 +4123,14 @@ async fn execute_ask_async(
             if cancel.is_cancelled() {
                 return Err(AskFailure::StoppedBeforeSend("Stopped before sending."));
             }
-            let mut mcp_tools = service
-                .workspace_mcp_tools(Some(target.local_ask_mcp()))
-                .tools;
+            // A menu reply can only name a visible control. It never starts a tool round.
+            let mut mcp_tools = if choosing {
+                Vec::new()
+            } else {
+                service
+                    .workspace_mcp_tools(Some(target.local_ask_mcp()))
+                    .tools
+            };
             if endpoint.is_private_managed_local()
                 && let Some(note) = question
                     .and_then(|q| guide::guidance(q, mcp_tools.iter().map(|t| t.definition())))
