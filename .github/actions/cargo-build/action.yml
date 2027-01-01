@@ -55,9 +55,12 @@ runs:
         DOWNLOAD: ${{ steps.download.outcome }}
         BUILD_NAME: ${{ steps.build.outputs.name }}
       run: |
-        restore="$RUNNER_TEMP/cloak-restore"
-        if [[ "$DOWNLOAD" == success ]] && zstd -dc "$restore/build.tar.zst" | tar -xf - -C "$restore"; then
-          mv "$restore/cloak-build" "$RUNNER_TEMP/cloak-build"
+        # Git Bash understands the runner's drive letter. Keep it out of tar's arguments.
+        if [[ "$DOWNLOAD" == success ]] && (
+          cd "$RUNNER_TEMP/cloak-restore" &&
+          zstd -dc build.tar.zst | tar -xf - &&
+          mv cloak-build ..
+        ); then
           echo "Restored $BUILD_NAME"
         else
           echo "save=$BUILD_NAME" >> "$GITHUB_OUTPUT"
