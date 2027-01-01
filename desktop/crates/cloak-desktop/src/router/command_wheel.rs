@@ -381,6 +381,20 @@ pub fn render_overlays(
     }
 }
 
+// Multiline fields otherwise reset the caret to the start when replacing a draft.
+fn show_voice_draft(
+    input: &Entity<TextareaState>,
+    text: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let end = text.len();
+    input.update(cx, |field, cx| {
+        field.set_value(text, window, cx);
+        field.set_selected_range(end..end, cx);
+    });
+}
+
 impl WorkspaceWindow {
     fn shell_overlay_state<'a>(&self, cx: &'a App) -> Option<&'a ShellOverlayWindowState> {
         cx.try_global::<ShellOverlayGlobal>()?
@@ -1094,6 +1108,8 @@ impl WorkspaceWindow {
         if input.read(cx).is_composing() {
             return;
         }
+        // macOS and Windows sample this preference on demand.
+        gpui_kit::base::apply_system_reduce_motion(cx);
         let Some(state) = self.shell_overlay_state(cx) else {
             return;
         };
@@ -1170,7 +1186,7 @@ impl WorkspaceWindow {
         });
         if let Some(text) = next {
             if text.chars().count() <= InputCap::PROMPT {
-                input.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                show_voice_draft(&input, text.clone(), window, cx);
             }
             let accepted = input.read(cx).value().to_string();
             ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {

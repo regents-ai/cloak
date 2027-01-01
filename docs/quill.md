@@ -43,7 +43,7 @@ You can still select the text. Turn on **Reduce Motion** in system settings to h
 ### Choose speech recognition
 
 In **Local → Voice → Speech to Text**, choose **Download** next to **TinyASR**.
-The three files total 38 MB. Download once on Normal Web, then switch back to Local only if you prefer.
+The download shows as 36.3 MB in Cloak. Use Normal Web for the download. You can then switch back to Local only.
 On macOS 26 or later, Cloak uses the installed pack for English, Spanish, Italian and Portuguese dictation.
 Choose another supported language or remove the pack to use on-device Apple Speech.
 

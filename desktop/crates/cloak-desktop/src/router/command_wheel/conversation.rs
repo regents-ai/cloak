@@ -250,7 +250,7 @@ impl WorkspaceWindow {
         });
         self.stop_quick_bar_run_if_active(cx);
         if let Some(input) = input {
-            input.update(cx, |i, cx| i.set_value(draft, window, cx));
+            show_voice_draft(&input, draft, window, cx);
             if self.window_focus.is_focused(window) && self.quick_bar_actions_allowed(cx) {
                 window.focus(&input.read(cx).focus_handle(cx), cx);
             }

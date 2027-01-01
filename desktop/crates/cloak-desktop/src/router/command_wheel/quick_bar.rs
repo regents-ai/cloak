@@ -98,8 +98,7 @@ pub(super) fn render_quick_bar_strip(
             .into_any_element()
     });
 
-    let animate_input =
-        listening && !stopping && !cx.reduce_motion() && !cloak_platform::macos::reduce_motion();
+    let animate_input = listening && !stopping && !cx.reduce_motion();
     let with_dust = |field, editor| {
         if animate_input {
             state.voice_contours.with_dust(

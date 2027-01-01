@@ -21,7 +21,7 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSGeometry", "NSString", "NSNotification",
     "NSDistributedNotificationCenter"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "std", "NSAccessibility", "NSAccessibilityProtocols", "NSApplication", "NSBox", "NSButton", "NSButtonCell",
+    "std", "NSAccessibilityProtocols", "NSApplication", "NSBox", "NSButton", "NSButtonCell",
     "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSImage", "NSImageView",
     "NSMenu", "NSMenuItem", "NSParagraphStyle", "NSPasteboard", "NSPopUpButton", "NSPopover", "NSResponder",
     "NSScreen", "NSScrollView", "NSSwitch", "NSText", "NSTextField", "NSView",

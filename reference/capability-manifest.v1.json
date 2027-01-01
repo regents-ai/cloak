@@ -1110,11 +1110,11 @@
           "desktop/helpers/macos-dictate/cloak-dictate.swift",
           "desktop/scripts/build_macos_dev.sh"
         ],
-        "liveFilesSha256": "sha256:3eb7c52f090c298a37e8d830bbe29bac5b755cda03370647592102f4e78cd9c9",
+        "liveFilesSha256": "sha256:49eaef91ef04652864c6b7f13588d4dcc70728cc24b594e6aa0676f945544185",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:3eb7c52f090c298a37e8d830bbe29bac5b755cda03370647592102f4e78cd9c9",
+            "expectedFilesSha256": "sha256:49eaef91ef04652864c6b7f13588d4dcc70728cc24b594e6aa0676f945544185",
             "command": null,
             "suite": null,
             "configuration": null,
