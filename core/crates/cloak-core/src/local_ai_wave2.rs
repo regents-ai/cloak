@@ -622,7 +622,19 @@ pub async fn qualify_speculative_loopback(base_url: &str, target_model: &str, dr
 // Agent-Drivable Local AI MCP Tool Definitions & Dispatcher (#6–#11 + 2-Matrix)
 pub fn local_ai_mcp_tool_definitions() -> Vec<Value> {
     vec![
-        json!({"name": "cloak_models_matrix", "description": "Query Cloak's Recommended (subset) and Allowed model matrices right-sized for a machine's OS, RAM, VRAM, GPU backend, chip tier, and free disk space.", "inputSchema": {"type": "object", "properties": {"platform": {"type": "string"}, "ramGib": {"type": "integer"}, "vramGib": {"type": "integer"}, "backend": {"type": "string"}, "chipTier": {"type": "integer"}, "freeDiskGib": {"type": "integer"}}}}),
+        json!({
+            "name": "cloak_models_matrix",
+            "description": "Compare allowed and recommended local models, including coding models. \
+                Find which fit this machine's OS, RAM, VRAM, GPU backend, chip tier and free disk space.",
+            "inputSchema": {"type": "object", "properties": {
+                "platform": {"type": "string"},
+                "ramGib": {"type": "integer"},
+                "vramGib": {"type": "integer"},
+                "backend": {"type": "string"},
+                "chipTier": {"type": "integer"},
+                "freeDiskGib": {"type": "integer"}
+            }}
+        }),
         json!({"name": "cloak_models_adopt_scan", "description": "Scan Ollama, LM Studio, Hugging Face cache, and Jan for zero-copy adoptable local weights (no duplicate bytes).", "inputSchema": {"type": "object", "properties": {"adoptPath": {"type": "string"}}}}),
         json!({"name": "cloak_sessions_import_scrub", "description": "Import and Privacy-Shield-scrub local coding sessions from Claude Code, Codex, Hermes, OpenCode, and Pi.", "inputSchema": {"type": "object", "properties": {"sources": {"type": "array", "items": {"type": "string"}}, "maxSessions": {"type": "integer"}}}}),
         json!({"name": "cloak_kv_cache_inspect", "description": "Inspect Cloak's encrypted KV cache status and optionally diagnose prompt-cache prefix breaks.", "inputSchema": {"type": "object", "properties": {"prevRequest": {"type": "object"}, "currRequest": {"type": "object"}, "usage": {"type": "object"}}}}),

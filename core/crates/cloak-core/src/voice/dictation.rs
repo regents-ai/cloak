@@ -81,15 +81,25 @@ pub fn tinyasr_language(tag: &str) -> Option<&'static str> {
         .find(|lang| lang.eq_ignore_ascii_case(code))
 }
 
-pub fn compose_dictated_draft(initial_prefix: &str, transcript: &str) -> String {
-    let cleaned = transcript.trim();
-    if cleaned.is_empty() {
-        initial_prefix.to_owned()
-    } else if initial_prefix.is_empty() || initial_prefix.ends_with(char::is_whitespace) {
-        format!("{initial_prefix}{cleaned}")
-    } else {
-        format!("{initial_prefix} {cleaned}")
-    }
+pub const DICTATION_PUNCTUATION: &[char] = &[
+    ',', '.', ';', ':', '?', '!', '，', '。', '、', '！', '？', '；', '：',
+];
+
+pub fn compose_dictated_draft(prefix: &str, transcript: &str) -> String {
+    let text = transcript.trim();
+    let unspaced = |c: char| {
+        matches!(c, '、' | '。' | '，' | '！' | '？' |
+        '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
+    };
+    let join = prefix.is_empty()
+        || text.is_empty()
+        || prefix.ends_with(char::is_whitespace)
+        || prefix.ends_with(['(', '[', '{', '“', '‘'])
+        || text.starts_with(DICTATION_PUNCTUATION)
+        || text.starts_with([')', ']', '}'])
+        || prefix.ends_with(unspaced) && text.starts_with(unspaced);
+    let space = if join { "" } else { " " };
+    format!("{prefix}{space}{text}")
 }
 
 #[derive(Clone, Default)]
@@ -127,6 +137,23 @@ impl DictationDraft {
             input_level: (!native).then_some(0),
             ..Default::default()
         }
+    }
+
+    pub fn with_edits(&self, prefix: &str, tail: &str) -> String {
+        // Drop only the recognizer's full stop or matching mark. The typed tail belongs to the user.
+        let text = self.text.trim();
+        let text = match tail.chars().next() {
+            Some(mark) if DICTATION_PUNCTUATION.contains(&mark) => {
+                text.strip_suffix(['.', '。', mark]).unwrap_or(text)
+            }
+            Some(' ') if tail.trim_start_matches(' ').starts_with(char::is_lowercase) => {
+                text.strip_suffix('.').unwrap_or(text)
+            }
+            _ => text,
+        };
+        let mut draft = compose_dictated_draft(prefix, text);
+        draft.push_str(tail);
+        draft
     }
 
     pub fn has_final(&self) -> bool {
@@ -186,17 +213,19 @@ impl DictationDraft {
         };
 
         // Apple can produce punctuation for silence. Never interrupt real words with it.
-        if live && (!part.contains(char::is_alphanumeric) || part.contains('\u{fffd}')) {
+        if (live && (!part.contains(char::is_alphanumeric) || part.contains('\u{fffd}')))
+            || (self.committed == 0 && matches!(part, "." | "。"))
+        {
             return Some(false);
         }
         let prefix = &self.text[..self.committed];
-        let combined = if live
-            && !incremental
+        let combined = if !incremental
             && prefix.contains(' ')
-            && part
-                .strip_prefix(prefix)
-                .is_some_and(|s| s.is_empty() || s.starts_with(char::is_whitespace))
-        {
+            && part.strip_prefix(prefix).is_some_and(|s| {
+                (live && s.is_empty())
+                    || (s.starts_with(char::is_whitespace)
+                        && (live || !prefix.ends_with(['.', '?', '!'])))
+            }) {
             if part == prefix && !self.partial {
                 return Some(false);
             }

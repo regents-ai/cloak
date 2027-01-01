@@ -7,6 +7,23 @@ pub mod recognition;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub mod guide;
+
+/// A recognizer may join a choice and a subsequent stop into one final utterance.
+/// Require a complete command, so a question about stopping is still a question.
+pub fn ends_voice_call(transcript: &str, words: &str) -> bool {
+    let stop = |s: &str| matches!(s, "stop listening" | "end voice" | "deja de escuchar");
+    if stop(words) {
+        return true;
+    }
+    let breaks = [',', '.', '!', '?', ';', '…', '—', '\n'];
+    let text = transcript.trim_end_matches(|c: char| c.is_whitespace() || breaks.contains(&c));
+    text.rsplit_once(breaks).is_some_and(|(_, clause)| {
+        let tail = clause.trim_start();
+        !tail.starts_with(['"', '“', '‘', '\'']) && stop(&speech_words(tail, false))
+    })
+}
+
 /// Continue waiting for a correction only when speech returns after a final transcript.
 #[derive(Clone, Default)]
 pub struct SpeechPause {

@@ -126,6 +126,7 @@ pub trait ContextBackend: Send + Sync {
         Err((501, "peer_bridge_unavailable", format!("Cloak Peer Bridge MCP tool '{name}' is not attached to this backend.")))
     }
     fn granted_scopes(&self, _app: Uuid) -> Option<Vec<ContextPermissionScope>> { None }
+    fn pending_scopes(&self, _app: Uuid) -> Vec<ContextPermissionScope> { Vec::new() }
     fn wallet_access_epoch(&self) -> Option<(u64, u64)> { None }
     fn on_wallet_proposal(&self) {}
     fn supports_assignments(&self) -> bool { false }
@@ -266,12 +267,12 @@ fn int_prop(min: u64, max: Option<u64>) -> Value {
 fn core_mcp_tools() -> Vec<Value> {
     vec![
         mcp_tool_def("cloak_get_profile", "Read approved categories from the user's local Portable AI Profile.", json!({}), &[], false),
-        mcp_tool_def("cloak_search_library", "Search approved local Library files on this PC.",
+        mcp_tool_def("cloak_search_library", "Search approved local files and documents in the Library.",
             props_map(&["query"], &[("limit", int_prop(1, Some(20)))]), &["query"], false),
         mcp_tool_def("cloak_get_memory", "Read local USER.md and MEMORY.md notes.", json!({}), &[], false),
-        mcp_tool_def("cloak_get_projects", "Read saved local Cloak project profiles.", json!({}), &[], false),
+        mcp_tool_def("cloak_get_projects", "List the Cloak project profiles saved on this device.", json!({}), &[], false),
         mcp_tool_def("cloak_write_draft",
-            "Write a new non-overwriting Markdown draft into Private Inbox or an approved output Library folder (secrets are blocked).",
+            "Save a new Markdown draft or report to Private Inbox or an approved folder. No overwrites or secrets.",
             props_map(&["title", "content", "folderPath"], &[("destination", enum_prop(&["inbox", "folder"]))]),
             &["title", "content"], false),
     ]
@@ -326,6 +327,20 @@ fn local_only_mcp_tools() -> Vec<Value> {
                     ("safeNonce", int_prop(0, None)), ("safeOperation", json!({"type": "integer", "enum": [0, 1]})),
                     ("tokenDecimals", int_prop(0, Some(18)))]),
             &["kind", "targetAddress"], false),
+    ]
+}
+
+fn compact_tools() -> [Value; 4] {
+    [
+        discovery::tool_definition(),
+        mcp_tool_def(
+            "cloak_use_integration",
+            "Run a read marked compactRead by cloak_find_integrations. Pass its exact name and arguments. Permissions still apply.",
+            json!({"name":{"type":"string"},"arguments":{"type":"object"}}),
+            &["name","arguments"], true,
+        ),
+        crate::delegate_mcp::assignment::tool_definition(),
+        crate::delegate_mcp::tool_definition(),
     ]
 }
 
@@ -420,7 +435,7 @@ pub(crate) fn domain_required_scopes(name: &str, args: &Value, is_remote: bool) 
         "cloak_search_library" | "cloak_swarm_dedupe_scan" => &[S::ReadLibraryFiles],
         "cloak_assign" if matches!(action, Some("status" | "pause" | "step" | "resume" | "redirect" | "stop")) => &[],
         "cloak_delegate" | "cloak_assign" if args.get("target").and_then(Value::as_str)
-            .is_some_and(|t| matches!(t, "cloud" | "waterfall")) => &[S::DelegateCloud],
+            .is_some_and(|t| matches!(t.trim(), "cloud" | "waterfall")) => &[S::DelegateCloud],
         "cloak_delegate" | "cloak_assign" => &[S::DelegateLocal],
         starfish::TOOL => &[S::DraftStarfishTx],
         tacit_pay::CHECK => &[S::CheckTacitPay],
@@ -759,17 +774,37 @@ pub async fn handle_mcp_jsonrpc_scoped(
     backend: &Arc<dyn ContextBackend>, app_id: Uuid, app_name: &str, body: &[u8],
     allowed_tools: Option<&[String]>, redact_secrets_on_response: bool,
 ) -> (Response, usize) {
+    mcp_reply(backend, app_id, app_name, body, allowed_tools, redact_secrets_on_response, false).await
+}
+
+pub(super) async fn mcp_reply(
+    backend: &Arc<dyn ContextBackend>, app_id: Uuid, app_name: &str, body: &[u8],
+    allowed_tools: Option<&[String]>, redact_secrets_on_response: bool, compact: bool,
+) -> (Response, usize) {
+    let compact = compact && allowed_tools.is_none();
     let Ok(req) = serde_json::from_slice::<Value>(body) else { return (rpc_err(Value::Null, -32700, "Parse error", None), 0); };
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     match method {
-        "initialize" => (rpc_ok(id, json!({
-            "protocolVersion": "2025-03-26",
-            "serverInfo": {"name": "regents-cloak-context", "version": "0.9.7"},
-            "capabilities": {"tools": {}}
-        })), 0),
+        "initialize" => {
+            let mut info = json!({
+                "protocolVersion": "2025-03-26",
+                "serverInfo": {"name": "regents-cloak-context", "version": "0.9.7"},
+                "capabilities": {"tools": {}}
+            });
+            if allowed_tools.is_none() {
+                info["instructions"] = json!(if compact {
+                    concat!("Search with cloak_find_integrations. Call cloak_use_integration for compactRead results. ",
+                        "For other tools reconnect without --compact or ?compact=1.")
+                } else {
+                    "Find tools by purpose with cloak_find_integrations. Search an exact tool name to see inputs and permissions."
+                });
+            }
+            (rpc_ok(id, info), 0)
+        }
         "notifications/initialized" => (StatusCode::ACCEPTED.into_response(), 0),
         "ping" => (rpc_ok(id, json!({})), 0),
+        "tools/list" if compact => (rpc_ok(id, json!({"tools": compact_tools()})), 0),
         "tools/list" => {
             let all_tools = context_mcp_tools(allowed_tools.is_none());
             let tools: Vec<Value> = match allowed_tools {
@@ -799,10 +834,28 @@ pub async fn handle_mcp_jsonrpc_scoped(
                 return (rpc_err(id, -32602, "Use each Starfish field exactly once.",
                     Some(json!({"code": "invalid_starfish_proposal"}))), 0);
             }
-            let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-            match dispatch_mcp_tool_call(backend, app_id, app_name, name, &args, allowed_tools.is_some()).await {
+            let args = &params["arguments"];
+            // Resolve compact reads before ordinary dispatch so grants, cancellation and audit use the real tool.
+            let (name, args) = if compact && name == "cloak_use_integration" {
+                let target = args["name"].as_str().unwrap_or("");
+                let input = &args["arguments"];
+                if !input.is_object() || !discovery::compact_read(target, input) {
+                    return (rpc_err(id, -32602, "Use an available compact read and a JSON arguments object.",
+                        Some(json!({"code":"unsupported_compact_read"}))), 0);
+                }
+                (target, input)
+            } else {
+                (name, args)
+            };
+            match dispatch_mcp_tool_call(backend, app_id, app_name, name, args, allowed_tools.is_some()).await {
                 Ok(None) => (rpc_err(id, -32601, format!("Unknown tool '{name}'"), None), 0),
-                Ok(Some(data)) => {
+                Ok(Some(mut data)) => {
+                    if compact && name == "cloak_find_integrations" && let Some(actions) = data["actions"].as_array_mut() {
+                        for action in actions {
+                            let tool = action["name"].as_str().unwrap_or("");
+                            action["compactRead"] = json!(discovery::compact_read(tool, &args["arguments"]));
+                        }
+                    }
                     let (data, redacted) = if redact_secrets_on_response {
                         match redact_remote_mcp_value(data) {
                             Ok(pair) => pair,

@@ -457,7 +457,10 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
             use JobState::*;
             let job_id = job.job_id;
             let stop_op = match job.op_id.as_str() {
-                AGENT_TURN_OP_ID | ASSIGNMENT_OP_ID if job.state == Running => {
+                AGENT_TURN_OP_ID | ASSIGNMENT_OP_ID
+                    if job.state == Running
+                        || (job.op_id == ASSIGNMENT_OP_ID && job.state == AwaitingApproval) =>
+                {
                     agent_run(&job).map(|(_, run_generation)| AgentHomeOp::StopAgentTurn {
                         job_id,
                         run_generation,
@@ -1078,7 +1081,10 @@ impl WorkspaceWindow {
         let (active, jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|job| {
             matches!(
                 job.state,
-                JobState::Queued | JobState::Running | JobState::StopRequested
+                JobState::Queued
+                    | JobState::Running
+                    | JobState::AwaitingApproval
+                    | JobState::StopRequested
             )
         });
         let active_rows = self.job_journal_rows(&active, can_mut, mode, cx);
@@ -1233,6 +1239,7 @@ impl WorkspaceWindow {
             .map(|job| {
                 let mut label = job.state.label();
                 if job.op_id == ASSIGNMENT_OP_ID
+                    && job.state != JobState::AwaitingApproval
                     && let Some(AgentHomeOp::StopAgentTurn {
                         job_id,
                         run_generation,

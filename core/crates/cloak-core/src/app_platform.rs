@@ -509,7 +509,7 @@ pub fn swarm_mcp_tool_definitions() -> Vec<Value> {
         S::no_args(
             "cloak_swarm_status",
             "Read-only status of Cloak OpenFace & ModelTorrent Swarm: \
-             verified local bundles, active transfers, seeding policy preset, and sandbox posture.",
+             local model installs, verified bundles, active downloads and transfers, seeding policy and sandbox posture.",
         ),
         S::strict(
             "cloak_swarm_inspect_sha256",
@@ -519,7 +519,7 @@ pub fn swarm_mcp_tool_definitions() -> Vec<Value> {
         ),
         S::strict(
             "cloak_swarm_propose_download",
-            "Create a pending owner-review proposal in Cloak's Proposals inbox to download \
+            "Propose a download under Local → Swarm → Agent Download Proposals for \
              a verified OpenFace model or quant (never downloads without owner approval).",
             &[
                 P::str("repoId", "OpenFace repository org/name (e.g. Qwen/Qwen3-8B-GGUF)."),
@@ -528,7 +528,7 @@ pub fn swarm_mcp_tool_definitions() -> Vec<Value> {
                     "includePatterns",
                     Some("Optional selective quant patterns (e.g. [\"*Q4_K_M*.gguf\"])."),
                 ),
-                P::str("rationale", "Short reason shown to the owner in Cloak's Proposals inbox."),
+                P::str("rationale", "Short reason shown in Agent Download Proposals."),
             ],
             &["repoId"],
         ),

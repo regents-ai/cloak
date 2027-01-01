@@ -1,19 +1,17 @@
-//! Native GPUI `Money → Coinbase for Agents` (Device Login & Agent Guardrails) workspace.
-//!
-//! Guides users top-to-bottom: install `@coinbase/coinbase-cli`, sign in via interactive terminal
-//! Device Login (`coinbase env live --login`), inspect live Spot balances & `agent-controls` spend
-//! limits, and review/approve agent-proposed Spot orders or x402 payments with OS owner presence.
+//! Coinbase in Money. Show the next setup action for the selected profile.
+//! Keep account details separate from balances, limits and pending approvals.
 
 use chrono::Utc;
 use cloak_core::coinbase_cli::{
-    COINBASE_CONNECTIONS_URL, COINBASE_DEFAULT_ENV, COINBASE_DOCS_URL, COINBASE_INSTALL_CMD,
-    CoinbaseAuthState, CoinbaseProposalStatus, CoinbaseWorkspaceSnapshot, device_login_command,
+    COINBASE_CONNECTIONS_URL, COINBASE_DOCS_URL, COINBASE_INSTALL_CMD, CoinbaseAuthState,
+    CoinbaseProposalStatus, CoinbaseWorkspaceSnapshot,
 };
 use cloak_desktop_service::domains::coinbase::CoinbaseJob;
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::PrivateFundsRailId;
 use cloak_ui_kit::{
-    BreakUiMode, Btn, FormPageBuilder, Format, NoticeTone, Row, StatusPill, UiSurface,
+    BreakUiMode, Btn, FormPageBuilder, Format, LucideIcon, NoticeTone, Row, StatusPill, UiSurface,
 };
+use gpui_kit::component::Disableable as _;
 use gpui_kit::*;
 
 use crate::workspace::WorkspaceWindow;
@@ -29,7 +27,8 @@ pub(super) struct CoinbasePanelState {
     pub snapshot_requested: bool,
     pub status_seq: Option<u64>,
     pub action_seq: Option<u64>,
-    pub last_checked: Option<String>,
+    syncing: bool,
+    details_open: bool,
     pub last_notice: Option<String>,
     pub last_error: Option<String>,
 }
@@ -41,6 +40,7 @@ impl CoinbasePanelState {
 
     pub(super) fn teardown(&mut self, hard: bool) {
         self.cancel_in_flight();
+        self.details_open = false;
         if hard {
             *self = Self::default();
         } else {
@@ -82,19 +82,6 @@ pub(super) fn coinbase_balance_rows(st: &State, hidden: bool) -> Vec<PrivateList
     rows
 }
 
-fn auth_badge(st: &CoinbaseAuthState) -> (&'static str, NoticeTone) {
-    match st {
-        CoinbaseAuthState::DeviceLoginActive { .. } => ("Device Login", NoticeTone::LiveGreen),
-        CoinbaseAuthState::CdpKeyActive { .. } => ("API Key", NoticeTone::InfoBlue),
-        CoinbaseAuthState::NotSignedIn => ("Sign in needed", NoticeTone::SecurityOrange),
-        CoinbaseAuthState::DeviceLoginInterrupted { .. } => {
-            ("Reconnect", NoticeTone::SecurityOrange)
-        }
-        CoinbaseAuthState::NotInstalled => ("Not installed", NoticeTone::Neutral),
-        CoinbaseAuthState::Error { .. } => ("Status error", NoticeTone::ErrorRed),
-    }
-}
-
 fn proposal_badge(st: CoinbaseProposalStatus) -> (&'static str, NoticeTone) {
     match st {
         CoinbaseProposalStatus::PendingOwnerApproval => {
@@ -109,13 +96,9 @@ fn proposal_badge(st: CoinbaseProposalStatus) -> (&'static str, NoticeTone) {
 }
 
 impl WorkspaceWindow {
-    pub(super) fn coinbase_job(
-        &self,
-        job: CoinbaseJob,
-        user_initiated: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn coinbase_job(&self, job: CoinbaseJob, cx: &mut Context<Self>) {
         let is_refresh = matches!(job, CoinbaseJob::Refresh { .. });
+        let changing_profile = matches!(job, CoinbaseJob::SetEnv(_));
         let require_online = matches!(
             job,
             CoinbaseJob::Refresh { fetch_live: true }
@@ -135,9 +118,8 @@ impl WorkspaceWindow {
             *slot(c) = Some(seq);
             c.snapshot_requested |= is_refresh;
             c.last_error = None;
-            if user_initiated && is_refresh {
-                c.last_notice = Some("Checking Coinbase CLI status…".into());
-            }
+            c.syncing = matches!(job, CoinbaseJob::Refresh { fetch_live: true });
+            c.last_notice = None;
             (seq, s.wallet_read_scope())
         });
         cx.notify();
@@ -152,7 +134,6 @@ impl WorkspaceWindow {
                         !n.locked && n.service_generation == sgen && n.policy_epoch == epoch
                     })
                 };
-                let checked = Utc::now().format("%H:%M:%S UTC").to_string();
                 this.pf_update(cx, |s| {
                     let c = &mut s.coinbase;
                     if s.ui_generation != ui || *slot(c) != Some(seq) {
@@ -168,28 +149,10 @@ impl WorkspaceWindow {
                             c.last_error = Some(clean(&e.to_string()));
                         }
                         Ok(out) => {
-                            c.last_checked = Some(checked.clone());
                             c.snapshot_requested = true;
-                            if let Some(err) = out.snapshot.live_error.clone() {
-                                c.last_error = Some(clean(&err));
-                                c.last_notice = out.notice.map(|n| clean(&n));
-                            } else if let Some(msg) = out.notice {
-                                c.last_error = None;
-                                c.last_notice = Some(clean(&msg));
-                            } else if user_initiated {
-                                c.last_error = None;
-                                let summary = if out.snapshot.live_fetched {
-                                    format!(
-                                        "Synced {} Spot balances at {checked}.",
-                                        out.snapshot.balances.len()
-                                    )
-                                } else {
-                                    format!(
-                                        "Checked Coinbase CLI ({}) at {checked}.",
-                                        out.snapshot.auth_state.short_label()
-                                    )
-                                };
-                                c.last_notice = Some(summary);
+                            c.last_error = out.snapshot.live_error.as_deref().map(clean);
+                            if !changing_profile {
+                                c.last_notice = out.notice.as_deref().map(clean);
                             }
                             c.snapshot = Some(out.snapshot);
                         }
@@ -214,7 +177,7 @@ impl WorkspaceWindow {
             label,
             kind,
             disabled,
-            cx.listener(move |w, _, _, cx| w.coinbase_job(job.clone(), true, cx)),
+            cx.listener(move |w, _, _, cx| w.coinbase_job(job.clone(), cx)),
         )
     }
 
@@ -228,8 +191,8 @@ impl WorkspaceWindow {
         let mode = self.break_ui_mode(cx);
         let preview = mode != BreakUiMode::Normal;
         let locked = sess.private_locked();
-        let busy = c.action_seq.is_some() || locked || preview;
         let refreshing = c.status_seq.is_some();
+        let busy = c.action_seq.is_some() || refreshing || locked || preview;
 
         if !locked && !preview && !c.snapshot_requested && !refreshing {
             defer_pf(cx, |this, cx| {
@@ -239,296 +202,250 @@ impl WorkspaceWindow {
                         && s.coinbase.status_seq.is_none()
                 });
                 if need {
-                    this.coinbase_job(CoinbaseJob::Refresh { fetch_live: false }, false, cx);
+                    this.coinbase_job(CoinbaseJob::Refresh { fetch_live: false }, cx);
                 }
             });
         }
-
-        let snap = c.snapshot.as_ref();
-        let env_name = snap
-            .map(|s| s.env_name.as_str())
-            .unwrap_or(COINBASE_DEFAULT_ENV);
-        let login_cmd = snap
-            .map(|s| s.login_command.clone())
-            .unwrap_or_else(|| device_login_command(env_name));
-        let cli_installed = snap.is_some_and(|s| s.cli_installed);
-        let authed = snap.is_some_and(|s| s.auth_state.is_authenticated());
-        let checked_suffix = c
-            .last_checked
-            .as_deref()
-            .map(|t| format!(" · Last checked {t}"))
-            .unwrap_or_default();
-
-        let (hdr_badge, hdr_tone, hdr_sub) = if let Some(s) = snap {
-            let (lbl, tone) = auth_badge(&s.auth_state);
-            let detail = match &s.auth_state {
-                CoinbaseAuthState::DeviceLoginActive {
-                    account,
-                    expires_at,
-                    ..
-                } => {
-                    let mut parts = vec![format!("Signed in via Device Login on `{}`", s.env_name)];
-                    if let Some(a) = account.as_deref() {
-                        parts.push(clean(a));
-                    }
-                    if let Some(exp) = expires_at.as_deref() {
-                        parts.push(format!("expires {}", clean(exp)));
-                    }
-                    parts.join(" · ")
-                }
-                CoinbaseAuthState::CdpKeyActive { key_id_masked } => {
-                    format!(
-                        "Using CDP API key ({}) on `{}`.",
-                        clean(key_id_masked),
-                        s.env_name
-                    )
-                }
-                CoinbaseAuthState::NotSignedIn => format!(
-                    "CLI ready ({}) — run `{}` in Terminal to sign in.",
-                    s.cli_version.as_deref().unwrap_or("installed"),
-                    s.login_command
-                ),
-                CoinbaseAuthState::DeviceLoginInterrupted { state, recovery } => {
-                    let rec = recovery
-                        .as_deref()
-                        .map(clean)
-                        .unwrap_or_else(|| format!("Run `{}` in Terminal.", s.login_command));
-                    format!("Session {state}: {rec}")
-                }
-                CoinbaseAuthState::NotInstalled => {
-                    "Install `@coinbase/coinbase-cli` below to enable Device Login.".into()
-                }
-                CoinbaseAuthState::Error { message } => clean(message),
-            };
-            (lbl, tone, format!("{detail}{checked_suffix}"))
-        } else if refreshing {
-            (
-                "Checking",
-                NoticeTone::InfoBlue,
-                "Checking local Coinbase CLI installation and Device Login state…".into(),
-            )
-        } else {
-            (
-                "Not checked",
-                NoticeTone::Neutral,
-                "Check Coinbase CLI installation and Device Login status.".into(),
-            )
-        };
-
-        let check_btn = self.cb_btn(
-            "cb-check-status",
-            Format::pick(refreshing, "Checking…", "Check Status"),
-            Btn::Ghost,
-            busy || refreshing,
-            CoinbaseJob::Refresh { fetch_live: false },
-            cx,
-        );
-        let sync_btn = self.cb_btn(
-            "cb-sync-live",
-            Format::pick(refreshing, "Syncing…", "Sync Balances"),
-            Btn::Primary,
-            busy || refreshing || !authed || !policy.network_allowed,
-            CoinbaseJob::Refresh { fetch_live: true },
-            cx,
-        );
 
         let mut pg = FormPageBuilder::new("coinbase-panel").gap(12.);
         if let Some(err) = &c.last_error {
             pg = pg.banner(
                 NoticeTone::ErrorRed,
-                "Coinbase CLI",
+                "Coinbase",
                 Some(err.clone().into()),
                 cx,
             );
         } else if let Some(note) = &c.last_notice {
-            pg = pg.banner(
-                NoticeTone::InfoBlue,
-                "Coinbase CLI",
-                Some(note.clone().into()),
+            pg = pg.standalone(UiSurface::quiet(note.clone(), cx), cx);
+        }
+
+        let check = |cx: &Context<Self>| {
+            self.cb_btn(
+                "cb-check-status",
+                Format::pick(refreshing, "Checking…", "Check again"),
+                Btn::Ghost,
+                busy,
+                CoinbaseJob::Refresh { fetch_live: false },
+                cx,
+            )
+        };
+        let Some(account) = c.snapshot.as_ref() else {
+            let status = if locked {
+                "Locked"
+            } else if preview {
+                "Coinbase preview"
+            } else if c.last_error.is_some() {
+                "Couldn’t check Coinbase"
+            } else {
+                "Checking Coinbase…"
+            };
+            return pg
+                .bare_section("coinbase-status-group", cx)
+                .row(Row::custom(status, None, check(cx), cx))
+                .finish(cx);
+        };
+
+        let authed = account.auth_state.is_authenticated();
+        let check_failed = matches!(account.auth_state, CoinbaseAuthState::Error { .. });
+        let profile = account.env_name.as_str();
+        let profiles = UiSurface::row_wrap().children(["live", "live-cloak"].map(|name| {
+            let id = format!("cb-env-{name}");
+            let select = cx.listener(move |w: &mut Self, _: &ClickEvent, _, cx| {
+                w.coinbase_job(CoinbaseJob::SetEnv(name.into()), cx)
+            });
+            if name == profile {
+                Btn::icon_choice(id, LucideIcon::Check, name, true, select)
+            } else {
+                Btn::choice(id, name, false, select)
+            }
+            .disabled(busy)
+        }));
+        let title = match profile {
+            "live" | "live-cloak" => "Profile".to_owned(),
+            _ => format!("Profile · {profile}"),
+        };
+        let status = match &account.auth_state {
+            CoinbaseAuthState::CdpKeyActive { .. } => "API key configured",
+            CoinbaseAuthState::DeviceLoginActive { .. } => "Signed in",
+            CoinbaseAuthState::NotInstalled => "Cloak can’t find the Coinbase CLI.",
+            CoinbaseAuthState::NotSignedIn => "Signed out",
+            CoinbaseAuthState::DeviceLoginInterrupted { .. } => "Sign-in interrupted",
+            CoinbaseAuthState::Error { .. } => "Couldn’t check this profile",
+        };
+        pg = pg
+            .bare_section("coinbase-status-group", cx)
+            .row(Row::custom(
+                title,
+                (!authed).then(|| status.into()),
+                profiles,
+                cx,
+            ));
+
+        if authed {
+            let sync = self.cb_btn(
+                "cb-sync-live",
+                Format::pick(refreshing && c.syncing, "Syncing…", "Sync balances"),
+                Btn::Primary,
+                busy || !policy.network_allowed,
+                CoinbaseJob::Refresh { fetch_live: true },
+                cx,
+            );
+            let detail = account
+                .live_fetched
+                .then(|| format!("Updated {}", account.checked_at.format("%H:%M UTC")).into());
+            pg = pg.row(Row::custom(status, detail, sync, cx));
+        } else if check_failed {
+            pg = pg.row(Row::custom(
+                "Check the CLI in Terminal",
+                None,
+                check(cx),
+                cx,
+            ));
+        } else if policy.network_allowed {
+            let install = matches!(account.auth_state, CoinbaseAuthState::NotInstalled);
+            let (id, label, command) = if install {
+                (
+                    "cb-copy-install",
+                    "Install in Terminal if needed",
+                    COINBASE_INSTALL_CMD,
+                )
+            } else {
+                (
+                    "cb-copy-login",
+                    "Sign in from Terminal",
+                    account.login_command.as_str(),
+                )
+            };
+            let value = command.to_owned();
+            let copy = Btn::of(
+                id,
+                "Copy command",
+                Btn::Primary,
+                busy,
+                cx.listener(move |w, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                    w.pf_update(cx, |s| {
+                        s.coinbase.last_error = None;
+                        s.coinbase.last_notice =
+                            Some("Copied. Run in Terminal, then check again.".into());
+                    });
+                }),
+            );
+            pg = pg.selectable(
+                "cb-setup-command",
+                label,
+                command,
+                true,
+                Btn::pair(check(cx), copy),
                 cx,
             );
         }
 
-        pg = pg.bare_section("coinbase-status-group", cx).sub(
-            "Coinbase for Agents · Device Login",
-            hdr_sub,
-            UiSurface::row_wrap()
-                .child(StatusPill::label(hdr_badge, hdr_tone, cx))
-                .child(check_btn)
-                .child(sync_btn),
+        let open = c.details_open;
+        let details = Btn::v_ghost(
+            "cb-details",
+            Format::pick(open, "Hide details", "Connection details"),
+            |this: &mut Self, cx| this.pf_update(cx, |s| s.coinbase.details_open ^= true),
             cx,
-        );
-
-        // Checklist: Step 1 (Install CLI) -> Step 2 (Terminal Device Login & Env) -> Step 3 (Session)
-        let copy_install = Btn::of(
-            "cb-copy-install",
-            "Copy Install",
-            Btn::Ghost,
-            locked,
-            cx.listener(|w, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(COINBASE_INSTALL_CMD.into()));
-                w.pf_update(cx, |s| {
-                    s.coinbase.last_error = None;
-                    s.coinbase.last_notice =
-                        Some("Copied `npm install -g @coinbase/coinbase-cli` to clipboard.".into());
-                });
-            }),
-        );
-        let cmd_for_copy = login_cmd.clone();
-        let copy_login = Btn::of(
-            "cb-copy-login",
-            "Copy Login Command",
-            if cli_installed && !authed {
-                Btn::Primary
-            } else {
-                Btn::Ghost
-            },
-            locked,
-            cx.listener(move |w, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(cmd_for_copy.clone()));
-                w.pf_update(cx, |s| {
-                    s.coinbase.last_error = None;
-                    s.coinbase.last_notice = Some(format!(
-                        "Copied `{}` — paste it in your Terminal to complete Device Login.",
-                        cmd_for_copy
-                    ));
-                });
-            }),
-        );
-        let env_live_btn = self.cb_btn(
-            "cb-env-live",
-            "live",
-            if env_name == "live" {
-                Btn::Primary
-            } else {
-                Btn::Ghost
-            },
-            busy || env_name == "live",
-            CoinbaseJob::SetEnv("live".into()),
-            cx,
-        );
-        let env_cloak_btn = self.cb_btn(
-            "cb-env-live-cloak",
-            "live-cloak",
-            if env_name == "live-cloak" {
-                Btn::Primary
-            } else {
-                Btn::Ghost
-            },
-            busy || env_name == "live-cloak",
-            CoinbaseJob::SetEnv("live-cloak".into()),
-            cx,
-        );
-        let conns_btn = Self::external_link(
-            "cb-open-connections",
-            "Coinbase Connections",
-            COINBASE_CONNECTIONS_URL,
-            false,
-            cx,
-        );
-        let docs_btn =
-            Self::external_link("cb-open-docs", "CDP Docs", COINBASE_DOCS_URL, false, cx);
-
-        let cb_steps = [
-            ("1. Install CLI", if cli_installed { 2u8 } else { 1 }),
-            (
-                "2. Device Login",
-                if authed {
-                    2
-                } else if cli_installed {
-                    1
-                } else {
-                    0
-                },
-            ),
-            ("3. Session Ready", if authed { 2 } else { 0 }),
-        ];
-        let mut setup_rows = vec![
-            UiSurface::padded(UiSurface::step_progress("cb-setup-steps", &cb_steps, cx))
-                .into_any_element(),
-            Row::kv_sub(
-                "Custodial Account Disclosure",
-                "Coinbase is a custodial KYC exchange account reached over direct HTTPS in \
-                 Normal Web — separate from shielded self-custody rails. Cloak never reads or \
-                 stores Coinbase OAuth tokens or CDP API keys.",
-                "Custodial · HTTPS",
-                cx,
-            ),
-            Row::selectable(
-                "cb-step-install",
-                format!(
-                    "Step 1 · Install Coinbase CLI ({})",
-                    if cli_installed {
-                        snap.and_then(|s| s.cli_version.as_deref())
-                            .unwrap_or("installed")
-                    } else {
-                        "not found"
+        )
+        .aria_expanded(open);
+        pg = pg.row(UiSurface::padded(
+            UiSurface::bar()
+                .justify_between()
+                .child(UiSurface::quiet(
+                    "Coinbase holds your funds. You approve trades and payments.",
+                    cx,
+                ))
+                .child(details),
+        ));
+        if open {
+            let version = account
+                .cli_version
+                .as_deref()
+                .map(|v| format!("Coinbase CLI · {}", clean(v)))
+                .unwrap_or_else(|| "Coinbase CLI".into());
+            let detail = match &account.auth_state {
+                CoinbaseAuthState::DeviceLoginActive {
+                    account,
+                    expires_at,
+                    ..
+                } => {
+                    let mut parts = vec!["Device login".to_owned()];
+                    if let Some(name) = account {
+                        parts.push(mask_if_shielded(&clean(name), st.privacy_shield_hidden));
                     }
+                    if let Some(exp) = expires_at {
+                        parts.push(format!("Expires {}", clean(exp)));
+                    }
+                    parts.join(" · ")
+                }
+                CoinbaseAuthState::DeviceLoginInterrupted { state, recovery } => recovery
+                    .as_deref()
+                    .map(clean)
+                    .unwrap_or_else(|| clean(state)),
+                CoinbaseAuthState::Error { message } => clean(message),
+                _ => format!("Checked {}", account.checked_at.format("%H:%M:%S UTC")),
+            };
+            let mut help = UiSurface::row_wrap();
+            if authed || (!policy.network_allowed && !check_failed) {
+                help = help.child(check(cx));
+            }
+            for (id, label, url) in [
+                (
+                    "cb-open-connections",
+                    "Coinbase connections",
+                    COINBASE_CONNECTIONS_URL,
                 ),
-                COINBASE_INSTALL_CMD,
-                true,
-                copy_install,
-                cx,
-            ),
-            Row::sub(
-                "CLI Environment",
-                "Use `live` by default, or `live-cloak` if `live` already holds a CDP API key.",
-                UiSurface::row_wrap()
-                    .child(env_live_btn)
-                    .child(env_cloak_btn),
-                cx,
-            ),
-            Row::selectable(
-                "cb-step-login",
-                "Step 2 · Sign In via Device Login (Interactive Terminal)",
-                login_cmd,
-                true,
-                copy_login,
-                cx,
-            ),
-        ];
-
-        let mut session_controls = UiSurface::row_wrap().child(conns_btn).child(docs_btn);
-        if authed {
-            session_controls = session_controls
-                .child(self.cb_btn(
+                ("cb-open-docs", "Developer docs", COINBASE_DOCS_URL),
+            ] {
+                help = help.child(Self::external_link(id, label, url, false, cx));
+            }
+            pg = pg
+                .sub(version, detail, help, cx)
+                .row(
+                    Row::new("Account access")
+                        .subtitle("Coinbase verifies your identity. Cloak uses direct HTTPS. Credentials stay with the CLI.")
+                        .render(cx),
+                )
+                .row(
+                    Row::new("Local agents")
+                        .subtitle("Agents can check balances, preview orders and request trades or payments.")
+                        .render(cx),
+                );
+            if matches!(
+                account.auth_state,
+                CoinbaseAuthState::DeviceLoginActive { .. }
+            ) {
+                let sign_out = self.cb_btn(
                     "cb-logout",
-                    "Sign Out",
+                    "Sign out",
                     Btn::Danger,
                     busy || !policy.network_allowed,
                     CoinbaseJob::Logout {
                         forget_local: false,
                     },
                     cx,
-                ))
-                .child(self.cb_btn(
+                );
+                let forget = self.cb_btn(
                     "cb-forget-local",
-                    "Forget Local",
+                    "Forget local",
                     Btn::Ghost,
                     busy,
                     CoinbaseJob::Logout { forget_local: true },
                     cx,
-                ));
+                );
+                pg = pg.sub(
+                    "Device login",
+                    "Sign out revokes access at Coinbase. Forget local clears this device only.",
+                    Btn::pair(sign_out, forget),
+                    cx,
+                );
+            }
         }
-        setup_rows.push(Row::sub(
-            "Step 3 · Verify & Manage Session",
-            "After approving Device Login in your browser, click Sync Balances above. \
-             Sign Out revokes the grant remotely; Forget Local clears local Keychain state.",
-            session_controls,
-            cx,
-        ));
-        pg = pg.bare_section("coinbase-setup-group", cx).rows(setup_rows);
 
-        // Agent guardrails (`agent-controls`) & local MCP tools disclosure
-        let mut ctrl_rows = vec![Row::kv_sub(
-            "Local Agent MCP Tools (Read + Owner-Approved Proposals)",
-            "Connected coding agents can inspect status, balances, and order previews \
-             (`cloak_coinbase_status`, `cloak_coinbase_balances`, `cloak_coinbase_preview_order`) \
-             or stage trades / x402 payments (`cloak_coinbase_propose_action`) for your approval.",
-            "Local-only MCP",
-            cx,
-        )];
-        if let Some(ctrl) = snap.and_then(|s| s.agent_controls.as_ref()) {
+        // Spend limits and pending approvals stay visible even when details are closed.
+        if let Some(ctrl) = account.agent_controls.as_ref() {
+            let mut ctrl_rows = Vec::new();
             let not_paused = matches!(
                 ctrl.pause_status.to_ascii_lowercase().as_str(),
                 "no" | "none" | "active" | "unpaused" | "false"
@@ -541,14 +458,13 @@ impl WorkspaceWindow {
                     NoticeTone::SecurityOrange,
                 )
             };
-            ctrl_rows.push(Row::sub(
-                "Coinbase Agent Controls",
-                ctrl.pause_message.as_deref().map(clean).unwrap_or_else(|| {
-                    "Server-side Coinbase spend limits enforced on this session.".into()
-                }),
-                StatusPill::label(pause_lbl, pause_tone, cx),
-                cx,
-            ));
+            ctrl_rows.push(
+                Row::new("Agent controls")
+                    .maybe_subtitle(ctrl.pause_message.as_deref().map(|msg| clean(msg).into()))
+                    .status(pause_lbl, pause_tone, cx)
+                    .render(cx)
+                    .into_any_element(),
+            );
             for lim in &ctrl.limits {
                 let used = lim.used_value.as_deref().unwrap_or("0");
                 let rem = lim.remaining_value.as_deref().unwrap_or("—");
@@ -563,18 +479,16 @@ impl WorkspaceWindow {
                     cx,
                 ));
             }
+            pg = pg
+                .bare_section("coinbase-controls-group", cx)
+                .rows(ctrl_rows);
         }
-        pg = pg
-            .bare_section("coinbase-controls-group", cx)
-            .rows(ctrl_rows);
 
         // Pending & recent agent proposals
-        if let Some(s) = snap
-            && !s.proposals.is_empty()
-        {
+        if !account.proposals.is_empty() {
             let now = Utc::now();
             let mut prop_rows = Vec::new();
-            for prop in s.proposals.iter().rev().take(12) {
+            for prop in account.proposals.iter().rev().take(12) {
                 let (badge_lbl, badge_tone) = proposal_badge(prop.status);
                 let mut detail_parts = vec![clean(&prop.action.summary())];
                 if let Some(prev) = prop.preview_summary.as_deref() {
@@ -590,9 +504,9 @@ impl WorkspaceWindow {
                     UiSurface::row_wrap().child(StatusPill::label(badge_lbl, badge_tone, cx));
                 if prop.status == CoinbaseProposalStatus::PendingOwnerApproval {
                     let expired = prop.expires_at <= now;
-                    let drifted = s.policy_epoch > 0
+                    let drifted = account.policy_epoch > 0
                         && prop.policy_epoch > 0
-                        && prop.policy_epoch != s.policy_epoch;
+                        && prop.policy_epoch != account.policy_epoch;
                     let can_exec =
                         !busy && policy.network_allowed && authed && !expired && !drifted;
                     trail = trail

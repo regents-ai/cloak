@@ -289,17 +289,17 @@ pub const PRIVATE_RAIL_SPECS: [PrivateRailSpec; 13] = rail_specs![
     (
         Coinbase,
         "coinbase",
-        "Coinbase CLI (Device Login)",
-        "Coinbase CLI",
+        "Coinbase for Agents",
+        "Coinbase",
         "Custodial · Normal Web",
         AllModesOnly,
         false,
-        "Check Coinbase Spot balances, agent spend limits, and approve agent trades or x402 payments.",
-        "Custodial KYC Coinbase account over direct HTTPS (Normal Web); sign in via Device Login without storing API keys.",
+        "Check balances and review agent requests.",
+        "Coinbase verifies your identity and holds your funds. Cloak connects directly over HTTPS.",
         "Official @coinbase/coinbase-cli Device Login session: read-only Spot balances and \
          agent-controls guardrails, plus owner-approved orders create and x402 pay proposals.",
-        Some("Coinbase Spot Balances & Agent Proposals"),
-        "Sign in with Coinbase CLI Device Login above to view Spot balances"
+        Some("Spot balances"),
+        "No spot balances"
     ),
     (
         NativeSignerDefi,

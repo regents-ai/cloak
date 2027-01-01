@@ -4,6 +4,14 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- In **Money**, the welcome screen is centered. Gallery actions stay visible and Monerium opens without a second tooltip.
+  **Coinbase** shows the next step for the selected profile. Mac users can check balances and spending limits from Cloak opened in Finder.
+- Ask **Quill** what you can do in the current window, then choose by name or position. Quill points to the control and leaves the click to you.
+  Connected agents can search for tools in English or Spanish and see which actions need your approval.
+- On Apple silicon, share a running **Nanocode Offline** model between Terminal and Quill. Start the separately installed engine with
+  `nanocode --model offline`, then approve it in **Local → Models → Engines** and choose **Use in Chat**.
+- Quill keeps typed edits and punctuation as dictation finishes. Choose sounds for new chats, pins and switches in **Settings → Notifications**.
+- Local Qwen chats now follow your selected reasoning limit so there’s time to answer.
 - In **Regents → Predictions**, switch between Coinbase Markets and **Cloak {Predict}** without losing your search. You can browse public Kalshi markets without connecting Coinbase and compare a question with evidence from Chainagent.
 - Choose which chats to match. Set separate limits for your words and model replies, try the H100 example on your device and review paper estimates based on current offers. Predict places no orders.
 

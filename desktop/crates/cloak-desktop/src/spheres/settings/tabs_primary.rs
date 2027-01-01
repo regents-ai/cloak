@@ -1958,6 +1958,14 @@ impl WorkspaceWindow {
             Some(A::Notifications),
         );
         p.info_sw(
+            "interface-sounds",
+            "Sound effects",
+            "New chats, pins and switches.",
+            prefs.play_interface_sounds,
+            dis,
+            |pr, v| pr.play_interface_sounds = v,
+        );
+        p.info_sw(
             "notif-master",
             "Allow Notifications",
             "Master switch for all Cloak desktop banners.",

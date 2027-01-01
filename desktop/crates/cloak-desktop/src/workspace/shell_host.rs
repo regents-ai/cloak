@@ -23,6 +23,20 @@ fn defer_navigation(
 }
 
 impl ShellHost for WeakEntity<WorkspaceWindow> {
+    #[cfg(feature = "pack-regents-network")]
+    fn tab_marker(
+        &self,
+        id: &str,
+        label: &str,
+        group: &'static str,
+        current: bool,
+        cx: &App,
+    ) -> Option<gpui_kit::AnyElement> {
+        self.upgrade()?
+            .read(cx)
+            .voice_ring(id, label, group, true, current, cx)
+    }
+
     #[cfg(feature = "pack-work-markets")]
     fn is_alive(&self) -> bool {
         self.upgrade().is_some()
@@ -205,11 +219,16 @@ impl WorkspaceWindow {
 
     pub(crate) fn toggle_sphere_pin(&mut self, key: String, cx: &mut Context<Self>) {
         let mut pins = self.command_wheel_state(cx).pinned_sphere_apps;
-        if !pins.remove(&key) {
+        let pinned = !pins.remove(&key);
+        if pinned {
             pins.insert(key);
         }
         let hidden = self.settings_hidden_spheres(cx);
         self.set_command_wheel_sidebar_visibility(hidden, pins, cx);
+        self.play_feedback(
+            cloak_platform::interaction_sound::InteractionSound::toggle(pinned),
+            cx,
+        );
     }
 
     pub(crate) fn execute_popout_command(

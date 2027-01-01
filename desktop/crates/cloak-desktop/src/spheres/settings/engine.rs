@@ -490,7 +490,12 @@ impl<'a, 'b, A: Copy + 'static> Page<'a, 'b, A> {
             dis,
             title,
             move |t, v, cx| {
-                t.update_settings_prefs(cx, |p| set(p, v));
+                if v != on && t.update_settings_prefs(cx, |p| set(p, v)) {
+                    t.play_feedback(
+                        cloak_platform::interaction_sound::InteractionSound::toggle(v),
+                        cx,
+                    );
+                }
             },
             self.cx,
         );

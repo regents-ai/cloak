@@ -228,7 +228,7 @@ pub(super) const SEARCH_ROWS: &[&str] = &[
     "search.themes|Light & Dark Surface Themes|Independent Light and Dark color palettes with \
      accent tinting|themes|color colour palette accent warm oled light dark mode",
     "search.shortcuts|Global Hotkeys & Shortcut Recorder|Configure Quick Bar, 6-Sector Command Wheel, and Pop-Out Chat|shortcuts|hotkey",
-    "search.notifications|Notification Categories & Sound|Control redacted security, download, chat, and Work banners|notifications|sound",
+    "search.notifications|Notifications & Sound Effects|Choose alerts and sounds for chats, pins and switches|notifications|sound",
     "search.proofs|Trust & Proofs Bundle & Formal Catalog|Verify SHA-256 receipt bundles and formal specs|proofs|trust tla z3 lean status",
     "search.port|CloakDoor Localhost Port|Configure the loopback port used by Connected Apps (default 8742)|port|8742 localhost door",
     "search.cover|Tor Cover Traffic|Bounded random public page fetches over isolated Tor circuits|cover-traffic|cover tor decoy circuit",
@@ -359,6 +359,9 @@ impl RemoteHostEntry {
     }
 }
 
+const fn default_interface_sounds() -> bool {
+    true
+}
 const fn default_icon_visibility() -> AppIconVisibility {
     AppIconVisibility::DockAndMenuBar
 }
@@ -396,6 +399,8 @@ pub struct PersistedSettings {
     pub sidebar_auto_collapse: bool,
     pub hidden_spheres: BTreeSet<String>,
     pub allow_notifications: bool,
+    #[serde(default = "default_interface_sounds")]
+    pub play_interface_sounds: bool,
     pub play_notification_sound: bool,
     pub notify_security: bool,
     pub notify_downloads: bool,
@@ -450,6 +455,7 @@ impl From<cloak_core::state::CloakConfig> for PersistedSettings {
             sidebar_auto_collapse: false,
             hidden_spheres: BTreeSet::new(),
             allow_notifications: true,
+            play_interface_sounds: default_interface_sounds(),
             play_notification_sound: true,
             notify_security: true,
             notify_downloads: true,

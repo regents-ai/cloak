@@ -696,10 +696,12 @@ impl SavedWork {
         if text == self.displayed {
             return;
         }
-        if text.len() > InputCap::LONG
-            && text.chars().count() > InputCap::LONG
-            && text.len() > self.displayed.len()
-        {
+        let chars = if text.len() > InputCap::LONG {
+            text.chars().count()
+        } else {
+            text.len()
+        };
+        if chars > InputCap::LONG && chars > self.displayed.chars().count() {
             self.input
                 .update(cx, |i, cx| i.set_value(self.displayed.to_string(), w, cx));
             self.message = Some(

@@ -3,6 +3,7 @@ use super::{
     Access, AgentService, AgentServiceConfig, Error, HostModelTransport, PredictionPacingGate,
     Task, run_isolated,
 };
+use crate::domains::agent_home::{agent_run, connected_task_state, task_outcome};
 use crate::domains::types::{ServiceEvent, ServiceEventKind};
 use crate::service::{ServiceInner, broadcast_event};
 use chrono::Utc;
@@ -11,7 +12,8 @@ use cloak_agent_client::{
     prepare_host_responses_payload,
     transport::{TransportFuture, assignment_calls},
 };
-use cloak_core::agent_home::{DurableJob, JobJournal, JobState, current_runtime_session_id};
+use cloak_core::agent_home::{DurableJob, JobJournal, JobState};
+use cloak_core::skycloak::PacingState;
 use cloak_door::DoorFailure;
 use cloak_door::delegate_mcp::assignment::{Action, MAX_TOOL_CALLS, Request, Run};
 use serde_json::{Value, json};
@@ -166,7 +168,13 @@ impl HostModelTransport for Transport {
     fn responses(&self, req: HostResponsesRequest) -> TransportFuture<'_> {
         Box::pin(async move {
             let start = Instant::now();
-            let payload = prepare_host_responses_payload(req.body, self.run.model());
+            let mut payload = prepare_host_responses_payload(req.body, self.run.model());
+            // A task with no reads can still search for capabilities and explain missing access.
+            if self.run.allowed_tools().is_empty()
+                && let Some(tools) = payload["tools"].as_array_mut()
+            {
+                tools.retain(|t| t["name"] != "use_integration");
+            }
             let bytes = serde_json::to_vec(&payload).map_err(store_error)?;
             let mut selection = None;
             let prediction = self.run.predict_with_activity(
@@ -261,48 +269,72 @@ fn changed(g: &mut ServiceInner) {
     broadcast_event(g, event);
 }
 
-fn status(job: &DurableJob, gate: Option<&PredictionPacingGate>) -> Value {
+fn find_task<'a>(jobs: &'a [DurableJob], req: &Request) -> Option<&'a DurableJob> {
+    jobs.iter().find(|job| {
+        job.job_id == req.task_id && job.op_id == ASSIGNMENT && job.principal_id == req.app
+    })
+}
+
+fn status(
+    job: &DurableJob,
+    gate: Option<&PredictionPacingGate>,
+    service: Option<&ServiceInner>,
+) -> Value {
+    let snap = gate.map(PredictionPacingGate::snapshot);
+    let (state, prompt) = match (service, snap.as_ref()) {
+        (Some(g), Some(s)) => connected_task_state(job, g, s),
+        _ => (job.state, None),
+    };
     let mut status = json!({
-        "taskId":job.job_id, "state":job.state,
+        "taskId":job.job_id, "state":state,
         "activityIds":job.output_resource_ids, "updatedAt":job.updated_at,
     });
-    if let Some(code) = job
-        .checkpoint_json
-        .as_ref()
-        .and_then(|v| v["outcome"].as_str())
-    {
-        status["error"] = json!(code);
-    }
-    if let Some(route) = job
-        .checkpoint_json
-        .as_ref()
-        .and_then(|v| v["selectedRoute"].as_str())
-    {
-        status["selectedRoute"] = json!(route);
-    }
     if let Some(meta) = &job.checkpoint_json {
-        if let Some(route) = meta["requestedRoute"].as_str() {
-            status["requestedRoute"] = json!(route);
-        }
-        if let Some(host) = meta["requestedHost"].as_str() {
-            status["requestedHost"] = json!(host);
+        for (src, dst) in [
+            ("outcome", "error"),
+            ("selectedRoute", "selectedRoute"),
+            ("requestedRoute", "requestedRoute"),
+            ("requestedHost", "requestedHost"),
+        ] {
+            if let Some(val) = meta[src].as_str() {
+                status[dst] = json!(val);
+            }
         }
         if let Some(slot) = meta["slot"].as_u64() {
             status["roundRobin"] = json!({"index":slot, "count":meta["routeCount"]});
         }
     }
-    if let Some(summary) = crate::domains::agent_home::task_outcome(job) {
+    if let Some(summary) = task_outcome(job) {
         status["summary"] = json!(summary);
     }
-    if job.state == JobState::Reconciling {
-        status["next"] =
-            json!("Check Live Activity before retrying. The request may have been sent.");
+    match (state, prompt) {
+        (JobState::Reconciling, _) => {
+            status["next"] =
+                json!("Check Live Activity before retrying. The request may have been sent.");
+        }
+        (JobState::StopUnconfirmed, _) => {
+            status["next"] = json!("Check Live Activity and Agent Home before retrying.");
+        }
+        (JobState::AwaitingApproval, Some(scope)) => {
+            status["approvalScope"] = json!(scope);
+            status["next"] = json!(format!(
+                "Wait for the owner to review '{}' in Cloak, or stop the task.",
+                scope.title()
+            ));
+        }
+        _ => {}
     }
-    if let Some(gate) = gate {
-        let snap = gate.snapshot();
+    if let Some(snap) = snap {
         status["predictions"] = json!(snap.predictions_admitted);
-        if job.state == JobState::Running {
-            status["summary"] = json!(snap.activity_label("Running"));
+        if matches!(
+            state,
+            JobState::Running | JobState::AwaitingApproval | JobState::StopRequested
+        ) {
+            status["summary"] = json!(if state == JobState::AwaitingApproval {
+                "Awaiting approval"
+            } else {
+                snap.activity_label("Running")
+            });
             status["pacing"] = json!(snap.state);
             status["waiting"] = json!(snap.waiting_before_prediction);
         }
@@ -319,35 +351,56 @@ fn control(
     let jobs = JobJournal::open(dir)
         .and_then(|j| j.list())
         .map_err(|_| unavailable())?;
-    let job = jobs
-        .iter()
-        .find(|job| {
-            job.job_id == req.task_id && job.op_id == ASSIGNMENT && job.principal_id == req.app
-        })
-        .ok_or_else(unknown_task)?;
+    let job = find_task(&jobs, req).ok_or_else(unknown_task)?;
     let mut g = inner.lock().map_err(|_| unavailable())?;
     if g.meta.locked || g.meta.apps_paused {
         return Err(unavailable());
     }
-    let live = g.skycloak.pacing_gates.get(key).filter(|_| {
-        job.state == JobState::Running
-            && job.owner_session_id.as_deref() == Some(current_runtime_session_id())
-    });
+    let live = (job.state == JobState::Running)
+        .then(|| agent_run(job))
+        .flatten()
+        .filter(|&(thread, _)| thread == key)
+        .and_then(|(_, run_gen)| {
+            g.skycloak
+                .pacing_gates
+                .get(key)
+                .filter(|gate| gate.run_gen() == run_gen)
+        });
     if req.action == Action::Status {
-        return Ok(status(job, live));
+        if job.state == JobState::Running && live.is_none() {
+            drop(g);
+            let fresh = JobJournal::open(dir).and_then(|j| j.list()).ok();
+            let latest = fresh.as_deref().and_then(|rows| find_task(rows, req));
+            return Ok(status(latest.unwrap_or(job), None, None));
+        }
+        return Ok(status(job, live, Some(&g)));
     }
     let gate =
         live.ok_or_else(|| DoorFailure::invalid("This task has ended. Check its status."))?;
+    let current = gate.snapshot().state;
+    if matches!(current, PacingState::Stopped { .. }) {
+        if req.action != Action::Stop {
+            return Err(DoorFailure::invalid(
+                "This task is stopping. Check its status.",
+            ));
+        }
+        return Ok(status(job, Some(gate), Some(&g)));
+    }
+    let mut mutated = true;
     match req.action {
+        Action::Pause if matches!(current, PacingState::Paused { .. }) => mutated = false,
         Action::Pause => gate.pause("Paused by connected app"),
         Action::Step => gate.step_once(),
+        Action::Resume if matches!(current, PacingState::Running) => mutated = false,
         Action::Resume => gate.resume(),
         Action::Redirect => gate.redirect(&req.prompt),
         Action::Stop => gate.stop("Stopped by connected app"),
         _ => return Err(unknown_task()),
     }
-    let reply = status(job, Some(gate));
-    changed(&mut g);
+    let reply = status(job, Some(gate), Some(&g));
+    if mutated {
+        changed(&mut g);
+    }
     Ok(reply)
 }
 
@@ -420,11 +473,16 @@ pub(in crate::domains) async fn assignment(
         transport: transport.clone(),
     };
     let result = run_isolated(&agent, transport.clone(), req.prompt, Some(&task)).await;
+    let result = if result.is_ok() && matches!(gate.snapshot().state, PacingState::Stopped { .. }) {
+        Err(Error::Cancelled)
+    } else {
+        result
+    };
     let mut record = transport.record.lock().unwrap_or_else(|e| e.into_inner());
     record.finish(&result).map_err(|_| {
         DoorFailure::invalid("Check Activity before retrying. The result could not be saved.")
     })?;
-    let mut value = status(&record.job, Some(&gate));
+    let mut value = status(&record.job, Some(&gate), None);
     if let Some(model) = record.selected_model.take() {
         value["selectedModel"] = json!(model);
     }

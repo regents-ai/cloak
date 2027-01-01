@@ -313,6 +313,20 @@ pub fn redact_remote_mcp_json_secrets(raw_json: &[u8]) -> (Vec<u8>, usize) {
 pub fn is_loopback_http_url(raw: &str) -> bool {
     reqwest::Url::parse(raw).ok().is_some_and(|u| matches!(u.scheme(), "http" | "https") && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "::1" | "[::1]")))
 }
+pub fn compact_loopback_mcp_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if !is_loopback_http_url(trimmed) {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(trimmed).ok()?;
+    let preserved: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case("compact"))
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    url.query_pairs_mut().clear().extend_pairs(preserved).append_pair("compact", "1");
+    Some(url.into())
+}
 pub fn is_https_url(raw: &str) -> bool {
     reqwest::Url::parse(raw)
         .ok()

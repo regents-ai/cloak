@@ -1,3 +1,6 @@
+pub mod nanocode;
+pub mod probe;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap}; use std::fs; use std::path::{Path, PathBuf}; use std::sync::{Mutex, OnceLock}; use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use cloak_core::{SecurityProfile, storage::{default_data_dir, write_owner_only_atomically}}; use hmac::{Hmac, Mac}; use reqwest::Client; use serde::{Deserialize, Serialize};
 use serde_json::Value; use sha2::Sha256; use thiserror::Error; use url::{Host, Url}; use crate::chat_stream::{ChatStreamError, local_completion_text, read_reply};
@@ -549,13 +552,56 @@ impl CloakMeshClient {
     InvalidStatus(u16),
     #[error("{message}")]
     ClientError { status: u16, message: String }, #[error("Local server reply failed: {0}")] Stream(#[from] ChatStreamError), }
+// Translate only on engines that Cloak has identified. Third-party servers can
+// reuse model names and may reject unfamiliar fields.
+#[derive(Debug, Clone, Copy)]
+enum ChatFormat {
+    OpenAi,
+    BundledLlama,
+    Nanocode,
+}
+
+impl ChatFormat {
+    fn body(self, body: &[u8]) -> Result<Vec<u8>, ChatStreamError> {
+        let key = match self {
+            Self::OpenAi => return Ok(body.to_vec()),
+            // llama.cpp b13595 applies this field in the sampler, outside the chat template.
+            Self::BundledLlama => "reasoning_budget_tokens",
+            Self::Nanocode => "thinking_budget",
+        };
+        let mut request: serde_json::Map<String, Value> =
+            serde_json::from_slice(body).map_err(|_| ChatStreamError::Unreadable)?;
+        if matches!(self, Self::Nanocode)
+            && request.get("reasoning_effort").and_then(Value::as_str) == Some("max")
+        {
+            request.insert("reasoning_effort".into(), Value::from("xhigh"));
+        }
+        if let Some(budget) = request.remove("reasoning_max_tokens") {
+            request.insert(key.into(), budget);
+        }
+        serde_json::to_vec(&request).map_err(|_| ChatStreamError::Unreadable)
+    }
+}
+
 /// Loopback-only HTTP client for local OpenAI-compatible inference servers
 /// (`Ollama`, `LM Studio`, `llama-server`, `Jan`). Never follows redirects and
 /// never uses system HTTP proxies so local prompts cannot be diverted off-device.
-#[derive(Debug, Clone)] pub struct LocalLoopbackClient { base_url: String, http: Client, affinity: Option<String>, }
+#[derive(Debug, Clone)]
+pub struct LocalLoopbackClient {
+    base_url: String,
+    http: Client,
+    affinity: Option<String>,
+    chat_format: ChatFormat,
+}
 impl LocalLoopbackClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self, LocalServerError> {
         Self::connect(base_url.into(), None)
+    }
+
+    pub fn for_bundled_llama(base_url: &str) -> Result<Self, LocalServerError> {
+        let mut client = Self::new(base_url)?;
+        client.chat_format = ChatFormat::BundledLlama;
+        Ok(client)
     }
 
     /// The key exists only for this child. Keep it out of arguments, URLs and saved endpoint metadata.
@@ -582,7 +628,7 @@ impl LocalLoopbackClient {
         }
         let http = client.connect_timeout(Duration::from_secs(5)).read_timeout(Duration::from_secs(600))
             .build().map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
-        Ok(Self { base_url: canonical, http, affinity: None })
+        Ok(Self { base_url: canonical, http, affinity: None, chat_format: ChatFormat::OpenAi })
     }
     pub(crate) fn with_local_identity(mut self, identity: &str) -> Self {
         if let Some(token) = identity.strip_prefix("basalt:") {
@@ -648,7 +694,8 @@ impl LocalLoopbackClient {
         {
             request = request.header("X-Session-Id", token).header("X-Session-Conversations", "1");
         }
-        let resp = request.body(body.to_vec()).send().await.map_err(|e| {
+        let payload = self.chat_format.body(body)?;
+        let resp = request.body(payload).send().await.map_err(|e| {
             if e.is_connect() { LocalServerError::NotConnected } else { LocalServerError::Unreachable(e.to_string()) }
         })?;
         if !resp.status().is_success() {

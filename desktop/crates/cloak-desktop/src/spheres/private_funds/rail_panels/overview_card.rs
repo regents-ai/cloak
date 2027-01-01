@@ -119,7 +119,7 @@ const fn overview_network_tag(rail: Rail) -> &'static str {
         Rail::Zama => "Sepolia preview · Normal Web",
         Rail::Monerium => "Sandbox · SEPA IBAN",
         Rail::GnosisVpn => "HOPR mixnet · Normal Web",
-        Rail::Coinbase => "Device Login · Normal Web",
+        Rail::Coinbase => "Normal Web",
         Rail::NativeSignerDefi => "Safe v1.4.1 · USB & DeFi",
         Rail::Overview => "",
     }
@@ -298,8 +298,7 @@ pub(super) fn render_card<V: 'static>(
                 .children(site)
                 .children(rail_value_card(rail).map(|card| card.info_button())),
         )
-        .aria_description(detail)
-        .tooltip(UiSurface::hint(format!("Open {}", spec.short_label)));
+        .aria_description(detail);
     let preview = pick(spec.mainnet_compile_locked, "preview", "");
     let hay = format!(
         "{} {} {} {} {net_tag} {badge} {preview}",

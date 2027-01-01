@@ -19,7 +19,10 @@ impl SavedWork {
             return;
         }
         match self.service.voice_start_dictation(&input.value()) {
-            Ok(session) => self.dictation = Some(session),
+            Ok(session) => {
+                self.message = None;
+                self.dictation = Some(session);
+            }
             Err(reason) => self.message = Some(reason),
         }
         cx.notify();

@@ -2,7 +2,7 @@
 
 use super::super::state::{PearlPickerCatalog, h_between, inset_box};
 use super::super::{ChatCtx, ChatViewCtx};
-use super::{blackthorn_model_choice, local_badge};
+use super::{blackthorn_model_choice, local_badge, nanocode};
 use crate::spheres::cloud::{CloudProviderKey, LiveProviderModel, live_models_for_provider};
 use cloak_core::pearl::PearlCapability;
 use cloak_core::security_profile::SecurityProfile;
@@ -453,19 +453,28 @@ pub(super) fn route_specs(
                 } else {
                     "Text only".into()
                 });
+                let (model_id, chip_label) = if r.route_id == "external_local" {
+                    vc.service
+                        .workspace_local_server()
+                        .unwrap_or_else(|| (m.id, m.display_name.into()))
+                } else {
+                    (m.id, format!("{}{chip_cost}", m.display_name))
+                };
+                let name = if model_id == nanocode::PICKER_ID {
+                    nanocode::KIND
+                } else {
+                    m.display_name
+                };
                 CompareSpec {
                     route: r,
-                    model_id: m.id.into(),
-                    display_name: m.display_name.into(),
-                    chip_label: if r.route_id == "external_local" {
-                        vc.service
-                            .workspace_local_server_label()
-                            .unwrap_or_else(|| m.display_name.into())
-                    } else {
-                        format!("{}{chip_cost}", m.display_name)
-                    },
+                    model_id: model_id.into(),
+                    display_name: name.into(),
+                    selected: is_selected(t, r.route_id, model_id, name)
+                        || (model_id == nanocode::PICKER_ID
+                            && vc.route == r.route_id
+                            && vc.model == name),
+                    chip_label,
                     chip_tip: None,
-                    selected: is_selected(t, r.route_id, m.id, m.display_name),
                     visible_collapsed: true,
                     cost,
                     capabilities: caps,

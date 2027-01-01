@@ -1,4 +1,6 @@
 //! One projection of the tools already advertised by this gateway.
+pub mod guide;
+mod matching;
 use super::{
     ContextBackend, ContextPermissionScope as Scope, DoorFailure, Value, check_context_request,
     context_mcp_tools, domain_required_scopes, json, mcp_tool_def,
@@ -21,6 +23,40 @@ pub(super) fn tool_definition() -> Value {
     )
 }
 
+// These first-party context reads keep their ordinary per-app approval prompts.
+// They are never added to the set of reads available to delegated workers.
+fn context_read(name: &str) -> bool {
+    matches!(
+        name,
+        "cloak_get_profile" | "cloak_get_projects" | "cloak_get_memory" | "cloak_search_library"
+    )
+}
+
+pub(super) fn compact_read(name: &str, args: &Value) -> bool {
+    context_read(name) || crate::delegate_mcp::assignment::can_assign(name, args)
+}
+
+// This describes a snapshot. Only dispatch can spend a grant or ask the owner.
+pub(crate) fn permission_state(
+    required: &[Scope],
+    granted: Option<&[Scope]>,
+    pending: &[Scope],
+) -> &'static str {
+    if required.is_empty() {
+        "noGrantNeeded"
+    } else if pending.iter().any(|scope| required.contains(scope)) {
+        "awaitingApproval"
+    } else if let Some(scopes) = granted {
+        if required.iter().all(|s| scopes.contains(s)) {
+            "granted"
+        } else {
+            "needsPermission"
+        }
+    } else {
+        "checkAtUse"
+    }
+}
+
 pub(super) fn dispatch(
     backend: &Arc<dyn ContextBackend>,
     app: Uuid,
@@ -32,14 +68,21 @@ pub(super) fn dispatch(
         return Err(DoorFailure::invalid("Use a shorter search."));
     }
     let scopes = backend.granted_scopes(app);
+    let waiting = backend.pending_scopes(app);
     let (profile, offline) = crate::delegate_mcp::live_posture(backend);
+    // A provider search previews a cloud request. Only explicit inputs ever reach dispatch.
+    let cloud = args["arguments"].is_null() && matching::cloud_topic(query);
     let result = search(
         context_mcp_tools(true),
         query,
         args["offset"].as_u64().unwrap_or(0) as usize,
         |tool| {
             let name = tool["name"].as_str().unwrap_or("");
-            let required = domain_required_scopes(name, &args["arguments"], false);
+            let required = if cloud && matches!(name, "cloak_assign" | "cloak_delegate") {
+                domain_required_scopes(name, &json!({"target":"cloud"}), false)
+            } else {
+                domain_required_scopes(name, &args["arguments"], false)
+            };
             let budget = required
                 .contains(&Scope::DelegateCloud)
                 .then(|| backend.active_inference_budget_remaining_micro_usd(app))
@@ -54,18 +97,16 @@ pub(super) fn dispatch(
                 "offline"
             } else if budget == Some(0) {
                 "budgetExhausted"
-            } else if required.is_empty() {
-                "noGrantNeeded"
-            } else if let Some(grants) = &scopes {
-                if required.iter().all(|s| grants.contains(s)) {
-                    "granted"
-                } else {
-                    "needsPermission"
-                }
             } else {
-                "checkAtUse"
+                permission_state(required, scopes.as_deref(), &waiting)
             };
-            let mut action = describe_action(tool, &args["arguments"], availability);
+            let mut action = describe_scoped(tool, &args["arguments"], availability, required);
+            if availability == "awaitingApproval" {
+                action["pendingScope"] = json!(waiting.iter().find(|s| required.contains(s)));
+                action["verify"] = json!(
+                    "A request for this permission is open in Cloak. Wait for the owner, then check again."
+                );
+            }
             if let Some(remaining) = budget {
                 action["permissionBudgetRemainingMicroUsd"] = json!(remaining);
             }
@@ -78,29 +119,51 @@ pub(super) fn dispatch(
 
 /// Exact tool names win over text in other descriptions. Never include private data or credentials.
 pub fn search(
-    mut definitions: Vec<Value>,
+    definitions: Vec<Value>,
     query: &str,
     offset: usize,
     describe: impl Fn(&Value) -> Value,
 ) -> Value {
-    let query = query.trim().to_lowercase();
-    let matches = |s: &str| query.split_whitespace().all(|word| s.contains(word));
-    definitions.retain(|tool| {
-        let name = tool["name"].as_str().unwrap_or_default();
-        let domain = find_domain_for_tool(name).map_or("", |d| d.display_name);
-        let desc = tool["description"].as_str().unwrap_or_default();
-        matches(&format!("{name} {domain} {desc}").to_lowercase())
-    });
-    definitions.sort_by_key(|t| {
-        let n = t["name"].as_str().unwrap_or_default();
-        (n != query, !matches(&n.to_lowercase()))
-    });
-    let exact = definitions.first().is_some_and(|d| d["name"] == query);
+    search_for_task(definitions, query, offset, &[], describe)
+}
+
+/// Prioritize matches this task can request, before the page limit. Exact names still resolve on their own.
+pub fn search_for_task(
+    mut definitions: Vec<Value>,
+    query: &str,
+    offset: usize,
+    available: &[String],
+    describe: impl Fn(&Value) -> Value,
+) -> Value {
+    let trimmed = query.trim();
+    let exact = if trimmed.is_empty() {
+        false
+    } else if let Some(pos) = matching::exact_position(&definitions, trimmed) {
+        definitions.swap(0, pos);
+        true
+    } else {
+        let topic = guide::topic(trimmed);
+        let filter = topic.as_ref().map_or(trimmed, |(text, _)| text.as_str());
+        if !filter.is_empty() {
+            matching::filter_and_rank(&mut definitions, filter);
+        }
+        false
+    };
+    if !exact && !available.is_empty() {
+        definitions.sort_by_key(|t| !available.iter().any(|name| t["name"] == *name));
+    }
     let total = if exact { 1 } else { definitions.len() };
     let limit = if exact { 1 } else { 6 };
     let mut results = vec![];
     for tool in definitions.iter().take(total).skip(offset).take(limit) {
         let mut item = describe(tool);
+        if matches!(
+            item["access"].as_str(),
+            Some("outsideTask" | "unavailable" | "awaitingApproval")
+        ) {
+            results.push(item);
+            continue;
+        }
         if exact || total == 1 {
             item["inputSchema"] = tool["inputSchema"].clone();
         } else {
@@ -117,28 +180,86 @@ pub fn search(
 
 pub fn describe_action(tool: &Value, arguments: &Value, availability: &str) -> Value {
     let name = tool["name"].as_str().unwrap_or_default();
-    let required = domain_required_scopes(name, arguments, false);
+    describe_scoped(
+        tool,
+        arguments,
+        availability,
+        domain_required_scopes(name, arguments, false),
+    )
+}
+
+fn describe_scoped(
+    tool: &Value,
+    arguments: &Value,
+    availability: &str,
+    required: &[Scope],
+) -> Value {
+    let name = tool["name"].as_str().unwrap_or_default();
     let mut action = describe(tool, required, availability);
-    action["assignableRead"] = json!(crate::delegate_mcp::assignment::can_assign(name, arguments));
-    if matches!(name, super::shared_wallet::LIST | super::shared_wallet::PROPOSE) {
+    let can_assign = crate::delegate_mcp::assignment::can_assign(name, arguments);
+    action["assignableRead"] = json!(can_assign);
+    action["effect"] = json!(if matches!(name, "cloak_assign" | "cloak_delegate") {
+        "task"
+    } else if matches!(
+        name,
+        "cloak_write_draft"
+            | "cloak_tacit_review"
+            | "cloak_seal_draft_review"
+            | super::tacit_pay::DRAFT
+    ) {
+        "draft"
+    } else if matches!(
+        name,
+        super::shared_wallet::PROPOSE | super::starfish::TOOL | "cloak_wallet_propose_tx"
+    ) || find_domain_for_tool(name).is_some_and(|d| d.propose_tools.contains(&name))
+    {
+        "proposal"
+    } else if context_read(name)
+        || matches!(
+            name,
+            "cloak_find_integrations" | super::shared_wallet::LIST | super::tacit_pay::CHECK
+        )
+        || (name != "cloak_tm_notify_match"
+            && !required.contains(&Scope::WriteDrafts)
+            && find_domain_for_tool(name).is_some_and(|d| d.read_tools.contains(&name)))
+    {
+        "read"
+    } else {
+        "checkAtUse"
+    });
+    if matches!(
+        name,
+        super::shared_wallet::LIST | super::shared_wallet::PROPOSE
+    ) {
         let proposal = name == super::shared_wallet::PROPOSE;
-        action["access"] = json!("checkWalletGrantAtUse");
+        if matches!(
+            availability,
+            "available" | "noGrantNeeded" | "granted" | "callable"
+        ) {
+            action["access"] = json!("checkWalletGrantAtUse");
+        }
         action["walletPermission"] = json!(if proposal { "propose" } else { "receive" });
-        action["output"] = json!(if proposal { "Unsigned draft ID" } else { "Shared Base addresses" });
+        action["output"] = json!(if proposal {
+            "Unsigned draft ID"
+        } else {
+            "Shared Base addresses"
+        });
         action["cost"] = json!("On device. No spending.");
         action["reviewIn"] = json!(["Wallets"]);
-        action["verify"] = json!("Unlock Private and check this app's account permission in Wallets.");
+        action["verify"] =
+            json!("Unlock Private and check this app's account permission in Wallets.");
     }
     if name == super::starfish::TOOL {
         action["output"] = json!("Private Inbox draft ID only. No wallet access.");
         action["cost"] = json!("On device. No spending.");
-        action["disclosure"]["saved"] = json!("Action, asset, amount and full address when supplied.");
+        action["disclosure"]["saved"] =
+            json!("Action, asset, amount and full address when supplied.");
         action["verify"] = json!("Review the draft in Private Inbox before approving separately.");
         action["reviewIn"] = json!(["Private Inbox", "Starfish"]);
     }
     if matches!(name, "cloak_assign" | "cloak_delegate") {
         let assignment = name == "cloak_assign";
-        let cloud = matches!(arguments["target"].as_str().map(str::trim), Some("cloud" | "waterfall"));
+        let cloud = required.contains(&Scope::DelegateCloud);
         let control = assignment && required.is_empty();
         action["output"] = json!(if control {
             "Task state, pacing while active and recorded activity IDs"
@@ -170,17 +291,14 @@ pub fn describe_action(tool: &Value, arguments: &Value, availability: &str) -> V
             action["maxToolCalls"] = json!(crate::delegate_mcp::assignment::MAX_TOOL_CALLS);
         }
         if !control
+            && !matches!(availability, "outsideTask" | "unavailable")
             && let Some(inputs) = arguments.as_object()
             && let Err(err) = if assignment {
                 crate::delegate_mcp::assignment::cloud_choices(inputs).map(|_| ())
-            } else if cloud {
-                crate::delegate_mcp::parse_provider(
-                    inputs,
-                    crate::delegate_mcp::DelegateTarget::Cloud,
-                )
-                .map(|_| ())
             } else {
-                Ok(())
+                crate::delegate_mcp::parse_target(inputs)
+                    .and_then(|target| crate::delegate_mcp::parse_provider(inputs, target))
+                    .map(|_| ())
             }
         {
             action["access"] = json!("unavailable");

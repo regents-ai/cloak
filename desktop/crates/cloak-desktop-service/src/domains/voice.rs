@@ -53,7 +53,7 @@ use crate::service::{DesktopService, ServiceInner, wire_to_profile};
 
 use VoicePack::{Supertonic, TinyAsr};
 use cloak_core::voice::dictation::{
-    DictationDraft, MAX_TRANSCRIPT_BYTES, compose_dictated_draft, tinyasr_language,
+    DICTATION_PUNCTUATION, DictationDraft, MAX_TRANSCRIPT_BYTES, tinyasr_language,
 };
 pub use cloak_core::voice::dictation::{SPEECH_LANGUAGES, SpeechLanguage, VoiceRevision};
 pub use cloak_core::voice::packs::{VoicePack, VoicePackState};
@@ -429,7 +429,7 @@ pub struct DictationSession {
     manager: Arc<VoiceDomainManager>,
     generation: u64,
     updates: watch::Receiver<DictationDraft>,
-    prefix: String,
+    spoken: std::ops::Range<usize>,
     displayed: String,
     delivered: Option<VoiceRevision>,
 }
@@ -455,9 +455,10 @@ impl DictationSession {
         self.updates.borrow().offer_mac_mic
     }
 
-    /// Remove only the unedited speech suffix. Preserve typing and corrections.
+    /// Remove only the unchanged speech. Keep text typed on either side.
     pub fn without_speech(&self, current: &str) -> Option<String> {
-        self.live_prefix(current).filter(|text| text != current)
+        let (before, after) = self.typed_parts(current)?;
+        (before.len() + after.len() != current.len()).then(|| [before, after].concat())
     }
 
     pub fn stop(&self) {
@@ -513,35 +514,48 @@ impl DictationSession {
             .filter(|r| draft.result.is_none() && *r == draft.revision)
     }
 
-    /// Only the recognized suffix of the last synchronized draft, excluding user edits.
+    /// Exclude manual edits from voice animations and recognition updates.
     pub fn dictated_text(&self) -> &str {
-        self.displayed
-            .strip_prefix(&self.prefix)
-            .unwrap_or_default()
+        &self.displayed[self.spoken.clone()]
     }
 
-    fn live_prefix(&self, current: &str) -> Option<String> {
-        if current == self.displayed {
-            return Some(self.prefix.clone());
+    fn typed_parts<'a>(&self, current: &'a str) -> Option<(&'a str, &'a str)> {
+        if self.spoken.is_empty() {
+            return Some((current, ""));
         }
-        let suffix = self.displayed.strip_prefix(&self.prefix)?;
-        if let Some(prefix) = current.strip_suffix(suffix) {
-            return Some(prefix.to_owned());
+        // A deleted preview can match the last words the user typed. Leave those words alone.
+        let before = &self.displayed[..self.spoken.start];
+        let after = &self.displayed[self.spoken.end..];
+        if current.strip_prefix(before) == Some(after) {
+            return None;
         }
-        let trimmed = suffix.strip_prefix(' ')?;
-        (current == trimmed).then(String::new)
+        let speech = self.dictated_text();
+        if let Some(after) = current.strip_prefix(&self.displayed[..self.spoken.end]) {
+            // Extending a spoken word is a correction, not a separate suffix.
+            if after.is_empty()
+                || after.starts_with(char::is_whitespace)
+                || after.starts_with('—')
+                || after.starts_with(DICTATION_PUNCTUATION)
+            {
+                return Some((&current[..self.spoken.start], after));
+            }
+        }
+        if let Some(before) = current.strip_suffix(&self.displayed[self.spoken.start..]) {
+            return Some((before, &current[before.len() + speech.len()..]));
+        }
+        (speech.strip_prefix(' ') == Some(current)).then_some(("", ""))
     }
 
     /// Read the correction and its completion together. Never replace a manual edit.
     pub fn sync(&mut self, current: &str) -> (Option<String>, Option<Result<(), String>>) {
         let update = self.updates.borrow();
         let result = update.result.clone();
-        let Some(prefix) = self.live_prefix(current) else {
+        let Some((before, after)) = self.typed_parts(current) else {
             let err = result.map(|res| res.and(Err("Check your edits before saving.".into())));
             return (None, err);
         };
-        self.prefix = prefix;
-        self.displayed = compose_dictated_draft(&self.prefix, &update.text);
+        self.displayed = update.with_edits(before, after);
+        self.spoken = before.len()..self.displayed.len() - after.len();
         (
             (self.displayed != current).then(|| self.displayed.clone()),
             result,
@@ -554,7 +568,9 @@ impl DictationSession {
     ) -> impl Future<Output = Result<String, String>> + use<> {
         self.stop();
         let mut updates = self.updates.clone();
-        let prefix = self.live_prefix(current);
+        let typed = self
+            .typed_parts(current)
+            .map(|(a, b)| (a.to_owned(), b.to_owned()));
         async move {
             let final_text = updates
                 .wait_for(|draft| draft.result.is_some())
@@ -563,8 +579,8 @@ impl DictationSession {
             if let Some(Err(reason)) = &final_text.result {
                 return Err(reason.clone());
             }
-            let prefix = prefix.ok_or("Check your edits before saving.")?;
-            Ok(compose_dictated_draft(&prefix, &final_text.text))
+            let (before, after) = typed.ok_or("Check your edits before saving.")?;
+            Ok(final_text.with_edits(&before, &after))
         }
     }
 }
@@ -1075,6 +1091,19 @@ impl DesktopService {
             g.meta.offline_session_enforced,
             "Offline voice download",
         )
+    }
+
+    pub fn voice_audio_active(&self) -> bool {
+        let manager = self.voice_manager();
+        let speaking = lock_unpoison(&manager.playback)
+            .state
+            .active_turn()
+            .is_some();
+        speaking
+            || matches!(
+                lock_unpoison(&manager.dictation).state,
+                DictationState::Listening { .. }
+            )
     }
 
     pub fn voice_playback_state(&self) -> PlaybackState {
@@ -2046,11 +2075,15 @@ impl DesktopService {
             .await
             .unwrap_or(false);
 
-            if !stream_ok && let Some(mut dc) = mgr.current_dictation(dict_gen) {
-                dc.stop_input();
+            if !stream_ok {
+                // A failed reader cannot wait for a helper that is still listening.
+                svc_bg
+                    .get()
+                    .voice_end_dictation(&mgr, dict_gen, Err(REVIEW_TRANSCRIPT.into()));
+                return;
             }
             let stderr_msg = stderr_task.await.unwrap_or_default();
-            let (success, final_received) = loop {
+            let (success, final_received, empty) = loop {
                 let outcome = {
                     let Some(mut dc) = mgr.current_dictation(dict_gen) else {
                         return;
@@ -2062,16 +2095,15 @@ impl DesktopService {
                         _ => Some(false),
                     };
                     ok.map(|ok| {
-                        let complete = dc.updates.as_ref().is_some_and(|tx| {
-                            let draft = tx.borrow();
-                            // The live call takes its final words before a requested stop.
-                            draft.has_final()
-                                || live
-                                    && dc.deadline.is_some()
-                                    && draft.revision.phrase > 0
-                                    && draft.text.is_empty()
-                        });
-                        (ok, complete)
+                        let Some(tx) = &dc.updates else {
+                            return (ok, false, false);
+                        };
+                        let draft = tx.borrow();
+                        let empty = draft.text.is_empty();
+                        // A live call can take the final words before a requested stop.
+                        let taken =
+                            live && dc.deadline.is_some() && draft.revision.phrase > 0 && empty;
+                        (ok, draft.has_final() || taken, empty)
                     })
                 };
                 if let Some(done) = outcome {
@@ -2081,7 +2113,9 @@ impl DesktopService {
             };
             let result = if !success && !stderr_msg.is_empty() {
                 Err(stderr_msg)
-            } else if !stream_ok || !final_received || !success {
+            } else if success && empty && !live {
+                Err("No speech detected. Try again.".into())
+            } else if !success || !final_received {
                 Err(REVIEW_TRANSCRIPT.into())
             } else {
                 Ok(())
@@ -2093,7 +2127,7 @@ impl DesktopService {
             manager,
             generation: dict_gen,
             updates,
-            prefix: current_draft.to_owned(),
+            spoken: current_draft.len()..current_draft.len(),
             displayed: current_draft.to_owned(),
             delivered: None,
         })

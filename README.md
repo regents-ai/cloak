@@ -202,6 +202,22 @@ Cloak checks tool names against each request. An offered tool can still perform 
 Keep the client's own file, command and network restrictions in place.
 [See the desktop guide](docs/offline/pages/desktop-workflow.md#agent-firewall).
 
+**Share Nanocode Offline on Apple silicon (unreleased).** Terminal and Cloak can use one running model.
+Install [Nanocode](https://github.com/nanocodexyz/nanocode) and its
+[offline engine](https://github.com/nanocodexyz/nc-offline-engine#build--install-macos-apple-silicon)
+(`nc-offline-server` and `qwen4.metallib`). The first model download is about 33 GB.
+The engine can cache prompt prefixes on disk. Keep it on the default loopback address.
+
+1. In Terminal, run `nanocode --model offline` and wait for it to be ready.
+2. In Cloak, go to **Local → Models → Engines** and click **Refresh Servers**.
+   Under **Nanocode Offline**, choose **Approve Endpoint**, then **Use in Chat**.
+3. In **Quill → Chat**, choose **Nanocode Offline** in the model picker. For Agent mode, also choose a project.
+   Each conversation has its own Stop button.
+
+If Nanocode changes ports, refresh and approve the new address. If you set `NANOCODE_OFFLINE_DIR`,
+launch both apps with the same absolute path. Cloak treats Nanocode as an external local server.
+**Offline Session** keeps external servers paused.
+
 **Desktop inference preview (unreleased).** Mac Chat displays text as an external local server sends it. A server that returns a single answer still works. If a stream breaks, check the server and try again. Cloak does not resend the prompt automatically. Connected Apps on Mac still waits for a complete reply before translating it.
 
 In **Local Models**, reselect a previously guessed TensorFold entry after discovery. Cloak shows **Local server** when it cannot identify the software on port 8080. An engine name describes what the server reports. Another app on the same computer can still forward data elsewhere.

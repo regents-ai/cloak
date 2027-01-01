@@ -4,9 +4,12 @@
 //! Reuses `cloak_door::local_server` as the single source of truth for model capability
 //! classification, provider metadata enrichment, and locality caveats.
 
+pub use cloak_door::local_server::nanocode;
+use cloak_door::local_server::probe::{MAX_META_BODY_BYTES, MAX_MODELS_BODY_BYTES, response_json};
+
 use super::{
-    LoopbackProbe, MAX_HEALTH_BODY_BYTES, MAX_META_BODY_BYTES, canonicalize_loopback_to_numeric,
-    parse_numeric_loopback, response_json, server_base, terminate_child_async,
+    LoopbackProbe, MAX_HEALTH_BODY_BYTES, canonicalize_loopback_to_numeric, parse_numeric_loopback,
+    server_base, terminate_child_async,
 };
 use crate::domains::host_fs_ops::{reject_windows_reparse_points, truncate_end};
 use cloak_core::app_platform::read_bounded_json;
@@ -46,13 +49,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const GENERIC_SERVER: &str = "Local server";
+pub const NANOCODE_CACHE_NOTE: &str =
+    "Shared with Terminal. Nanocode can cache parts of prompts on disk.";
 const ENGINES_CONFIG_FILE: &str = "local-engines.json";
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 const MAX_LORA_JOBS_BYTES: u64 = 512 * 1024;
 pub const MAX_CUSTOM_ENDPOINTS: usize = 8;
 const MAX_DARKBLOOM_JSON_BYTES: u64 = 16 * 1024;
-const MAX_MODELS_BODY_BYTES: usize = 2 * 1024 * 1024;
-const SERVER_PROBE_BUDGET: Duration = Duration::from_secs(2);
 pub const AUTO_SCAN_MIN_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_DATASET_INSPECT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DATASET_PEEK_BYTES: u64 = 1024 * 1024;
@@ -232,7 +235,19 @@ fn probe_single_server(
     if cancel.load(Ordering::Acquire) {
         return None;
     }
-    let probe = LoopbackProbe::with_deadline(addr, cancel, Instant::now() + SERVER_PROBE_BUDGET);
+    let probe = LoopbackProbe::discovery(addr, cancel);
+    if hint == nanocode::KIND {
+        let root = nanocode::ready_model(&probe)?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        let evidence = parse_target_evidence_from_models_list(hint, &base, &root, now, 0);
+        return Some(server_snapshot(
+            hint,
+            base,
+            Some("ready".into()),
+            (None, vec![]),
+            evidence,
+        ));
+    }
     let resp = probe.request("/v1/models", None, MAX_MODELS_BODY_BYTES)?;
     let Some(root) = response_json(&resp).filter(|v| v["data"].is_array()) else {
         if !(matches!(hint, "mlx-serve" | GENERIC_SERVER)
@@ -303,6 +318,9 @@ pub fn discover_local_servers_blocking(
             targets.push((kind, addr, url));
         }
     };
+    if let Some(target) = nanocode::discover() {
+        add(nanocode::KIND, target);
+    }
     for &(kind, port, _) in WELL_KNOWN_LOCAL_SERVERS {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         add(kind, (addr, format!("http://{addr}")));

@@ -35,6 +35,10 @@ Choosing a folder lets Cloak read eligible files locally. Before sending anythin
 3. Keep talking or interrupt the reply. The microphone stays on when you switch apps. Click the menu bar wave to stop from any app. In Cloak, choose **Stop voice** or press Escape. You can also say “Stop listening.”
 4. Use **Show conversation** for the full thread. Edit a reply and save it to Private Inbox if you want to keep it there.
 
+With Cloak in front, ask “What can you do here?” Say “Tabs” to hear the choices.
+Choose by name or position, or describe the one you need. Say “Next” to move the ring.
+You decide whether to click. Move the pointer or switch pages to clear the choice.
+
 Hold **Control+Shift+Space** to dictate a draft without sending. Locking Cloak or your Mac ends the call. Windows and Linux support typing.
 
 For offline transcription, choose **Local → Voice → Speech to Text → TinyASR → Download** in Normal Web.
@@ -95,6 +99,16 @@ For a cloud-enabled app, choose **Copy cloud prompt**. Give your agent the exact
 > Keep your model. Use only Cloak for two subagents. Ask me for the two allowed provider and model pairs and my budget before starting. Have one suggest a launch headline and the other suggest a shorter alternative. Use cloak_assign once per task with a new taskId, target cloud and the same ordered roundRobin list. Report each route and result. Stop if a request is blocked. Never change permissions or repeat a charge.
 
 Each new task takes the next turn. A follow-up or review stays with the same provider and model. Status checks and retries of the same task ID do not move the rotation forward. To require a specific OpenRouter host, use `openrouter/darkbloom` or `openrouter/io-net` with a model that host serves. OpenRouter receives the request too. A host restriction cannot override your allowed hosts or retention settings.
+
+If your agent works better with fewer tools, add `--compact` to its local `cloak mcp-bridge` command.
+For example, a connected Codex installation can use `cloak mcp-bridge --app codex --compact`.
+For local HTTP clients, append `?compact=1` to the MCP address. Leave it off for the full list.
+
+The shorter list offers search, read, assign and delegate. Try searching for “list my notebooks”.
+Use `cloak_use_integration` for results marked `compactRead`. Pass the intended inputs to search first to check
+which permissions they need. Search leaves one-time permissions intact. For other direct actions,
+reconnect without `--compact` or `?compact=1`.
+If a task is waiting for approval, review it in Cloak or stop it from the same connection.
 
 For more control, use `cloak_find_integrations` to check inputs, permissions and costs, then `cloak_assign`. Give each task a fresh ID. The same connection can check or stop it from a second terminal.
 

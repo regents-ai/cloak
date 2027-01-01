@@ -117,6 +117,10 @@ pub struct ExternalMcpAgentTool {
 }
 
 impl ExternalMcpAgentTool {
+    pub(crate) fn definition(&self) -> Value {
+        json!({"name":self.namespaced_name, "description":self.description, "inputSchema":self.input_schema})
+    }
+
     pub(crate) fn openai_schema(&self) -> Value {
         let desc = if self.description.is_empty() {
             format!(

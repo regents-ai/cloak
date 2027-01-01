@@ -23,6 +23,7 @@ use crate::spheres::local::{
 };
 use crate::state::AppSession;
 use cloak_core::models::DEFAULT_HUGGINGFACE_BASE_URL;
+use cloak_desktop_service::domains::local_runtime::engines::{NANOCODE_CACHE_NOTE, nanocode};
 use cloak_desktop_service::domains::workspace_agent::catalog::{
     MissingModelRecommendation, ROUTE_CATALOG, RouteCatalogDef,
 };
@@ -250,9 +251,19 @@ pub(crate) fn render_two_part_route_picker(
             vc.sess.security_profile,
             vc.sess.offline_session_enforced,
         );
+        let nanocode = specs
+            .first()
+            .is_some_and(|s| s.model_id == nanocode::PICKER_ID);
+        let retention = if nanocode {
+            NANOCODE_CACHE_NOTE
+        } else {
+            r.retention_summary
+        };
         let tags = r.privacy_tags.join(" · ");
         let meta = if let Some(reason) = blocked {
             format!("{reason} · {tags}")
+        } else if nanocode {
+            "External servers may forward requests.".to_owned()
         } else if r.route_id == "blackthorn" {
             format!("{tags} · http://127.0.0.1:{}/v1", live.blackthorn_port)
         } else {
@@ -270,7 +281,7 @@ pub(crate) fn render_two_part_route_picker(
                     .child(UiSurface::heading_xs(heading).min_w_0().max_w_full())
                     .child(UiSurface::quiet(meta, cx).min_w_0().max_w_full()),
             )
-            .child(UiSurface::quiet(r.retention_summary, cx));
+            .child(UiSurface::quiet(retention, cx));
         if r.route_id == "local" && !has_local {
             let offline = vc.sess.offline_session_enforced;
             bx = bx.child(
@@ -337,6 +348,10 @@ pub(crate) fn render_two_part_route_picker(
         t,
         grp,
         searching.then_some(matched_routes.as_slice()),
+        all_by_route
+            .iter()
+            .find(|(r, _)| r.route_id == "external_local")
+            .and_then(|(_, specs)| specs.first()),
         vc,
         cx,
     );

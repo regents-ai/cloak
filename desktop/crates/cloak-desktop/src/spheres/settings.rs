@@ -115,6 +115,7 @@ impl WorkspaceWindow {
         settings_door_port -> u16 : |p| p.door_port;
         settings_sidebar_auto_collapse -> bool : |p| p.sidebar_auto_collapse;
         settings_show_agent_tooltips -> bool : |p| p.show_agent_tooltips;
+        settings_play_interface_sounds -> bool : |p| p.play_interface_sounds;
         settings_play_notification_sound -> bool : |p| p.play_notification_sound;
     }
 
@@ -723,6 +724,7 @@ impl WorkspaceWindow {
                 width - inset * 2. - px(80.),
                 window,
                 cx,
+                |id, name, active| self.voice_ring(id, name, "tabs", true, active, cx),
                 cx.listener(|t, tab: &SettingsTab, _, cx| {
                     t.open_settings_tab_from_ui(*tab, cx);
                 }),

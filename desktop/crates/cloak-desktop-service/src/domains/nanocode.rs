@@ -5,6 +5,7 @@ pub(super) mod delegation;
 pub(super) use connected::{ASSIGNMENT, CONSULT, assignment};
 
 use super::external_mcp::LocalAskMcp;
+use super::types::ServiceError;
 use super::workspace_agent::{
     ChatMode, ChildActivity, ChildRole, ConversationThread, WorkTraceStep, WorkTraceStepKind,
     WorkTraceVerdict, runtime::AgentTurnTask,
@@ -16,10 +17,10 @@ use cloak_agent_client::{
     HostModelTransport, SessionPhase, TaskToolOutcome, TaskTools,
 };
 use cloak_core::agent_home::{DurableJob, JobState};
-use cloak_core::external_mcp::ExternalMcpPolicyDecision;
+use cloak_core::external_mcp::{ExternalMcpPolicyDecision, parse_external_mcp_tool_name};
 use cloak_core::skycloak::PredictionPacingGate;
 use cloak_door::context_api::{context_mcp_tools, discovery};
-use cloak_door::delegate_mcp::assignment::Run;
+use cloak_door::delegate_mcp::assignment::{Run, can_assign};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -120,6 +121,13 @@ fn result_text(snap: AgentSessionSnapshot) -> Result<String, Error> {
         .ok_or_else(|| Error::WorkerFailed("No answer was returned.".into()))
 }
 
+fn peer_action(name: &str) -> bool {
+    matches!(
+        name,
+        "agent_start" | "agent_status" | "agent_wait" | "agent_follow_up" | "agent_cancel"
+    )
+}
+
 fn local_scope(task: &AgentTurnTask) -> LocalAskMcp<'_> {
     LocalAskMcp {
         thread_id: &task.thread_id,
@@ -157,33 +165,81 @@ impl<'a> Task<'a> {
             return page;
         }
         let mut tools = context_mcp_tools(true);
-        let available = match self.access {
+        let mut local_ok = false;
+        let available: Vec<String> = match self.access {
             Access::Connected(run) => run.allowed_tools().to_vec(),
             Access::Workspace(service, turn) => {
                 let scope = local_scope(turn);
-                let local = service.workspace_mcp_tools(Some(scope));
-                local.tools.into_iter().map(|t| {
-                    tools.push(json!({
-                        "name": t.namespaced_name, "description": t.description, "inputSchema": t.input_schema,
-                    }));
-                    t.namespaced_name
-                }).collect()
+                local_ok = service
+                    .with_inner(|g| !g.meta.locked && !g.meta.apps_paused && scope.is_current(g));
+                service
+                    .workspace_mcp_tools(Some(scope))
+                    .tools
+                    .into_iter()
+                    .filter(|t| parse_external_mcp_tool_name(&t.namespaced_name).is_some())
+                    .map(|t| {
+                        tools.push(t.definition());
+                        t.namespaced_name
+                    })
+                    .collect()
             }
         };
         tools.retain(|t| t["name"] != "cloak_assign" && t["name"] != "cloak_find_integrations");
-        tools.sort_by_key(|t| !available.iter().any(|name| t["name"] == *name));
-        discovery::search(tools, query, offset, |tool| {
+        discovery::search_for_task(tools, query, offset, &available, |tool| {
             let name = tool["name"].as_str().unwrap_or("");
-            let enabled = available.iter().any(|n| n == name);
-            let state = if enabled { "callable" } else { "outsideTask" };
-            if name.starts_with("mcp__") {
+            let (state, reason) = match self.access {
+                Access::Connected(run) if available.iter().any(|n| n == name) => {
+                    match run.read_access(name) {
+                        "granted" | "noGrantNeeded" => ("callable", None),
+                        "awaitingApproval" => {
+                            ("awaitingApproval", Some("Wait for the owner in Cloak."))
+                        }
+                        access => (
+                            access,
+                            Some(
+                                "Use this read once to request approval in Cloak. Never retry a refusal.",
+                            ),
+                        ),
+                    }
+                }
+                Access::Workspace(..) if name.starts_with("mcp__") => ("callable", None),
+                Access::Connected(run) if !run.is_local() => {
+                    ("unavailable", Some("Cloud tasks cannot call integrations."))
+                }
+                Access::Connected(_) if can_assign(name, &Value::Null) => (
+                    "outsideTask",
+                    Some(
+                        "This read is unavailable. Say so directly. A reviewer has no tools either.",
+                    ),
+                ),
+                Access::Connected(_) => ("unavailable", Some("Not allowed in assigned tasks.")),
+                Access::Workspace(..) if local_ok => (
+                    "outsideTask",
+                    Some("Use Connected Apps. This task can call local MCP Hub tools."),
+                ),
+                Access::Workspace(..) => (
+                    "unavailable",
+                    Some("Local integrations are unavailable in this chat."),
+                ),
+            };
+            // A schema for an unusable tool encourages small models to try it anyway.
+            if matches!(state, "outsideTask" | "unavailable") {
+                return json!({"name":name, "description":tool["description"], "access":state, "reason":reason});
+            }
+            let mut action = if name.starts_with("mcp__") {
                 let mut action = discovery::describe(tool, &[], state);
                 action["permissions"] = json!(["Read-only in MCP Hub"]);
+                action["effect"] = json!("read");
                 action["disclosure"] = json!("Enabled local MCP process");
+                action["reviewIn"] = json!(["connectedApps", "mcpHub"]);
                 action
             } else {
                 discovery::describe_action(tool, &Value::Null, state)
+            };
+            if let Some(reason) = reason {
+                action["reason"] = json!(reason);
             }
+            action
         })
     }
 
@@ -203,42 +259,50 @@ impl<'a> Task<'a> {
         .ok_or_else(|| {
             invalid("Pass arguments as a JSON object. Use {} when no inputs are needed.")
         })?;
-        if matches!(
-            name,
-            "agent_start" | "agent_status" | "agent_wait" | "agent_follow_up" | "agent_cancel"
-        ) {
-            #[cfg(feature = "pack-peer-bridge")]
-            if let Access::Workspace(service, turn) = self.access {
-                let (response, request) =
-                    delegation::execute(service, turn, call_id, name, input).await?;
-                *pending = request;
-                return Ok(response);
-            }
-            #[cfg(not(feature = "pack-peer-bridge"))]
-            let _ = (call_id, pending);
-            return Err(Error::ActionFailed("delegation_unavailable"));
-        }
         match self.access {
             Access::Connected(run) => run
                 .read(name, &input)
                 .await
                 .map_err(|e| Error::ActionFailed(e.code)),
             Access::Workspace(service, turn) => {
+                if peer_action(name) {
+                    #[cfg(feature = "pack-peer-bridge")]
+                    {
+                        let (response, request) =
+                            delegation::execute(service, turn, call_id, name, input).await?;
+                        *pending = request;
+                        return Ok(response);
+                    }
+                    #[cfg(not(feature = "pack-peer-bridge"))]
+                    {
+                        let _ = (call_id, pending);
+                        return Err(Error::ActionFailed("delegation_unavailable"));
+                    }
+                }
+                if parse_external_mcp_tool_name(name).is_none() {
+                    return Err(Error::ActionFailed("tool_scope"));
+                }
+                use ExternalMcpPolicyDecision as Dec;
                 let scope = local_scope(turn);
                 let result = service
                     .execute_workspace_mcp_tool(Some(scope), Some(self.id), name, input, false)
                     .await
-                    .map_err(|_| Error::ActionFailed("integration_unavailable"))?;
-                if result.is_error
-                    || !matches!(
-                        result.policy_decision,
-                        ExternalMcpPolicyDecision::Allowed
-                            | ExternalMcpPolicyDecision::AllowedRedacted
-                    )
-                {
-                    return Err(Error::ActionFailed("integration_failed"));
-                }
-                Ok(Value::String(result.content_text))
+                    .map_err(|err| match err {
+                        ServiceError::Locked(_) | ServiceError::GrantRevoked => Error::GrantRevoked,
+                        ServiceError::ExecutionBlocked(_) => {
+                            Error::ActionFailed("integration_unavailable")
+                        }
+                        _ => Error::ActionFailed("integration_failed"),
+                    })?;
+                let code = match result.policy_decision {
+                    Dec::Allowed | Dec::AllowedRedacted if !result.is_error => {
+                        return Ok(Value::String(result.content_text));
+                    }
+                    Dec::BlockedPosture => "integration_unavailable",
+                    Dec::RequiresApproval | Dec::BlockedPolicy => "tool_scope",
+                    _ => "integration_failed",
+                };
+                Err(Error::ActionFailed(code))
             }
         }
     }
@@ -331,8 +395,12 @@ impl TaskTools for Task<'_> {
             let mut pending_request = None;
             let result = match name {
                 "find_integrations" => {
+                    let query = text(args, "query")?;
+                    if query.len() > 640 {
+                        return Err(invalid("Use a shorter search."));
+                    }
                     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
-                    self.find(text(args, "query")?, offset as usize)
+                    self.find(query, usize::try_from(offset).unwrap_or(usize::MAX))
                 }
                 "use_integration" => {
                     self.use_integration(call_id, args, &mut pending_request)

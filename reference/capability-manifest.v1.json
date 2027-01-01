@@ -202,11 +202,11 @@
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/editor.rs",
           "desktop/crates/cloak-desktop/src/spheres/cloud/overview/wallet_center/permissions.rs"
         ],
-        "liveFilesSha256": "sha256:f5f9c0e33e33e44addffc55a5bf59d2e34f4a02d50e15841a906a1ea8076ac12",
+        "liveFilesSha256": "sha256:499b8288ace9e283d57bb1009677e53a49350cfcc89019845e18344ca0289898",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:f5f9c0e33e33e44addffc55a5bf59d2e34f4a02d50e15841a906a1ea8076ac12",
+            "expectedFilesSha256": "sha256:499b8288ace9e283d57bb1009677e53a49350cfcc89019845e18344ca0289898",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -214,7 +214,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:f5f9c0e33e33e44addffc55a5bf59d2e34f4a02d50e15841a906a1ea8076ac12",
+            "expectedFilesSha256": "sha256:499b8288ace9e283d57bb1009677e53a49350cfcc89019845e18344ca0289898",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -222,7 +222,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:f5f9c0e33e33e44addffc55a5bf59d2e34f4a02d50e15841a906a1ea8076ac12",
+            "expectedFilesSha256": "sha256:499b8288ace9e283d57bb1009677e53a49350cfcc89019845e18344ca0289898",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -792,6 +792,72 @@
       "releaseDeltaNote": "Probes 127.0.0.1 read-only by default; loopback binding does not prove an external local server keeps traffic on-device."
     },
     {
+      "id": "nanocode_offline",
+      "pillar": "Local AI",
+      "platform": "macos",
+      "release": "source",
+      "featureGate": "none",
+      "runtimePackDependency": "external_nanocode_offline_engine",
+      "defaultState": "read_only_discovery",
+      "enforcementSite": "desktop/crates/cloak-desktop-service/src/domains/workspace_agent/runtime.rs:LocalEndpointSpec::open_async",
+      "sourceImplementation": "present",
+      "callerWiring": {
+        "macos": "wired",
+        "windows": "pending",
+        "linux": "pending"
+      },
+      "behavioralVerification": {
+        "overallStatus": "awaiting_behavioral_verification",
+        "requiredPlatforms": [
+          "macos"
+        ],
+        "trackedFiles": [
+          "agent-worker/Cargo.lock",
+          "agent-worker/Cargo.toml",
+          "core/crates/cloak-door/src/local_server/nanocode.rs",
+          "core/crates/cloak-door/src/local_server/probe.rs",
+          "desktop/crates/cloak-desktop-service/src/domains/local_runtime/engines.rs",
+          "desktop/crates/cloak-desktop-service/src/domains/workspace_agent.rs",
+          "desktop/crates/cloak-desktop-service/src/domains/workspace_agent/runtime.rs",
+          "desktop/crates/cloak-desktop/src/spheres/chat/picker.rs",
+          "desktop/crates/cloak-desktop/src/spheres/chat/picker/compare.rs",
+          "desktop/crates/cloak-desktop/src/spheres/chat/picker/routes.rs",
+          "desktop/crates/cloak-desktop/src/spheres/local/engines.rs"
+        ],
+        "liveFilesSha256": "sha256:c125fac6b685b36a96526c00622e366531175650903f3f90c8837eea9e0685dc",
+        "platforms": {
+          "macos": {
+            "status": "awaiting_behavioral_verification",
+            "expectedFilesSha256": "sha256:c125fac6b685b36a96526c00622e366531175650903f3f90c8837eea9e0685dc",
+            "command": null,
+            "suite": null,
+            "configuration": null,
+            "candidateCommitSha": null
+          }
+        }
+      },
+      "releasedArtifactAvailability": {
+        "released": false,
+        "artifact": null,
+        "note": "Not yet bound to a signed shipped release artifact; source-tree version strings do not establish release availability."
+      },
+      "verificationEvidence": [
+        "core/crates/cloak-door/src/local_server/nanocode.rs",
+        "core/crates/cloak-door/src/local_server/probe.rs",
+        "desktop/crates/cloak-desktop-service/src/domains/local_runtime/engines.rs",
+        "desktop/crates/cloak-desktop-service/src/domains/workspace_agent/runtime.rs",
+        "desktop/crates/cloak-desktop-service/src/domains/workspace_agent.rs",
+        "desktop/crates/cloak-desktop/src/spheres/chat/picker/compare.rs",
+        "desktop/crates/cloak-desktop/src/spheres/chat/picker.rs",
+        "desktop/crates/cloak-desktop/src/spheres/chat/picker/routes.rs",
+        "desktop/crates/cloak-desktop/src/spheres/local/engines.rs",
+        "agent-worker/Cargo.toml",
+        "agent-worker/Cargo.lock"
+      ],
+      "statusTier": "implemented",
+      "releaseDeltaNote": "Apple silicon only. The separate Metal engine is unavailable on Windows and Linux."
+    },
+    {
       "id": "model_artifact_clone_reuse",
       "pillar": "Local AI & Work Serving",
       "platform": "rust_core",
@@ -858,11 +924,11 @@
           "core/crates/cloak-door/src/server.rs",
           "windows/src/views/ChatView.tsx"
         ],
-        "liveFilesSha256": "sha256:d66df46a80d0f595243c1ec6e75cd7f6edbc11be8fe9075cbc3a2ae41df6d3b7",
+        "liveFilesSha256": "sha256:a5f83654542a68fce4d39bc9b2219ccb20844e5bd667a17c23456b96c34acc75",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:d66df46a80d0f595243c1ec6e75cd7f6edbc11be8fe9075cbc3a2ae41df6d3b7",
+            "expectedFilesSha256": "sha256:a5f83654542a68fce4d39bc9b2219ccb20844e5bd667a17c23456b96c34acc75",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -870,7 +936,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:d66df46a80d0f595243c1ec6e75cd7f6edbc11be8fe9075cbc3a2ae41df6d3b7",
+            "expectedFilesSha256": "sha256:a5f83654542a68fce4d39bc9b2219ccb20844e5bd667a17c23456b96c34acc75",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -878,7 +944,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:d66df46a80d0f595243c1ec6e75cd7f6edbc11be8fe9075cbc3a2ae41df6d3b7",
+            "expectedFilesSha256": "sha256:a5f83654542a68fce4d39bc9b2219ccb20844e5bd667a17c23456b96c34acc75",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -886,7 +952,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:d66df46a80d0f595243c1ec6e75cd7f6edbc11be8fe9075cbc3a2ae41df6d3b7",
+            "expectedFilesSha256": "sha256:a5f83654542a68fce4d39bc9b2219ccb20844e5bd667a17c23456b96c34acc75",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -943,11 +1009,11 @@
           "desktop/crates/cloak-desktop/src/spheres/private_funds/tacit.rs",
           "reference/fixtures/tacit-pay.v1.json"
         ],
-        "liveFilesSha256": "sha256:c1ffee49face7158ee7673d5de367e5e5e596564d0ba7899efe00eb26373131f",
+        "liveFilesSha256": "sha256:1936ce26f8fd433a7309d1e6cf075c0a1c3d5bada866a597cad24c3d50017356",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:c1ffee49face7158ee7673d5de367e5e5e596564d0ba7899efe00eb26373131f",
+            "expectedFilesSha256": "sha256:1936ce26f8fd433a7309d1e6cf075c0a1c3d5bada866a597cad24c3d50017356",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -955,7 +1021,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:c1ffee49face7158ee7673d5de367e5e5e596564d0ba7899efe00eb26373131f",
+            "expectedFilesSha256": "sha256:1936ce26f8fd433a7309d1e6cf075c0a1c3d5bada866a597cad24c3d50017356",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -963,7 +1029,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:c1ffee49face7158ee7673d5de367e5e5e596564d0ba7899efe00eb26373131f",
+            "expectedFilesSha256": "sha256:1936ce26f8fd433a7309d1e6cf075c0a1c3d5bada866a597cad24c3d50017356",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -971,7 +1037,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:c1ffee49face7158ee7673d5de367e5e5e596564d0ba7899efe00eb26373131f",
+            "expectedFilesSha256": "sha256:1936ce26f8fd433a7309d1e6cf075c0a1c3d5bada866a597cad24c3d50017356",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1110,11 +1176,11 @@
           "desktop/helpers/macos-dictate/cloak-dictate.swift",
           "desktop/scripts/build_macos_dev.sh"
         ],
-        "liveFilesSha256": "sha256:5e5317543337b134919391b38377ee2b1ac534b67a4cdc5ed36a1684b3b228a1",
+        "liveFilesSha256": "sha256:a1867cc19f3217559b8f28b21d4ec269cac2cf2e3646feda1bd02c8268b6dba2",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:5e5317543337b134919391b38377ee2b1ac534b67a4cdc5ed36a1684b3b228a1",
+            "expectedFilesSha256": "sha256:a1867cc19f3217559b8f28b21d4ec269cac2cf2e3646feda1bd02c8268b6dba2",
             "command": null,
             "suite": null,
             "configuration": null,

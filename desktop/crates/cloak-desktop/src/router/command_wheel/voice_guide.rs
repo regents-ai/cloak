@@ -1,212 +1,142 @@
-//! A voice cue belongs to a control in this window. It never takes focus or moves the pointer.
+//! The current voice call sees only named Cloak controls painted in its own window.
 use super::*;
-use cloak_core::voice::speech_words;
+use cloak_core::voice::guide::{Choice, Control, Guide};
+use gpui_kit::component::WindowExt as _;
+use std::cell::RefCell;
 use std::time::Instant;
 
-const FROM: &str = "translate-from";
-const TO: &str = "translate-to";
-const LANGUAGE: &str = "language";
+pub(super) type Screen = Rc<RefCell<Vec<Control>>>;
 
 pub(super) struct FollowUp {
     page: CloakDestination,
-    at: Instant,
-    target: &'static str,
+    pub(super) idle_since: Option<Instant>,
+    pub(super) choice: Choice,
 }
 
 impl FollowUp {
-    pub(super) fn expired(&self, window: &Window, page: &CloakDestination) -> bool {
-        self.at.elapsed() >= Duration::from_secs(10)
+    pub(super) fn expired(
+        &self,
+        window: &Window,
+        page: &CloakDestination,
+        screen: &[Control],
+    ) -> bool {
+        self.idle_since
+            .is_some_and(|at| at.elapsed() >= Duration::from_secs(10))
             || !window.is_window_active()
             || self.page != *page
-    }
-
-    pub(super) fn asking(&self) -> bool {
-        self.target == LANGUAGE
+            || !self.choice.still_visible(screen)
     }
 }
 
 pub(super) struct Cue {
-    target: &'static str,
-    drawn: Rc<Cell<Option<&'static str>>>,
-    pub(super) started: Instant,
-}
-
-fn choice(words: &str, previous: &str) -> Option<&'static str> {
-    match words.strip_suffix(" one").unwrap_or(words) {
-        "from" | "source" | "first" | "1st" | "origen" | "primero" | "primera" => Some(FROM),
-        "to" | "target" | "second" | "2nd" | "destino" | "segundo" | "segunda" => Some(TO),
-        "one" | "1" | "uno" if previous == LANGUAGE => Some(FROM),
-        "too" | "two" | "2" | "dos" if previous == LANGUAGE => Some(TO),
-        "other" | "otra" | "otro" => match previous {
-            FROM => Some(TO),
-            TO => Some(FROM),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn clean_name(words: &str) -> &str {
-    words
-        .trim_start_matches("the ")
-        .trim_start_matches("el ")
-        .trim_start_matches("la ")
+    guide: Guide,
+    pub(super) in_transcript: bool,
+    drawn: Rc<Cell<bool>>,
+    started: Instant,
 }
 
 impl Cue {
-    pub(super) fn request(text: &str, follow: Option<&FollowUp>) -> Option<Self> {
-        let words = speech_words(text, false);
-        let words = words
-            .trim_start_matches("please ")
-            .trim_end_matches(" please");
-        let previous = follow.map(|f| f.target);
-        let correction = words
-            .strip_prefix("actually ")
-            .or_else(|| words.strip_prefix("mejor "));
-        let words = correction.unwrap_or(words);
-        if let Some(last @ (FROM | TO | LANGUAGE)) = previous
-            && let Some(target) =
-                choice(clean_name(words.strip_prefix("no ").unwrap_or(words)), last)
-        {
-            return Some(Self::point(target));
-        }
-        let name = [
-            "show me ",
-            "highlight ",
-            "circle ",
-            "point to ",
-            "where is ",
-            "where do i change ",
-            "where can i change ",
-            "how do i change ",
-            "where's ",
-            "muéstrame ",
-            "muestrame ",
-            "dónde está ",
-            "donde esta ",
-            "señala ",
-        ]
-        .iter()
-        .find_map(|prefix| words.strip_prefix(prefix))
-        .or(correction.filter(|_| follow.is_some()))?;
-        // The recognizer can settle the request and its correction as one phrase.
-        let name = name
-            .rsplit_once(" actually ")
-            .or_else(|| name.rsplit_once(" mejor "))
-            .map_or(name, |(_, revised)| revised);
-        let name = clean_name(name);
-        let target = match name
-            .trim_end_matches(" button")
-            .trim_start_matches("botón de ")
-        {
-            "mic" | "microphone" | "micrófono" | "microfono" | "crown" => "mic",
-            "input" | "text box" | "transcript" | "message box" | "transcripción" => "input",
-            "close" | "stop" | "stop voice" | "cerrar" | "detener" => "close",
-            "chat" | "quill" => "sphere-chat",
-            "local" | "local ai" => "sphere-local",
-            "cloud" | "nube" => "sphere-cloud",
-            "apps" | "connected apps" | "aplicaciones" => "sphere-apps",
-            "money" | "dinero" => "sphere-private-funds",
-            "work" | "trabajo" => "sphere-work",
-            "regents" => "sphere-regents",
-            "settings" | "ajustes" | "configuración" => "sphere-settings",
-            "help" | "ayuda" => "sidebar-open-help",
-            "translate" | "translation" | "traducir" => "translate-run",
-            "language" | "idioma" => LANGUAGE,
-            "source language" | "input language" | "idioma de origen" | "from" => FROM,
-            "target language" | "output language" | "idioma de destino" | "to" => TO,
-            "voice notes" | "notes" | "notas de voz" => "voice-notes",
-            "how to stop voice" | "how to stop listening" => "close",
-            "send" | "copy" | "example" | "font" | "line spacing" => "",
-            _ if name.ends_with(" button") || name.starts_with("botón ") => "",
-            _ => return None,
-        };
-        Some(Self::point(target))
-    }
-
-    fn point(target: &'static str) -> Self {
+    pub(super) fn new(guide: Guide, in_transcript: bool) -> Self {
         Self {
-            target,
+            guide,
+            in_transcript,
             drawn: Rc::default(),
             started: Instant::now(),
         }
     }
 
-    pub(super) fn follow_up(&self, page: CloakDestination) -> FollowUp {
-        FollowUp {
-            at: Instant::now(),
-            page,
-            target: self.drawn.get().unwrap_or(""),
-        }
+    pub(super) fn ring_visible(&self) -> bool {
+        self.started.elapsed() < Duration::from_millis(4500)
     }
 
-    // Only the selector actually painted inside the viewport can be highlighted.
-    pub(super) fn single_selector(&self) -> Option<Self> {
-        match (self.target, self.drawn.get()) {
-            (LANGUAGE, Some(id @ (FROM | TO))) => Some(Self::point(id)),
-            _ => None,
-        }
-    }
-
-    pub(super) fn feedback(&self, spanish: bool) -> Option<String> {
-        if let Some(target) = self.drawn.get() {
-            return Some(
-                if target == LANGUAGE {
-                    Format::pick(spanish, "¿Origen o destino?", "From or To?")
-                } else {
-                    Format::pick(spanish, "Aquí.", "Right here.")
-                }
-                .into(),
-            );
-        }
-        (self.started.elapsed() >= Duration::from_millis(400)).then(|| {
-            Format::pick(
+    pub(super) fn feedback(
+        &self,
+        screen: &[Control],
+        page: CloakDestination,
+        spanish: bool,
+    ) -> Option<(String, Option<FollowUp>)> {
+        let Some(choice) = self.guide.choice().filter(|c| c.still_visible(screen)) else {
+            let message = Format::pick(
                 spanish,
-                "No veo ese control aquí.",
-                "I can’t see that control. Which one in Cloak?",
-            )
-            .into()
-        })
-    }
-
-    pub(super) fn ring(&self, id: &str, cx: &App) -> Option<AnyElement> {
-        if self.target == LANGUAGE {
-            let selector = match id {
-                FROM => FROM,
-                TO => TO,
-                _ => return None,
-            };
-            let seen = self.drawn.clone();
-            // Inspect both controls in the same paint pass, without showing two rings.
-            return Some(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, w, _| {
-                        if visible(bounds, w) {
-                            seen.set(Some(match seen.get() {
-                                Some(other) if other != selector => LANGUAGE,
-                                _ => selector,
-                            }));
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0()
-                .into_any_element(),
+                "Ese control no está disponible aquí.",
+                "That control isn’t available here.",
             );
-        }
-        let target = self.target;
-        if target != id {
+            return Some((message.into(), None));
+        };
+        // A busy window may paint late. Only a painted ring confirms a selection.
+        if !choice.asking() && !self.drawn.get() {
             return None;
         }
-        let drawn = self.drawn.clone();
+        let follow = FollowUp {
+            idle_since: None,
+            page,
+            choice: choice.clone(),
+        };
+        let answer = choice.feedback(spanish);
+        Some((answer, Some(follow)))
+    }
+}
+
+impl WorkspaceWindow {
+    pub(crate) fn begin_voice_frame(&self, cx: &App) {
+        if let Some(call) = self.shell_overlay_state(cx).and_then(|st| st.call.as_ref()) {
+            call.screen.borrow_mut().clear();
+        }
+    }
+
+    // Labels are supplied by the controls, never by the contents of an input or a document.
+    pub(crate) fn voice_ring(
+        &self,
+        id: &str,
+        label: &str,
+        group: &'static str,
+        enabled: bool,
+        current: bool,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let state = self.shell_overlay_state(cx)?;
+        let call = state.call.as_ref()?;
+        if call.task.is_some()
+            || (self.rail_peek_open && !matches!(group, "sidebar" | "voice controls"))
+            || state.wheel.visible
+            || self.onboarding.modal_open
+            || self.active_context_prompt.is_some()
+        {
+            return None;
+        }
+        let owner = call.window;
+        let screen = call.screen.clone();
+        let control = Control {
+            id: id.into(),
+            label: label.into(),
+            group,
+            enabled,
+            current,
+        };
+        let drawn = call
+            .guide
+            .as_ref()
+            .filter(|cue| cue.ring_visible())
+            .and_then(|cue| (cue.guide.choice()?.target()? == &control).then(|| cue.drawn.clone()));
+        let highlight = drawn.is_some();
         let accent = cx.theme().primary;
         let round = id == "mic";
         let ring = canvas(
             |_, _, _| (),
-            move |bounds, _, w, _| {
-                drawn.set(visible(bounds, w).then_some(target));
-                if drawn.get().is_none() {
+            move |bounds, _, w, cx| {
+                if w.window_handle() != owner {
+                    return;
+                }
+                let outer = bounds.dilate(px(5.));
+                let visible = !bounds.is_empty()
+                    && !w.has_active_dialog(cx)
+                    && outer.intersect(&w.content_mask().bounds) == outer;
+                if visible {
+                    screen.borrow_mut().push(control);
+                }
+                let Some(drawn) = drawn else { return };
+                drawn.set(visible);
+                if !visible {
                     return;
                 }
                 let radius = if round { px(40.) } else { px(9.) };
@@ -220,7 +150,11 @@ impl Cue {
                 }
             },
         )
-        .size_full();
+        .absolute()
+        .inset_0();
+        if !highlight {
+            return Some(ring.into_any_element());
+        }
         let overlay = div()
             .id(format!("voice-guide-{id}"))
             .absolute()
@@ -240,21 +174,5 @@ impl Cue {
                 )
                 .into_any_element()
         })
-    }
-}
-
-fn visible(bounds: Bounds<Pixels>, w: &Window) -> bool {
-    let outer = bounds.dilate(px(5.));
-    !bounds.is_empty() && outer.intersect(&w.content_mask().bounds) == outer
-}
-
-impl WorkspaceWindow {
-    pub(crate) fn voice_ring(&self, id: &str, cx: &App) -> Option<AnyElement> {
-        self.shell_overlay_state(cx)?
-            .call
-            .as_ref()?
-            .guide
-            .as_ref()?
-            .ring(id, cx)
     }
 }

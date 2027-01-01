@@ -1340,6 +1340,7 @@ impl WorkspaceWindow {
                 if live_gen == s.service_generation {
                     self.active_context_prompt =
                         prompt.filter(|_| !s.locked && !self.is_any_break_ui_active(cx));
+                    self.trigger_agent_home_refresh(cx);
                 }
                 cx.notify();
             }
@@ -3101,6 +3102,7 @@ impl Render for WorkspaceWindow {
         self.sync_pearl_ui(window, cx);
         self.sync_chat_unread_state(None, cx);
         self.frame_count = self.frame_count.saturating_add(1);
+        self.begin_voice_frame(cx);
         if self.frame_count == 1
             && let Some((start, slot)) = self.first_frame_probe.take()
             && let Ok(mut g) = slot.lock()

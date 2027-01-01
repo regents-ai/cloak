@@ -86,7 +86,7 @@ pub(crate) const PEARL_DESCRIPTION: &str = concat!(
 );
 
 pub(crate) mod gallery {
-    use cloak_ui_kit::{BrandMark, LucideIcon, NoticeTone, ThemeTokens, UiSurface};
+    use cloak_ui_kit::{BrandMark, Btn, LucideIcon, NoticeTone, ThemeTokens, UiSurface};
     use gpui_kit::component::{
         Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -97,26 +97,16 @@ pub(crate) mod gallery {
 
     const GROUP: &str = "sphere-gallery-card";
 
-    // Keep the button in layout and in the tab order, including when the pointer is elsewhere.
-    fn action(button: Button) -> Button {
-        button
-            .opacity(0.)
-            .group_hover(GROUP, |s| s.opacity(1.))
-            .focus(|s| s.opacity(1.))
-    }
-
     pub(crate) fn icon(id: String, label: String, icon: LucideIcon) -> Button {
-        action(
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .size(px(24.))
-                .p_0()
-                .rounded(px(6.))
-                .accessibility_label(label.clone())
-                .tooltip(label)
-                .child(BrandMark::icon(icon, 14.)),
-        )
+        Button::new(id)
+            .ghost()
+            .xsmall()
+            .size(px(24.))
+            .p_0()
+            .rounded(px(6.))
+            .accessibility_label(label.clone())
+            .tooltip(label)
+            .child(BrandMark::icon(icon, 14.))
     }
 
     pub(crate) fn card<V: 'static>(
@@ -133,8 +123,8 @@ pub(crate) mod gallery {
             cx.stop_propagation();
             navigate(this, w, cx);
         };
-        let launch =
-            icon(id, format!("{verb} {title}"), LucideIcon::ArrowRight).on_click(cx.listener(open));
+        let launch = Btn::act(id, verb, Btn::Secondary, cx.listener(open))
+            .accessibility_label(format!("{verb} {title}"));
         let tok = ThemeTokens::of(cx);
         let hover = tok.fg.opacity(if tok.dark { 0.055 } else { 0.045 });
         let press = tok.fg.opacity(if tok.dark { 0.115 } else { 0.095 });

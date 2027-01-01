@@ -60,9 +60,21 @@ Between questions the microphone stays on, but the local model waits.
 
 ### Find a control
 
-In **Local → Voice**, say “Show me the language.” When Quill asks “From or To?”, say “To.”
-Say “No, the other one” to move the ring to **From**. Neither language changes.
-Quill only points to controls it can see in Cloak. Move the pointer, switch pages or wait ten seconds to end the choice.
+Keep Cloak in front and ask “What can you do here?” Quill lists groups it can point to in this window.
+Say “Tabs” to hear the available tabs, then name one or say “Show me the second one.”
+You can also describe what you need. The local model can suggest a match from the choices.
+
+Say “Next” or “Previous” to move the ring. In **Local → Voice**, try “Show me the language,”
+then “To,” then “No, the other one.” The ring moves to **From**. If several choices remain,
+Quill asks which one you mean. You decide whether to click.
+
+Moving the pointer, typing, switching pages or leaving Cloak clears the choice.
+It also clears after ten seconds without a reply.
+
+### Ask about integrations
+
+Try “Suggest a Cloak workflow for model downloads.” Quill can explain where to check model fit and
+review a proposal in Swarm. Asking for a workflow leaves the download and permissions unchanged.
 
 ### Guide a running task
 

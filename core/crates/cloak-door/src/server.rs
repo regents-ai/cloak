@@ -1984,16 +1984,22 @@ async fn handle_private_pay_propose(State(state): State<DoorState>, headers: Hea
     }.await, false)
 }
 
-async fn handle_context_mcp(State(state): State<DoorState>, headers: HeaderMap, body: Body) -> Response {
+async fn handle_context_mcp(
+    State(state): State<DoorState>, axum::extract::RawQuery(query): axum::extract::RawQuery, headers: HeaderMap, body: Body,
+) -> Response {
     respond(async {
         let caller = admit_context_mcp_caller(&state, &headers)?;
         let backend = require_context_backend(&state)?;
         let bytes = to_bytes(body, 512 * 1024).await
             .map_err(|_| DoorFailure::bad_request("invalid_request", "MCP request body too large or unreadable."))?;
         Ok(match caller {
-            ContextMcpCaller::Local(app) => state.context_response(
-                &app, context_api::handle_mcp_jsonrpc(&backend, app.id, &app.name, &bytes),
-            ).await,
+            ContextMcpCaller::Local(app) => {
+                let compact = query.is_some_and(|q| url::form_urlencoded::parse(q.as_bytes())
+                    .any(|(k, v)| k == "compact" && v == "1"));
+                state.context_response(&app, async {
+                    context_api::mcp_reply(&backend, app.id, &app.name, &bytes, None, false, compact).await.0
+                }).await
+            }
             ContextMcpCaller::Remote { lease_id, app_name, allowed_tools, data_dir } => {
                 let (resp, redacted) = CONTEXT_CALL.scope((state.clone(), lease_id, None),
                     context_api::handle_mcp_jsonrpc_scoped(&backend, lease_id, &app_name, &bytes, Some(&allowed_tools), true)).await;

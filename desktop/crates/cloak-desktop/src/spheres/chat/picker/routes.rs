@@ -199,6 +199,7 @@ pub(super) fn render_picker_brand_strip(
     t: &ConversationThread,
     group: &str,
     matched_routes: Option<&[&'static str]>,
+    external: Option<&CompareSpec>,
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Option<Stateful<Div>> {
@@ -209,10 +210,6 @@ pub(super) fn render_picker_brand_strip(
     // A single route already has its own model row.
     routes.clone().nth(1)?;
     let ctx = vc.ctx();
-    let active = t
-        .locked_route
-        .as_ref()
-        .map_or(t.selected_route_id.as_str(), |l| l.route_id.as_str());
     let first_local = vc
         .ws
         .local_models
@@ -235,6 +232,8 @@ pub(super) fn render_picker_brand_strip(
                 .map(|m| (m.id.clone(), m.id.clone()))
         } else if r.route_id == "local" {
             first_local.map(|m| (m.model_id.clone(), m.display_name.clone()))
+        } else if r.route_id == "external_local" {
+            external.map(|m| (m.model_id.clone(), m.display_name.clone()))
         } else if r.route_id == "blackthorn"
             && let Some(m) = vc.service.blackthorn_live_models().into_iter().next()
         {
@@ -262,7 +261,7 @@ pub(super) fn render_picker_brand_strip(
             format!("chat-picker-brand-{rid}"),
             mark,
             r.display_name,
-            rid == active,
+            rid == vc.route,
             !(ok && (setup_local || setup_cloud.is_some() || target.is_some())),
             move |_, w, cx| {
                 if setup_local {

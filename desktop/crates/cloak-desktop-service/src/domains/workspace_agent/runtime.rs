@@ -17,7 +17,7 @@ use crate::domains::door_gateway::{
     load_readonly_cloak_config as load_readonly_config, resolve_tor_socket_addr,
 };
 use crate::domains::external_mcp::{ExternalMcpAgentTool, LocalAskMcp};
-use crate::domains::local_runtime::engines::{MAX_CUSTOM_ENDPOINTS, read_engines_config};
+use crate::domains::local_runtime::engines::{MAX_CUSTOM_ENDPOINTS, nanocode, read_engines_config};
 use cloak_agent_client::{
     AgentService, AgentServiceConfig, AgentSessionSnapshot, DoorHttpTransport, HostModelTransport,
     SessionPhase, StagedProposal, locate_agent_worker_binary,
@@ -1330,11 +1330,54 @@ impl LocalEndpointSpec {
         Self::from_plan(plan, running, model_id, model_label, Some(data_dir))
     }
 
-    fn upstream(&self, url: &str) -> Result<LoopbackUpstreamAdapter, cloak_door::LocalServerError> {
-        if let Some(client) = self.managed.as_ref().and_then(|ep| ep.client.as_ref()) {
-            return Ok(LoopbackUpstreamAdapter::for_managed(client.0.clone()));
+    async fn open_async(
+        &self,
+        service: &DesktopService,
+        target: &StreamTarget,
+        managed_llama: &ManagedLlamaRuntime,
+        cancel: &ActiveRunCancel,
+    ) -> Result<(String, String, LoopbackUpstreamAdapter), Result<&'static str, String>> {
+        if let LocalEndpointPlan::ApprovedExternal(approved) = &self.plan
+            && approved.kind.as_deref() == Some(nanocode::KIND)
+        {
+            if approved
+                .explicit_model
+                .as_deref()
+                .is_some_and(|m| !matches!(m, nanocode::MODEL | nanocode::PICKER_ID))
+            {
+                return Err(Err(preserved("Select the offline model for Nanocode.")));
+            }
+            set_thread_activity(target, "Joining Nanocode Offline…", 1);
+            let url = approved.url.clone();
+            let stopped = cancel.cancelled.clone();
+            let upstream = tokio::select! {
+                biased;
+                () = cancel.wait_cancelled() => return Err(Ok("Stopped before joining Nanocode.")),
+                result = tokio::task::spawn_blocking(move || nanocode::join(&url, &stopped)) => result
+                    .map_err(|_| Err(preserved("Couldn’t check Nanocode Offline.")))?
+                    .map_err(|e| Err(preserved(e)))?,
+            };
+            return Ok((approved.url.clone(), nanocode::MODEL.into(), upstream));
         }
-        LoopbackUpstreamAdapter::new(Some(url.to_owned()))
+        if self.model_id == nanocode::PICKER_ID && self.is_external() {
+            return Err(Err(preserved(
+                "In Local → Models → Engines, choose Use in Chat for Nanocode Offline.",
+            )));
+        }
+        let (url, model) = self
+            .resolve_async(service, target, managed_llama, cancel)
+            .await?;
+        let upstream = if let Some(client) = self.managed.as_ref().and_then(|ep| ep.client.as_ref())
+        {
+            LoopbackUpstreamAdapter::for_managed(client.0.clone())
+        } else if self.managed.is_none() && self.is_private_managed_local() {
+            let client = cloak_door::LocalLoopbackClient::for_bundled_llama(&url)
+                .map_err(|e| Err(preserved(e)))?;
+            LoopbackUpstreamAdapter::from_resolver(move || Ok(client.clone()))
+        } else {
+            LoopbackUpstreamAdapter::new(Some(url.clone())).map_err(|e| Err(preserved(e)))?
+        };
+        Ok((url, model, upstream))
     }
 
     fn is_external(&self) -> bool {
@@ -1682,6 +1725,7 @@ fn format_user_prompt_with_attachments(
 }
 
 fn build_openai_messages(
+    voice: Option<&str>,
     included_prefs: &[String],
     compacted_summary: Option<&str>,
     history: &[WorkspaceMessage],
@@ -1698,6 +1742,9 @@ fn build_openai_messages(
     }
     if let Some(summary) = compacted_summary.map(str::trim).filter(|s| !s.is_empty()) {
         sys_blocks.push(format!("Earlier conversation context summary:\n{summary}"));
+    }
+    if let Some(instructions) = voice {
+        sys_blocks.push(instructions.to_owned());
     }
     if !sys_blocks.is_empty() {
         msgs.push(json!({ "role": "system", "content": sys_blocks.join("\n\n") }));
@@ -1766,14 +1813,15 @@ fn build_local_openai_messages(
         .any(|m| matches!(m.kind, LocalMediaKind::Image { .. }));
     let has_any_media = !input.local_media.is_empty();
     let prompt_with_personal = compose_private_local_prompt(input, endpoint);
-    let local_prefs = if endpoint.is_private_managed_local() {
-        input.included_prefs
+    let (local_prefs, voice) = if endpoint.is_private_managed_local() {
+        (input.included_prefs, input.voice_instructions)
     } else {
-        &[]
+        (&[][..], None)
     };
     if !has_any_media {
         return Ok((
             build_openai_messages(
+                voice,
                 local_prefs,
                 input.compacted_summary,
                 input.history,
@@ -1854,8 +1902,14 @@ fn build_local_openai_messages(
     let user_text = format_user_prompt_with_attachments(&prompt_with_personal, input.attachments);
     content_parts.push(json!({ "type": "text", "text": user_text }));
 
-    let mut msgs =
-        build_openai_messages(local_prefs, input.compacted_summary, input.history, "", &[]);
+    let mut msgs = build_openai_messages(
+        voice,
+        local_prefs,
+        input.compacted_summary,
+        input.history,
+        "",
+        &[],
+    );
     if let Some(last) = msgs.last_mut() {
         *last = json!({ "role": "user", "content": content_parts });
     }
@@ -1934,6 +1988,7 @@ pub(crate) struct AskPrepareInput<'a> {
     pub history: &'a [WorkspaceMessage],
     pub compacted_summary: Option<&'a str>,
     pub included_prefs: &'a [String],
+    pub voice_instructions: Option<&'a str>,
     pub profile: SecurityProfile,
     pub offline: bool,
     pub tor_available: bool,
@@ -2528,10 +2583,14 @@ pub(crate) fn prepare_ask_dispatch(
                     }
                 }
             };
-            let instructions = "Answer concisely, accurately, and directly on this Mac. \
+            let mut instructions = "Answer concisely, accurately, and directly on this Mac. \
                  If provided local context or file excerpts, use them faithfully and never \
                  invent missing facts."
                 .to_owned();
+            if let Some(voice) = input.voice_instructions {
+                instructions.push('\n');
+                instructions.push_str(voice);
+            }
             return Ok(PreparedAskDispatch::AppleFoundation {
                 helper_path: helper_path.to_path_buf(),
                 instructions,
@@ -2606,7 +2665,7 @@ pub(crate) fn prepare_ask_dispatch(
 
     let mut payload_val = json!({
         "model": model_id,
-        "messages": build_openai_messages(&[], input.compacted_summary, input.history, input.prompt, &[]),
+        "messages": build_openai_messages(None, &[], input.compacted_summary, input.history, input.prompt, &[]),
         "stream": !matches!(
             door_route,
             DoorRoute::OrbioIncognito | DoorRoute::OpenGradientVerified | DoorRoute::Zkapi
@@ -2693,6 +2752,7 @@ pub(crate) struct AskTurnTask {
     pub dispatched_attachments: Vec<super::ChatAttachment>,
     pub acquired_route_lock: bool,
     pub promote_comparison_save: bool,
+    pub voice: Option<cloak_core::voice::guide::VoicePrompt>,
     pub cancel: ActiveRunCancel,
     pub managed_llama: Arc<ManagedLlamaRuntime>,
 }
@@ -3057,6 +3117,10 @@ pub(crate) fn spawn_ask_turn(
                 prepared,
                 &task.cancel,
                 &task.managed_llama,
+                task.voice
+                    .as_ref()
+                    .filter(|v| v.menu.is_none())
+                    .map(|_| task.user_msg.content.as_str()),
             )
             .await
         };
@@ -3956,7 +4020,9 @@ async fn execute_ask_async(
     prepared: PreparedAskDispatch,
     cancel: &ActiveRunCancel,
     managed_llama: &Arc<ManagedLlamaRuntime>,
+    question: Option<&str>,
 ) -> Result<AskCompletion, AskFailure> {
+    use cloak_door::context_api::discovery::guide;
     let activity = |message: String| set_thread_activity(target, message, 2);
     let spend_sink = || {
         service.door_spend_sink().ok_or_else(|| {
@@ -3968,23 +4034,20 @@ async fn execute_ask_async(
     let (pending, tor_proxy, provider) = match prepared {
         PreparedAskDispatch::LocalLoopback {
             endpoint,
-            messages,
+            mut messages,
             reasoning_effort,
             direct_reply,
             has_video_media,
             has_mixed_video_and_image,
             approved_server_kind,
         } => {
-            let (resolved_url, model_id) = endpoint
-                .resolve_async(service, target, managed_llama, cancel)
+            let (resolved_url, model_id, upstream) = endpoint
+                .open_async(service, target, managed_llama, cancel)
                 .await
                 .map_err(|e| match e {
                     Ok(stop_msg) => AskFailure::StoppedBeforeSend(stop_msg),
                     Err(msg) => AskFailure::NotSent(msg),
                 })?;
-            let upstream = endpoint
-                .upstream(&resolved_url)
-                .map_err(AskFailure::preserved)?;
             if has_video_media
                 && !approved_server_kind
                     .as_deref()
@@ -4059,9 +4122,23 @@ async fn execute_ask_async(
             if cancel.is_cancelled() {
                 return Err(AskFailure::StoppedBeforeSend("Stopped before sending."));
             }
-            let mcp_tools = service
+            let mut mcp_tools = service
                 .workspace_mcp_tools(Some(target.local_ask_mcp()))
                 .tools;
+            if endpoint.is_private_managed_local()
+                && let Some(note) = question
+                    .and_then(|q| guide::guidance(q, mcp_tools.iter().map(|t| t.definition())))
+            {
+                mcp_tools.clear();
+                if let Some(msg) = messages.first_mut().filter(|m| m["role"] == "system") {
+                    msg["content"] = json!(format!(
+                        "{}{note}",
+                        msg["content"].as_str().unwrap_or_default()
+                    ));
+                } else {
+                    messages.insert(0, json!({"role":"system","content":note}));
+                }
+            }
             if !mcp_tools.is_empty() {
                 return run_local_external_mcp_tool_loop(
                     service,
@@ -4117,10 +4194,13 @@ async fn execute_ask_async(
         }
         PreparedAskDispatch::AppleFoundation {
             helper_path,
-            instructions,
+            mut instructions,
             prompt,
             ..
         } => {
+            if let Some(note) = question.and_then(|q| guide::guidance(q, std::iter::empty())) {
+                instructions.push_str(&note);
+            }
             activity(format!(
                 "Answering on this Mac with {}...",
                 cloak_platform::APPLE_FOUNDATION_DISPLAY_LABEL
@@ -5350,6 +5430,13 @@ fn commit_ask_result(
     let thread_id = task.thread_id;
     let run_gen = task.run_gen;
     let service = task.service;
+    // Keep the original usage in the receipt. When answering a menu, the model picks
+    // labels and Cloak supplies their names, without guessing where a control lives.
+    let guidance = task
+        .voice
+        .and_then(|v| v.menu)
+        .zip(result.as_ref().ok())
+        .map(|(menu, done)| menu.selection(&done.text));
     let arc = target.inner.upgrade()?;
     let mut g = arc.lock().expect("service lock");
     let (stop, unsent) = match &result {
@@ -5446,7 +5533,7 @@ fn commit_ask_result(
                 receipt,
                 user_msg,
                 CompletedTurnReply {
-                    text: done.text,
+                    text: guidance.unwrap_or(done.text),
                     citations: Vec::new(),
                     work_trace,
                 },
@@ -6963,8 +7050,8 @@ async fn execute_agent_inner(
         Option<PassRevokeGuard>,
     ) = match &task.prepared.upstream {
         PreparedAgentUpstream::Local(endpoint) => {
-            let (url, model) = match endpoint
-                .resolve_async(service.get(), target, &task.managed_llama, &task.cancel)
+            let (url, model, loopback) = match endpoint
+                .open_async(service.get(), target, &task.managed_llama, &task.cancel)
                 .await
             {
                 Ok(pair) => pair,
@@ -6976,14 +7063,6 @@ async fn execute_agent_inner(
                     "Confined agent turn stopped before launch.",
                 );
             }
-            let loopback = match endpoint.upstream(&url) {
-                Ok(u) => u,
-                Err(e) => {
-                    return AgentExecOutcome::Failed(preserved(format!(
-                        "Invalid local model endpoint: {e}."
-                    )));
-                }
-            };
             let obs = Arc::new(ObservingLocalUpstream::new(
                 loopback,
                 service.clone(),

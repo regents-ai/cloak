@@ -311,9 +311,15 @@ impl WorkspaceWindow {
                 cx.notify();
             }),
         )
-        .small();
+        .small()
+        .px_4()
+        .h(px(32.))
+        .mx_auto();
         let body = v_flex()
+            .w_full()
             .max_w(px(640.))
+            .flex_shrink_0()
+            .my_auto()
             .gap_3()
             .child(
                 div()
@@ -327,7 +333,9 @@ impl WorkspaceWindow {
                 cx,
             ))
             .child(accept);
-        UiSurface::scroll_pane("private-funds-terms-gate").child(body)
+        UiSurface::scroll_pane("private-funds-terms-gate")
+            .items_center()
+            .child(body)
     }
 
     pub(super) fn render_rail_sidebar(
@@ -416,6 +424,9 @@ impl WorkspaceWindow {
                         ("Tor Required", T::Caution)
                     }
                 }
+                P::AllModesOnly if st.active_rail == PrivateFundsRailId::Coinbase && !all_modes => {
+                    ("Normal Web required", T::Caution)
+                }
                 P::AllModesOnly => ("Normal Web", T::PrivateCloud),
                 P::OfflineDevnetPreview => ("Offline Devnet", T::Neutral),
             }
@@ -457,6 +468,7 @@ impl WorkspaceWindow {
                 cx.notify();
             }),
         );
+        let coinbase = active == PrivateFundsRailId::Coinbase;
         let nav = UiSurface::row_wrap()
             .gap_2()
             .when(window.viewport_size().width >= px(900.), |nav| {
@@ -478,11 +490,20 @@ impl WorkspaceWindow {
                         .items_center()
                         .gap_1p5()
                         .child(private_rail_mark(active, 16.0, cx))
-                        .child(UiSurface::heading_sm(active.spec().title)),
+                        .child(UiSurface::heading_sm(active.spec().title))
+                        .when(coinbase, |row| {
+                            row.children(
+                                super::rail_value_card(active).map(|card| card.info_button()),
+                            )
+                        }),
                 )
             })
             .child(StatusPill::privacy(pill_text, pill_tone, cx))
-            .children(super::rail_value_card(active).map(|card| card.guide(cx)));
+            .children(
+                super::rail_value_card(active)
+                    .filter(|_| !coinbase)
+                    .map(|card| card.guide(cx)),
+            );
 
         use ActivePrivateModal as M;
         let locked = sess.private_locked();
@@ -531,46 +552,49 @@ impl WorkspaceWindow {
                 this.pf_update(cx, |s| s.privacy_shield_hidden ^= true);
             }),
         );
-        let actions = UiSurface::row_wrap()
-            .gap_1()
-            .child(shield)
-            .children(modals.map(|(id, label, icon, modal)| {
-                Btn::symbol(
-                    id,
-                    label,
-                    icon,
-                    cx.listener(move |this, _: &ClickEvent, w, cx| {
-                        ensure_window_inputs(w, cx, &this.window_id);
-                        let scan = with_window_state(cx, &this.window_id, |s| {
-                            s.focus_modal(modal);
-                            modal == M::HardwareSigner && !s.hw.scanned_once
-                        });
-                        if scan {
-                            this.scan_hardware_devices_live(cx);
-                        }
-                        cx.notify();
-                    }),
-                )
-                .disabled(locked)
-            }))
-            .child(
-                Btn::of(
-                    "private-lock-wipe",
-                    "Lock Money",
-                    Btn::Secondary,
-                    locked,
-                    cx.listener(|this, _, w, cx| {
-                        this.evict_private_funds_qr_slot(cx);
-                        this.clear_rail_secrets("Private Funds Lock Money", cx);
-                        this.lock_and_wipe_private_funds(w, cx);
-                    }),
-                )
-                .accessibility_label("Lock Money and clear open private details")
-                .tooltip(
-                    "Locks Money and clears open private details from this view. Saved wallets \
+        let actions =
+            UiSurface::row_wrap()
+                .gap_1()
+                .child(shield)
+                .children(modals.into_iter().filter(|_| !coinbase).map(
+                    |(id, label, icon, modal)| {
+                        Btn::symbol(
+                            id,
+                            label,
+                            icon,
+                            cx.listener(move |this, _: &ClickEvent, w, cx| {
+                                ensure_window_inputs(w, cx, &this.window_id);
+                                let scan = with_window_state(cx, &this.window_id, |s| {
+                                    s.focus_modal(modal);
+                                    modal == M::HardwareSigner && !s.hw.scanned_once
+                                });
+                                if scan {
+                                    this.scan_hardware_devices_live(cx);
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .disabled(locked)
+                    },
+                ))
+                .child(
+                    Btn::of(
+                        "private-lock-wipe",
+                        "Lock Money",
+                        Btn::Secondary,
+                        locked,
+                        cx.listener(|this, _, w, cx| {
+                            this.evict_private_funds_qr_slot(cx);
+                            this.clear_rail_secrets("Private Funds Lock Money", cx);
+                            this.lock_and_wipe_private_funds(w, cx);
+                        }),
+                    )
+                    .accessibility_label("Lock Money and clear open private details")
+                    .tooltip(
+                        "Locks Money and clears open private details from this view. Saved wallets \
                      are not deleted.",
-                ),
-            );
+                    ),
+                );
         let toolbar = UiSurface::col()
             .id("private-shared-toolbar")
             .when(!show_sidebar, |tb| {
@@ -590,6 +614,7 @@ impl WorkspaceWindow {
                     window.viewport_size().width - px(212.),
                     window,
                     cx,
+                    |id, name, active| self.voice_ring(id, name, "tabs", true, active, cx),
                     cx.listener(|this, sub: &Route, w, cx| {
                         this.navigate_destination(
                             CloakDestination::PrivateFunds { sub: *sub },
@@ -606,7 +631,13 @@ impl WorkspaceWindow {
             !show_sidebar,
         )
         .top_toolbar(div().px_3().pt_3().child(toolbar))
-        .header(self.render_posture_banner(st, sess, posture, cx))
+        .maybe_header(
+            (!coinbase || locked || !posture.network_allowed || posture.requires_hard_teardown)
+                .then(|| {
+                    self.render_posture_banner(st, sess, posture, cx)
+                        .into_any_element()
+                }),
+        )
     }
 
     pub(super) fn request_private_funds_unlock(&mut self, cx: &mut Context<Self>) {
@@ -720,7 +751,10 @@ impl WorkspaceWindow {
                     this.open_settings_at(SettingsAnchor::Connections, w, cx);
                 }),
             ))
-        } else if !sess.offline_session_enforced && !sess.tor_available {
+        } else if !sess.offline_session_enforced
+            && st.active_rail != PrivateFundsRailId::Coinbase
+            && !sess.tor_available
+        {
             let p = st.tor_probe_gen.is_some();
             let dis = p || self.is_any_break_ui_active(cx);
             Some(Btn::v_primary(
@@ -801,8 +835,7 @@ impl WorkspaceWindow {
             "Install and pin gnosis_vpn-ctl above, then start your worker to list HOPR exit nodes."
                 .into()
         } else if active_rail == PrivateFundsRailId::Coinbase {
-            "Complete Device Login in Terminal (`coinbase env live --login`), then click Sync Balances."
-                .into()
+            "The last sync returned no assets.".into()
         } else if st.wallet_sidecar_ready() {
             "Sync this rail or record a review to see entries here.".into()
         } else {

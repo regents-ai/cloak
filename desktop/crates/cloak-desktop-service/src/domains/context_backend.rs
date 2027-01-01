@@ -32,10 +32,17 @@ const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 const LOCKED: &str =
     "Cloak is locked. Unlock Cloak before apps can access local context or MCP tools.";
 
+// A connected app can run concurrent tasks. Bind an open prompt to the task that actually asked.
+tokio::task_local! {
+    pub(super) static REQUESTING_TASK: Uuid;
+}
+
 struct PendingContextPrompt {
     prompt: ContextPermissionPromptDto,
+    task_id: Option<Uuid>,
     generation: u64,
-    responder: oneshot::Sender<ContextPermissionDecision>,
+    // Only the prompt currently shown to the owner can accept a response.
+    responder: Option<oneshot::Sender<ContextPermissionDecision>>,
 }
 
 pub(crate) struct DesktopContextBackend {
@@ -52,7 +59,7 @@ pub(crate) struct DesktopContextBackend {
     private_inbox: Arc<Mutex<PrivateInboxStore>>,
     taskmarket_gate: Arc<AsyncMutex<()>>,
     prompt_gate: Arc<AsyncMutex<()>>,
-    active_prompt: Arc<Mutex<Option<PendingContextPrompt>>>,
+    prompts: Mutex<Vec<PendingContextPrompt>>,
 }
 
 fn parse_tor_proxy(raw: &str) -> (Option<u16>, Option<String>) {
@@ -137,7 +144,7 @@ impl DesktopContextBackend {
             private_inbox: Arc::new(Mutex::new(PrivateInboxStore::open(data_dir))),
             taskmarket_gate: Arc::default(),
             prompt_gate: Arc::default(),
-            active_prompt: Arc::default(),
+            prompts: Mutex::default(),
         }
     }
 
@@ -265,14 +272,33 @@ impl DesktopContextBackend {
 
     pub(super) fn active_prompt(&self) -> Option<ContextPermissionPromptDto> {
         let generation = self.unlocked_generation()?;
-        let active = self.active_prompt.lock().ok()?;
-        let pending = active.as_ref()?;
-        (pending.generation == generation).then(|| pending.prompt.clone())
+        self.prompts
+            .lock()
+            .ok()?
+            .iter()
+            .find(|p| p.responder.is_some() && p.generation == generation)
+            .map(|p| p.prompt.clone())
+    }
+
+    pub(super) fn task_prompt_scope(
+        &self,
+        task: Uuid,
+        app: Uuid,
+        generation: u64,
+    ) -> Option<ContextPermissionScope> {
+        self.prompts
+            .lock()
+            .ok()?
+            .iter()
+            .find(|p| {
+                p.task_id == Some(task) && p.prompt.app_id == app && p.generation == generation
+            })
+            .map(|p| p.prompt.scope)
     }
 
     fn begin_prompt(
         &self,
-        prompt: ContextPermissionPromptDto,
+        id: Uuid,
         generation: u64,
     ) -> Option<oneshot::Receiver<ContextPermissionDecision>> {
         let inner = self.inner_weak.upgrade()?;
@@ -280,15 +306,14 @@ impl DesktopContextBackend {
         if g.meta.locked || g.meta.apps_paused || g.meta.service_generation != generation {
             return None;
         }
-        let mut active = self.active_prompt.lock().ok()?;
+        let mut prompts = self.prompts.lock().ok()?;
+        let pending = prompts.iter_mut().find(|p| p.prompt.prompt_id == id)?;
         let state = self.door_state.lock().ok()?.clone()?;
-        state.with_current_app_request(prompt.app_id, || ())?;
+        state.with_current_app_request(pending.prompt.app_id, || ())?;
         let (responder, rx) = oneshot::channel();
-        *active = Some(PendingContextPrompt {
-            prompt: prompt.clone(),
-            generation,
-            responder,
-        });
+        pending.responder = Some(responder);
+        let prompt = pending.prompt.clone();
+        drop(prompts);
         Self::emit(
             &mut g,
             ServiceEventKind::ContextPermissionPromptChanged {
@@ -310,16 +335,26 @@ impl DesktopContextBackend {
         id: Option<Uuid>,
         decision: ContextPermissionDecision,
     ) -> bool {
-        let mut active = self.active_prompt.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(pending) = active.take_if(|p| id.is_none_or(|id| p.prompt.prompt_id == id)) else {
+        let mut prompts = self.prompts.lock().unwrap_or_else(|e| e.into_inner());
+        if id.is_none() {
+            // Lock or shutdown also withdraws requests waiting behind the visible one.
+            prompts.retain(|p| p.responder.is_some());
+        }
+        let Some(i) = prompts
+            .iter()
+            .position(|p| id.is_none_or(|id| p.prompt.prompt_id == id))
+        else {
             return false;
         };
-        drop(active);
+        let pending = prompts.swap_remove(i);
+        drop(prompts);
+        let Some(responder) = pending.responder else {
+            return false;
+        };
         let locked = service.as_ref().is_none_or(|g| {
             g.meta.locked || g.meta.apps_paused || g.meta.service_generation != pending.generation
         });
-        let sent = pending
-            .responder
+        let sent = responder
             .send(if locked { deny() } else { decision })
             .is_ok();
         if let Some(g) = service {
@@ -492,6 +527,19 @@ impl ContextBackend for DesktopContextBackend {
             .flatten()
     }
 
+    fn pending_scopes(&self, app: Uuid) -> Vec<ContextPermissionScope> {
+        let Some(generation) = self.unlocked_generation() else {
+            return Vec::new();
+        };
+        self.prompts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|p| p.prompt.app_id == app && p.generation == generation)
+            .map(|p| p.prompt.scope)
+            .collect()
+    }
+
     fn wallet_access_epoch(&self) -> Option<(u64, u64)> {
         let inner = self.inner_weak.upgrade()?;
         let g = inner.lock().ok()?;
@@ -508,11 +556,14 @@ impl ContextBackend for DesktopContextBackend {
         &self,
         request: cloak_door::delegate_mcp::assignment::Request,
     ) -> BoxFuture<'_, Result<Value, DoorFailure>> {
-        Box::pin(super::nanocode::assignment(
-            self.inner_weak.clone(),
-            &self.data_dir,
-            self.read_only(),
-            request,
+        Box::pin(REQUESTING_TASK.scope(
+            request.task_id,
+            super::nanocode::assignment(
+                self.inner_weak.clone(),
+                &self.data_dir,
+                self.read_only(),
+                request,
+            ),
         ))
     }
 
@@ -539,8 +590,7 @@ impl ContextBackend for DesktopContextBackend {
             let Some(generation) = self.unlocked_generation() else {
                 return deny();
             };
-            let _gate = self.prompt_gate.lock().await;
-            if self.is_unavailable() {
+            if self.read_only() {
                 return deny();
             }
             let prompt_id = Uuid::new_v4();
@@ -553,12 +603,31 @@ impl ContextBackend for DesktopContextBackend {
                 detail: detail.to_owned(),
                 timeout_seconds: PROMPT_TIMEOUT.as_secs(),
             };
-            let Some(rx) = self.begin_prompt(prompt, generation) else {
-                return deny();
+            let task_id = REQUESTING_TASK.try_with(|id| *id).ok();
+            let queued = {
+                let mut prompts = self.prompts.lock().unwrap_or_else(|e| e.into_inner());
+                prompts.push(PendingContextPrompt {
+                    prompt,
+                    task_id,
+                    generation,
+                    responder: None,
+                });
+                prompts.len() > 1
             };
-            let _wait = PromptWait {
+            let wait = PromptWait {
                 backend: self,
                 prompt_id,
+            };
+            if queued && task_id.is_some() {
+                self.notify(ServiceEventKind::AgentHomeUpdated {
+                    announcement: String::new(),
+                });
+            }
+            let _gate = self.prompt_gate.lock().await;
+            // Withdraw while queued on cancellation, and dismiss before letting the next request through.
+            let _wait = wait;
+            let Some(rx) = self.begin_prompt(prompt_id, generation) else {
+                return deny();
             };
             match tokio::time::timeout(PROMPT_TIMEOUT, rx).await {
                 Ok(Ok(decision)) if self.unlocked_generation() == Some(generation) => decision,

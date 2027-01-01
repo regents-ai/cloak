@@ -18,6 +18,7 @@ mod types;
 pub use types::*;
 
 use crate::domains::local_access::LocalAskContext;
+use crate::domains::local_runtime::engines::nanocode;
 use chrono::Utc;
 use cloak_agent_client::AgentService;
 use cloak_core::agent_home::{DurableJob, JobState};
@@ -1347,7 +1348,7 @@ impl WorkspaceAgentState {
         resolve_default_local_model_choice(&self.cached_local_models)
     }
 
-    fn approved_local_engine_label(&self) -> Option<String> {
+    fn approved_local_engine(&self) -> Option<(&'static str, String)> {
         let (url, kind) = self.cached_approved_local_engine.as_ref()?;
         let host = url.strip_prefix("http://").unwrap_or(url);
         let name = kind
@@ -1355,7 +1356,12 @@ impl WorkspaceAgentState {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("Local server");
-        Some(format!("{name} ({host})"))
+        let id = if name == nanocode::KIND {
+            nanocode::PICKER_ID
+        } else {
+            "local"
+        };
+        Some((id, format!("{name} ({host})")))
     }
 
     pub(crate) fn missing_builtin_model(&self) -> bool {
@@ -2409,8 +2415,21 @@ pub(crate) fn looks_like_edit_request(prompt: &str) -> bool {
     const KEYWORDS: &[&str] = &[
         "update", "edit", "fix", "change", "rewrite", "patch", "modify",
     ];
-    prompt
+    let mut words = prompt
         .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty());
+    let Some(first) = words.next() else {
+        return false;
+    };
+    // An explanation (“What tools can fix …?”) should finish speaking in Ask.
+    if matches!(
+        first.to_ascii_lowercase().as_str(),
+        "what" | "which" | "how" | "where" | "why" | "when"
+    ) {
+        return false;
+    }
+    std::iter::once(first)
+        .chain(words)
         .any(|word| KEYWORDS.iter().any(|kw| word.eq_ignore_ascii_case(kw)))
 }
 
@@ -2958,29 +2977,41 @@ impl DesktopService {
         } else {
             name
         };
-        if let Some(server) = self.workspace_local_server_label() {
-            if model.is_empty() {
-                return ("external_local", server);
-            }
-            if route == "external_local"
+        if let Some((server_id, server)) = self.workspace_local_server()
+            && (model.is_empty()
+                || route == "external_local"
                 || !find_local_picker_model(models, id, name)
-                    .is_some_and(|m| m.installed || m.running)
+                    .is_some_and(|m| m.installed || m.running))
+        {
+            let title = if server_id == nanocode::PICKER_ID
+                && (model.is_empty()
+                    || id == Some(server_id)
+                    || id.is_some_and(runtime::is_placeholder_local_model))
             {
-                return ("external_local", model.into());
-            }
+                nanocode::KIND.into()
+            } else if model.is_empty() {
+                server
+            } else {
+                model.into()
+            };
+            return ("external_local", title);
         }
         (route, model.into())
     }
 
     pub fn workspace_local_server_label(&self) -> Option<String> {
+        self.workspace_local_server().map(|(_, label)| label)
+    }
+
+    pub fn workspace_local_server(&self) -> Option<(&'static str, String)> {
         let g = self.lock_inner();
         if g.meta.offline_session_enforced || g.meta.locked {
             return None;
         }
-        g.workspace_agent.approved_local_engine_label().or_else(|| {
+        g.workspace_agent.approved_local_engine().or_else(|| {
             let url = runtime::debug_local_server_url()?;
             let host = url.strip_prefix("http://").unwrap_or(&url);
-            Some(format!("Local server ({host})"))
+            Some(("local", format!("Local server ({host})")))
         })
     }
 
@@ -4566,7 +4597,8 @@ impl DesktopService {
         };
         let grant_opt = wa.project_grant(thread).cloned();
         let exclude_personal = thread.exclude_personal_context;
-        let spoken = local.as_ref().is_some_and(|ctx| ctx.spoken);
+        let voice = local.as_mut().and_then(|ctx| ctx.voice.take());
+        let spoken = voice.is_some();
         let direct_reply = spoken || (thread.direct_first_reply && thread.messages.is_empty());
 
         // If an untouched initial local thread started in the unselected state before any model
@@ -4764,23 +4796,13 @@ impl DesktopService {
             g.workspace_agent.worker_contract = launch_contract;
         }
 
-        let (pref_audit, mut transient_included_prefs) = resolve_turn_preferences_for_thread(
+        let (pref_audit, transient_included_prefs) = resolve_turn_preferences_for_thread(
             &g,
             thread_id,
             mode,
             route_def.is_cloud,
             exclude_personal,
         );
-
-        if spoken {
-            transient_included_prefs.push(
-                "Answer in the speaker’s language. If they correct themselves, answer only the \
-                 corrected request. Use plain spoken text, usually one or two short sentences. \
-                 Check calculations. Give exact results with any remainder, even if the full \
-                 answer needs a few extra words."
-                    .to_owned(),
-            );
-        }
 
         let dispatch = |guard, label: &str, pref_audit, upgrade_prompt| {
             dispatch_async_turn(
@@ -4860,6 +4882,7 @@ impl DesktopService {
                 history: &history,
                 compacted_summary,
                 included_prefs: &transient_included_prefs,
+                voice_instructions: voice.as_ref().map(|v| v.instructions.as_str()),
                 profile,
                 offline,
                 tor_available,
@@ -4938,6 +4961,7 @@ impl DesktopService {
                     dispatched_attachments: turn.attachments,
                     acquired_route_lock: turn.acquired_route_lock,
                     promote_comparison_save,
+                    voice,
                     cancel: turn.cancel,
                     managed_llama,
                 },

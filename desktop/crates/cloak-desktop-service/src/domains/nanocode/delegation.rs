@@ -130,12 +130,35 @@ pub(super) fn find(
     offset: usize,
 ) -> Option<Value> {
     let q = query.trim().to_ascii_lowercase();
-    if ![
-        "agent", "worker", "peer", "delegate", "gemini", "openbot", "t3 code",
-    ]
-    .iter()
-    .any(|word| q.contains(word))
-    {
+    // Keep exact actions and searches such as "Agent Home" in the normal catalog.
+    let peer = super::peer_action(&q)
+        || matches!(
+            q.as_str(),
+            "agent" | "agents" | "worker" | "workers" | "delegate" | "delegation"
+        )
+        || q.split_whitespace().any(|word| {
+            matches!(
+                word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_'),
+                "peer"
+                    | "peers"
+                    | "gemini"
+                    | "openbot"
+                    | "codex"
+                    | "t3code"
+                    | "subagent"
+                    | "subagents"
+            )
+        })
+        || [
+            "t3 code",
+            "claude code",
+            "coding agent",
+            "delegate task",
+            "delegated task",
+        ]
+        .iter()
+        .any(|p| q.contains(p));
+    if !peer {
         return None;
     }
     let Ok(ctx) = Context::open(service, turn) else {

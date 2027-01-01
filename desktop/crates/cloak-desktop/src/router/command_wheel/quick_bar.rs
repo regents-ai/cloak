@@ -163,7 +163,7 @@ pub(super) fn render_quick_bar_strip(
                         .child(with_dust(field, None))
                         .test_support(),
                 )
-                .children(win.voice_ring("input", cx))
+                .children(win.voice_ring("input", "Transcript", "voice controls", true, false, cx))
                 .into_any_element()
         }
         Some(ref inp) => {
@@ -377,7 +377,7 @@ pub(super) fn render_quick_bar_strip(
                 level.unwrap_or_default(),
                 pitch,
                 speaking,
-                win.voice_ring("mic", cx),
+                win.voice_ring("mic", "Microphone", "voice controls", true, false, cx),
                 cx,
             )
         })
@@ -716,12 +716,14 @@ pub(super) fn render_quick_bar_strip(
         })
         .children(transcript)
         .when(!landing, |r| {
-            r.child(
-                div()
-                    .relative()
-                    .child(close)
-                    .children(win.voice_ring("close", cx)),
-            )
+            r.child(div().relative().child(close).children(win.voice_ring(
+                "close",
+                "Stop voice",
+                "voice controls",
+                true,
+                false,
+                cx,
+            )))
         });
     let editor = match qb.review.as_ref() {
         Some(editor) => Textarea::new(editor)
@@ -743,20 +745,17 @@ pub(super) fn render_quick_bar_strip(
             .track_scroll(&qb.transcript_scroll)
             .children(source)
             .children(earlier.into_iter().enumerate().map(|(i, (state, text))| {
+                let id = format!("voice-history-{i}");
                 let content = if state == TranscriptMark::Reply {
-                    &text
+                    quick_bar_answer(id, text)
                 } else {
-                    qb.question(&text)
+                    UiSurface::selectable_text(id, qb.question(&text), cx).into_any_element()
                 };
                 h_flex()
                     .items_start()
                     .gap_2()
                     .flex_shrink_0()
-                    .child(div().flex_1().min_w_0().child(UiSurface::selectable_text(
-                        format!("voice-history-{i}"),
-                        content,
-                        cx,
-                    )))
+                    .child(div().flex_1().min_w_0().child(content))
                     .child(mark(state, Some(i), cx))
             }))
             .children(sent)
@@ -836,6 +835,17 @@ fn qb_action_btn(
         }),
     )
     .disabled(disabled)
+}
+
+fn quick_bar_answer(id: impl Into<ElementId>, text: String) -> AnyElement {
+    TextView::markdown(id, text)
+        .w_full()
+        .min_w_0()
+        .selectable(true)
+        .selection_format(SelectionFormat::SourceAcrossStyles)
+        .image_source(|_| "icons/image-off.svg".into())
+        .link(|_, _| None)
+        .into_any_element()
 }
 
 fn render_quick_bar_inline_panel(
@@ -921,14 +931,7 @@ fn render_quick_bar_inline_panel(
                 .max_h(px(200.))
                 .overflow_y_scroll()
                 .child(if completed {
-                    TextView::markdown("quick-bar-answer-content", answer.clone())
-                        .w_full()
-                        .min_w_0()
-                        .selectable(true)
-                        .selection_format(SelectionFormat::SourceAcrossStyles)
-                        .image_source(|_| "icons/image-off.svg".into())
-                        .link(|_, _| None)
-                        .into_any_element()
+                    quick_bar_answer("quick-bar-answer-content", answer.clone())
                 } else {
                     UiSurface::selectable_text("quick-bar-answer-content", answer.clone(), cx)
                         .into_any_element()

@@ -275,6 +275,9 @@ struct McpBridgeArgs {
     config: Option<PathBuf>,
     /// Explicitly allow forwarding to a non-loopback HTTPS URL (e.g., Tailscale Serve).
     #[arg(long)] allow_remote_url: bool,
+    /// Opt in to server-side compact discovery on the local loopback MCP endpoint (?compact=1).
+    #[arg(long)]
+    compact: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1693,9 +1696,19 @@ fn run_mcp_bridge(args: McpBridgeArgs) -> CliRes {
     let url = args
         .url
         .unwrap_or_else(|| format!("http://127.0.0.1:{}/v1/context/mcp", args.port));
+    if args.compact && args.allow_remote_url {
+        return Err(CliErr::invalid("cloak mcp-bridge: --compact cannot be used with --allow-remote-url."));
+    }
     let is_loopback =
         check_mcp_bridge_target_policy(&url, args.allow_remote_url, args.config.as_deref())
             .map_err(CliErr::fail)?;
+    let url = if args.compact {
+        cloak_core::remote_mcp::compact_loopback_mcp_url(&url).ok_or_else(|| {
+            CliErr::invalid("cloak mcp-bridge: --compact is only supported for local loopback MCP endpoints.")
+        })?
+    } else {
+        url
+    };
     let token = mcp_key(args.api_key, args.api_key_env, args.app, is_loopback)?;
     let task_id = args.task.or_else(|| std::env::var("CLOAK_TASK_ID").ok());
     let grant_id = args.grant.or_else(|| std::env::var("CLOAK_GRANT_ID").ok());

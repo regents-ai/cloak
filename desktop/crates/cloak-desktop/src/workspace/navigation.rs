@@ -186,11 +186,13 @@ impl WorkspaceWindow {
             .filter(|s| *s == self.active_sphere || !is_hidden_in_set(*s, &hidden))
             .map(|sphere| {
                 let selected = !self.help_open && self.active_sphere == sphere;
+                let id = sphere.id();
+                let label = sphere.rail_label();
                 rail_item_button(
                     RailItemSpec {
-                        id: sphere.id(),
-                        cue: self.voice_ring(sphere.id(), cx),
-                        label: sphere.rail_label(),
+                        id,
+                        cue: self.voice_ring(id, label, "sidebar", true, selected, cx),
+                        label,
                         icon: Self::sphere_rail_icon(sphere, rail_color(selected)),
                         selected,
                         compact,
@@ -237,7 +239,7 @@ impl WorkspaceWindow {
             rail_item_button(
                 RailItemSpec {
                     id,
-                    cue: self.voice_ring(id, cx),
+                    cue: self.voice_ring(id, label, "sidebar", true, selected, cx),
                     label,
                     icon,
                     selected,

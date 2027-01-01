@@ -12,14 +12,11 @@ pub mod websites;
 pub const MANAGED_TENSORFOLD_KIND: &str = "TensorFold (managed)";
 pub const MANAGED_MLX_KIND: &str = "mlx-serve (managed)";
 
-use cloak_core::darkbloom_mcp::{
-    LoopbackHttpError, LoopbackHttpLimits, LoopbackHttpResponse, loopback_http_request_raw,
-};
 use cloak_core::local_models_studio::is_strict_loopback_endpoint;
 use cloak_core::storage::{ProcessJobObject, reject_symlink_path};
 use cloak_door::local_server::{
-    HealthProbeInfo, classify_server_tag, is_cuda_basalt_props, parse_health_probe,
-    uniform_models_owner,
+    HealthProbeInfo,
+    probe::{LoopbackProbe, MAX_HEALTH_BODY_BYTES},
 };
 use serde_json::Value;
 use std::fs;
@@ -28,14 +25,6 @@ use std::path::PathBuf;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
-pub(crate) const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
-pub(crate) const MAX_HEALTH_BODY_BYTES: usize = 64 * 1024;
-pub(crate) const MAX_META_BODY_BYTES: usize = 512 * 1024;
-pub(crate) const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_millis(180);
-pub(crate) const PROBE_IO_TIMEOUT: Duration = Duration::from_millis(900);
-pub(crate) const PROBE_READ_SLICE: Duration = Duration::from_millis(120);
 
 /// Parses plain HTTP loopback (`127.0.0.1`, `localhost`, `[::1]`) with explicit port and zero
 /// userinfo/query/fragment/subpath into `(SocketAddr, canonical_numeric_url)` without DNS.
@@ -91,126 +80,6 @@ pub(crate) fn model_id(item: &Value) -> Option<&str> {
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-}
-
-pub(crate) fn response_json(resp: &LoopbackHttpResponse) -> Option<Value> {
-    (200..300)
-        .contains(&resp.status)
-        .then(|| serde_json::from_slice(&resp.body).ok())
-        .flatten()
-}
-
-/// Bounded, cancellable, zero-redirect loopback HTTP/1.1 probe shared across engine discovery
-/// and managed MLX / Muse health polling.
-pub(crate) struct LoopbackProbe<'a> {
-    pub addr: SocketAddr,
-    pub cancel: &'a AtomicBool,
-    pub deadline: Instant,
-    transport_dead: AtomicBool,
-}
-
-impl LoopbackProbe<'_> {
-    pub(crate) fn with_deadline(
-        addr: SocketAddr,
-        cancel: &AtomicBool,
-        deadline: Instant,
-    ) -> LoopbackProbe<'_> {
-        LoopbackProbe {
-            addr,
-            cancel,
-            deadline,
-            transport_dead: AtomicBool::new(false),
-        }
-    }
-
-    pub(crate) fn managed(addr: SocketAddr, cancel: &AtomicBool) -> LoopbackProbe<'_> {
-        Self::with_deadline(addr, cancel, Instant::now() + PROBE_IO_TIMEOUT)
-    }
-
-    pub(crate) fn request(
-        &self,
-        path: &str,
-        body: Option<&[u8]>,
-        max_body: usize,
-    ) -> Option<LoopbackHttpResponse> {
-        if self.transport_dead.load(Ordering::Acquire) {
-            return None;
-        }
-        let limits = LoopbackHttpLimits {
-            max_header_bytes: MAX_HTTP_HEADER_BYTES,
-            max_body_bytes: max_body,
-            connect_timeout: PROBE_CONNECT_TIMEOUT,
-            read_slice: PROBE_READ_SLICE,
-            reject_redirects: true,
-            deadline: self.deadline.min(Instant::now() + PROBE_IO_TIMEOUT),
-        };
-        let method = if body.is_some() { "POST" } else { "GET" };
-        match loopback_http_request_raw(
-            self.addr,
-            method,
-            path,
-            &[("Accept", "application/json")],
-            body.unwrap_or(&[]),
-            limits,
-            Some(self.cancel),
-        ) {
-            Ok(resp) => Some(resp),
-            Err(
-                LoopbackHttpError::Unreachable
-                | LoopbackHttpError::Timeout
-                | LoopbackHttpError::Cancelled,
-            ) => {
-                self.transport_dead.store(true, Ordering::Release);
-                None
-            }
-            Err(_) => None,
-        }
-    }
-
-    pub(crate) fn json(&self, path: &str, max_bytes: usize) -> Option<Value> {
-        response_json(&self.request(path, None, max_bytes)?)
-    }
-
-    pub(crate) fn health(&self) -> HealthProbeInfo {
-        let Some(resp) = self.request("/health", None, MAX_HEALTH_BODY_BYTES) else {
-            return HealthProbeInfo::default();
-        };
-        parse_health_probe(
-            resp.status,
-            &resp.body,
-            resp.server_header,
-            resp.mlx_version_header,
-        )
-    }
-
-    pub(crate) fn identify(
-        &self,
-        hint: &'static str,
-        models: &Value,
-    ) -> (&'static str, Option<Value>) {
-        let Some(owner) = uniform_models_owner(models) else {
-            return (hint, None);
-        };
-        match owner.as_str() {
-            "basalt" => {
-                let props = self.json("/props", MAX_META_BODY_BYTES);
-                if props.as_ref().is_some_and(is_cuda_basalt_props) {
-                    return ("Basalt CUDA", props);
-                }
-                if let Some(r) = self.json("/health/ready", MAX_HEALTH_BODY_BYTES)
-                    && r["status"] == "ready"
-                    && r["waiting"].is_array()
-                {
-                    return ("Basalt Mac", None);
-                }
-                ("Basalt", None)
-            }
-            "llamacpp" | "llama.cpp" | "llama-server" => {
-                ("llama-server", self.json("/props", MAX_META_BODY_BYTES))
-            }
-            other => (classify_server_tag(other).unwrap_or(hint), None),
-        }
-    }
 }
 
 /// Probes `/health` on `127.0.0.1:<port>` with cancellation and bounded response limits.

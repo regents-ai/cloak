@@ -18,19 +18,19 @@ use crate::state::CloakSphere;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::local_ai_power::{AppleSiliconLoraPlan, estimate_apple_silicon_lora_plan};
 use cloak_core::local_ai_wave2::LoraTrainingJob;
-use cloak_core::local_models_studio::{ArtifactFormat, ArtifactProvenance};
+use cloak_core::local_models_studio::{ArtifactFormat, ArtifactProvenance, is_apple_silicon_host};
 use cloak_core::models::detect_system_memory_gib;
 use cloak_desktop_service::HealthProbeInfo;
 use cloak_desktop_service::domains::local_runtime::engines::{
     AUTO_SCAN_MIN_INTERVAL, ActiveLoraRunHandle, ActiveScanHandle, DiscoveredLocalServer,
     EvidenceSource, GENERIC_SERVER, LocalEnginesConfig, LoraDatasetPreview, LoraFormValues,
     LoraRunEvent, LoraRunView, LoraRunnerKind, LoraToolchainReport, MAX_CUSTOM_ENDPOINTS,
-    MAX_LOG_TAIL_LINES, ValidatedLoraForm, discover_local_servers_blocking, evidence_source_label,
-    expand_tilde, format_reproducible_lora_cli, load_engines_config_readonly,
-    load_lora_jobs_readonly, looks_like_local_path, mutate_engines_config_locked,
-    parse_lora_form_values, prepare_and_spawn_lora_run, probe_lora_toolchain_blocking,
-    save_lora_job_config, scan_lora_dataset, schema_incompatibility_reason, server_snapshot,
-    update_lora_job_status, validate_path_token,
+    MAX_LOG_TAIL_LINES, NANOCODE_CACHE_NOTE, ValidatedLoraForm, discover_local_servers_blocking,
+    evidence_source_label, expand_tilde, format_reproducible_lora_cli,
+    load_engines_config_readonly, load_lora_jobs_readonly, looks_like_local_path,
+    mutate_engines_config_locked, nanocode, parse_lora_form_values, prepare_and_spawn_lora_run,
+    probe_lora_toolchain_blocking, save_lora_job_config, scan_lora_dataset,
+    schema_incompatibility_reason, server_snapshot, update_lora_job_status, validate_path_token,
 };
 use cloak_desktop_service::domains::local_runtime::{
     ManagedProcessPollRef, canonicalize_loopback_to_numeric, server_base,
@@ -350,6 +350,9 @@ fn break_ui_servers(mode: BreakUiMode) -> Vec<DiscoveredLocalServer> {
 // ============================================================================
 
 fn server_model_summary(srv: &DiscoveredLocalServer) -> String {
+    if srv.kind == nanocode::KIND {
+        return NANOCODE_CACHE_NOTE.into();
+    }
     let n = srv.models.len();
     let mut s = Format::plural(n, "model", "models");
     if n == 0 {
@@ -1513,6 +1516,7 @@ impl WorkspaceWindow {
         let has_live = live.is_some();
         let disabled = sess.locked || !has_live;
         let scanning = live.is_some_and(|s| s.scanning_servers);
+        let scan_complete = !scanning && live.is_some_and(|s| s.last_scan_at.is_some());
         let (servers, last_scan) = match live {
             Some(s) => (
                 s.discovered_servers.clone(),
@@ -1526,12 +1530,32 @@ impl WorkspaceWindow {
                 format!("Preview mode ({}) — live ports not probed.", mode.label()),
             ),
         };
+        let nanocode_server = servers.iter().find(|s| s.kind == nanocode::KIND);
         let cfg = live.map(|s| s.config.clone()).unwrap_or_default();
         let cfg_err = live.and_then(|s| s.config_error.clone());
         let cfg_notice = live.and_then(|s| s.config_notice.clone());
         let custom_inp = ui.engines.inputs.custom_endpoint.clone();
         let profile_note = "Cloak connects on this device. Other apps may forward requests.";
-        let server_items: Vec<AnyElement> = if servers.is_empty() && !scanning {
+        let nanocode_approved = cfg.approved_server_kind.as_deref() == Some(nanocode::KIND)
+            && cfg.approved_server_url.is_some();
+        let show_command =
+            is_apple_silicon_host() && has_live && !fixture && nanocode_server.is_none();
+        let copy_command = |cx: &mut Context<Self>| {
+            CopySecretButton::view_plain(
+                "nanocode-offline-copy",
+                "Copy Command",
+                "nanocode --model offline".into(),
+                disabled,
+                |t, cx| {
+                    t.update_local_ui(cx, |s| {
+                        s.engines.config_notice = Some("Copied nanocode --model offline".into());
+                    })
+                },
+                cx,
+            )
+        };
+        let server_items: Vec<AnyElement> = if servers.is_empty() && !scanning && !nanocode_approved
+        {
             vec![
                 EmptyState::new(
                     "local-servers-empty",
@@ -1643,7 +1667,11 @@ impl WorkspaceWindow {
                     &approved,
                     self.service.managed_mlx_endpoint().as_ref(),
                 );
+                let missing = nanocode_approved
+                    && scan_complete
+                    && nanocode_server.is_none_or(|s| s.base_url != approved);
                 let state = match (on, sess.offline_session_enforced) {
+                    _ if missing => "Unavailable",
                     _ if stopped => "Stopped",
                     (false, _) => "Paused",
                     (true, true) => "Paused during Offline Session",
@@ -1653,7 +1681,7 @@ impl WorkspaceWindow {
                     .approved_server_kind
                     .as_deref()
                     .unwrap_or(GENERIC_SERVER);
-                let toggle = (!stopped).then(|| {
+                let toggle = (!stopped && (!missing || on)).then(|| {
                     Self::config_button(
                         "local-engines-routing-toggle",
                         Format::pick(
@@ -1686,14 +1714,27 @@ impl WorkspaceWindow {
                 });
                 f.sub(
                     format!("{kind_lbl} · {state}"),
-                    if stopped {
+                    if missing && nanocode_server.is_some() {
+                        "Nanocode moved. Approve its new address below.".into()
+                    } else if missing {
+                        "Start Nanocode if needed, then refresh.".into()
+                    } else if stopped {
                         "Start the engine below, then choose Use in Local Chat.".into()
+                    } else if kind_lbl == nanocode::KIND {
+                        if sess.offline_session_enforced {
+                            "External servers are paused during Offline Session.".into()
+                        } else if on {
+                            "Choose Nanocode Offline in Quill.".into()
+                        } else {
+                            "Choose Use in Chat to make Nanocode available in Quill.".into()
+                        }
                     } else {
                         format!(
                             "{approved} · For external chat or when no built-in model is selected."
                         )
                     },
                     UiSurface::row_wrap()
+                        .when(missing && show_command, |r| r.child(copy_command(cx)))
                         .children(toggle)
                         .child(Self::config_button(
                             "local-engines-clear-approved",
@@ -1714,6 +1755,15 @@ impl WorkspaceWindow {
                 )
             })
             .rows(server_items)
+            .when(
+                show_command && !nanocode_approved,
+                |f| f.sub(
+                    nanocode::KIND,
+                    "Run in Terminal, then refresh. Requires Nanocode’s offline engine and a 33 GB model download.",
+                    copy_command(cx),
+                    cx,
+                ),
+            )
             .row(custom_row)
             .standalone(
                 self.render_managed_mlx_section(sess.locked, fixture, mode, cx),

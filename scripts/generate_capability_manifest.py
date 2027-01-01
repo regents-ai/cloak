@@ -492,6 +492,20 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         records,
     )
 
+    nano_server = "core/crates/cloak-door/src/local_server/nanocode.rs"
+    nano_runtime = f"{service}/workspace_agent/runtime.rs"
+    nano_ui = "desktop/crates/cloak-desktop/src/spheres"
+    nano_picker = f"{nano_ui}/chat/picker/compare.rs"
+    nano_files = [
+        nano_server, "core/crates/cloak-door/src/local_server/probe.rs",
+        f"{service}/local_runtime/engines.rs", nano_runtime, f"{service}/workspace_agent.rs",
+        nano_picker, f"{nano_ui}/chat/picker.rs", f"{nano_ui}/chat/picker/routes.rs",
+        f"{nano_ui}/local/engines.rs", "agent-worker/Cargo.toml", "agent-worker/Cargo.lock",
+    ]
+    nano_impl = "fn join(" in _read(nano_server)
+    nano_wired = "nanocode::join(" in _read(nano_runtime) and ".workspace_local_server()" in _read(nano_picker)
+    nano_ok, nano_behav = evaluate_behavioral_verification("nanocode_offline", ["macos"], nano_files, records)
+
     quick_bar = "desktop/crates/cloak-desktop/src/router/command_wheel.rs"
     quick_panel = "desktop/crates/cloak-desktop/src/router/command_wheel/quick_bar.rs"
     voice_call = "desktop/crates/cloak-desktop/src/router/command_wheel/conversation.rs"
@@ -739,6 +753,23 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "verificationEvidence": ["app/Sources/CloakChat/SecurityProfile.swift"],
             "statusTier": "implemented",
             "releaseDeltaNote": "Probes 127.0.0.1 read-only by default; loopback binding does not prove an external local server keeps traffic on-device.",
+        },
+        {
+            "id": "nanocode_offline",
+            "pillar": "Local AI",
+            "platform": "macos",
+            "release": "source",
+            "featureGate": "none",
+            "runtimePackDependency": "external_nanocode_offline_engine",
+            "defaultState": "read_only_discovery",
+            "enforcementSite": nano_runtime + ":LocalEndpointSpec::open_async",
+            "sourceImplementation": "present" if nano_impl else "absent",
+            "callerWiring": {"macos": "wired" if nano_wired else "pending", "windows": "pending", "linux": "pending"},
+            "behavioralVerification": nano_behav,
+            "releasedArtifactAvailability": _unreleased_artifact_note(),
+            "verificationEvidence": nano_files,
+            "statusTier": status_tier(nano_impl, nano_wired, nano_ok),
+            "releaseDeltaNote": "Apple silicon only. The separate Metal engine is unavailable on Windows and Linux.",
         },
         {
             "id": "model_artifact_clone_reuse",

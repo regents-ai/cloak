@@ -127,7 +127,7 @@ pub struct PreparedDelegation {
 /// JSON-Schema MCP tool definition for `cloak_delegate` (local-only; never exposed remotely).
 pub fn tool_definition() -> Value {
     let desc = concat!(
-        "Delegate one task to a local model or a permitted cloud route. Privacy Shield and app ",
+        "Run one tool-free subagent. Ask a local model or a permitted cloud provider. Privacy Shield and app ",
         "spending limits apply. Check selectedRoute and selectedModel for Cloak's choice. ",
         "Use activityId to match the request in Activity. Verify replies before acting. ",
         "Never retry an uncertain payment."
@@ -537,7 +537,7 @@ fn parse_system(obj: &Map<String, Value>) -> Result<Option<&str>, DoorFailure> {
     Ok((!s.trim().is_empty()).then_some(s))
 }
 
-fn parse_target(obj: &Map<String, Value>) -> Result<DelegateTarget, DoorFailure> {
+pub(crate) fn parse_target(obj: &Map<String, Value>) -> Result<DelegateTarget, DoorFailure> {
     let Some(raw) = optional_str_arg(obj, "target", "invalid_target")? else {
         return Ok(DelegateTarget::Local);
     };

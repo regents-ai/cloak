@@ -46,7 +46,9 @@ impl Render for RegentsWorkbenchView {
             .header(self.render_product_header(&sess, online, cx))
             .notices(notices);
         if self.st.active_slug == RegentsSlug::Gallery {
-            wb = wb.toolbar(self.prediction_tabs(window, cx));
+            wb = wb.toolbar(self.prediction_tabs(window, cx, |id, name, active, app| {
+                self.shell.tab_marker(id, name, "pages", active, app)
+            }));
         } else if self.st.active_slug == RegentsSlug::Chainagent {
             wb = wb.toolbar(UiSurface::bar().child(Btn::ghost(
                 "chainagent-watches",
@@ -168,6 +170,7 @@ impl RegentsWorkbenchView {
                 window.viewport_size().width - px(80.),
                 window,
                 cx,
+                |id, name, active| self.shell.tab_marker(id, name, "tabs", active, cx),
                 cx.listener(|t, slug: &RegentsSlug, w, cx| t.select_slug(*slug, w, cx)),
             ))
     }
@@ -180,7 +183,12 @@ impl RegentsWorkbenchView {
         cx.notify();
     }
 
-    pub(super) fn prediction_tabs(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn prediction_tabs(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        marker: impl Fn(&str, &str, bool, &App) -> Option<AnyElement>,
+    ) -> Div {
         if self.st.prediction == Some(Mode::Chainagent) {
             return UiSurface::bar()
                 .child(Btn::ghost(
@@ -213,6 +221,7 @@ impl RegentsWorkbenchView {
                     width,
                     window,
                     cx,
+                    |id, name, active| marker(id, name, active, cx),
                     cx.listener(|t, id: &&str, _, cx| t.open_desk("predict", id, cx)),
                 ));
         }

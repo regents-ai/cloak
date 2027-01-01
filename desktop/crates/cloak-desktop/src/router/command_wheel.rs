@@ -26,6 +26,7 @@ use cloak_platform::chrome::{
     RadialCommandWheelSnapshot, ShellCommand, TransientSurfaceKind, TransientWindowManager,
     WheelActionItem, WheelHit, WheelPlatform, WheelSector, WheelTint,
 };
+use cloak_platform::interaction_sound::InteractionSound;
 use cloak_ui_kit::{Btn, ConfirmSheet, Format, InputCap, LucideIcon, UiSurface};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::StyledExt as _;
@@ -396,6 +397,18 @@ fn show_voice_draft(
 }
 
 impl WorkspaceWindow {
+    pub(crate) fn play_feedback(&self, sound: InteractionSound, cx: &mut App) {
+        if self.settings_play_interface_sounds(cx)
+            && !self.is_any_break_ui_active(cx)
+            && !self
+                .shell_overlay_state(cx)
+                .is_some_and(|s| s.call.is_some() || s.quick_dictation.is_some())
+            && !self.service.voice_audio_active()
+        {
+            sound.play();
+        }
+    }
+
     fn shell_overlay_state<'a>(&self, cx: &'a App) -> Option<&'a ShellOverlayWindowState> {
         cx.try_global::<ShellOverlayGlobal>()?
             .inner
@@ -1359,7 +1372,11 @@ impl WorkspaceWindow {
             return false;
         };
         self.seed_current_nav_destination(prev_dest, window, cx);
-        self.open_chat_and_focus(id, window, cx)
+        let opened = self.open_chat_and_focus(id, window, cx);
+        if opened {
+            self.play_feedback(InteractionSound::New, cx);
+        }
+        opened
     }
 
     pub(crate) fn exec_new_local_chat(
@@ -1448,7 +1465,11 @@ impl WorkspaceWindow {
             return self.open_settings_at(cloud_settings_anchor(offline), window, cx);
         };
         self.seed_current_nav_destination(prev_dest, window, cx);
-        self.open_chat_and_focus(new_id, window, cx)
+        let opened = self.open_chat_and_focus(new_id, window, cx);
+        if opened {
+            self.play_feedback(InteractionSound::New, cx);
+        }
+        opened
     }
 
     pub(crate) fn exec_scrub_clipboard(
@@ -1630,8 +1651,13 @@ impl WorkspaceWindow {
                 .rev()
                 .find(|m| m.role == "assistant")
         });
+        // A model may revise its choice as it speaks. Show only the resolved options.
+        let choosing = self
+            .shell_overlay_state(cx)
+            .and_then(|st| st.call.as_ref()?.last_cue.as_ref())
+            .is_some_and(|cue| cue.choice.asking());
         let answer_text = answer
-            .filter(|m| !m.content.trim().is_empty())
+            .filter(|m| !(m.content.trim().is_empty() || choosing && m.streaming))
             .map(|m| m.content.clone());
         // A queued request or a restored draft is not a model acknowledgement.
         let received = answer.is_some_and(|m| {
@@ -2105,11 +2131,19 @@ impl WorkspaceWindow {
                     }
                     match result {
                         Ok(context) => {
-                            let context = if live || sample {
-                                context.for_voice()
-                            } else {
-                                context
-                            };
+                            let call = this.shell_overlay_state(cx).and_then(|st| st.call.as_ref());
+                            let context =
+                                if let Some(call) = call.filter(|_| window.is_window_active()) {
+                                    let screen = call.screen.borrow();
+                                    let prior = call.last_cue.as_ref().filter(|cue| {
+                                        !cue.expired(window, &this.current_destination(cx), &screen)
+                                    });
+                                    context.for_voice(&screen, prior.map(|cue| &cue.choice))
+                                } else if live || sample {
+                                    context.for_voice(&[], None)
+                                } else {
+                                    context
+                                };
                             this.send_quick_bar_message(Some(context), window, cx);
                         }
                         Err(error) => this.set_quick_bar_status(&error.to_string(), cx),

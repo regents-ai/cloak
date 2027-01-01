@@ -862,7 +862,7 @@ pub fn inspect_coinbase_workspace(
     {
         let mut errs = Vec::new();
         let bal_args = vec!["balance".into(), "-e".into(), env_name.clone()];
-        match run_coinbase_bounded(path, &bal_args, NETWORK_CLI_TIMEOUT) {
+        match run_coinbase_read(path, &bal_args, NETWORK_CLI_TIMEOUT) {
             Ok((0, stdout, _)) => {
                 if let Some(val) = extract_json(&stdout) {
                     let (pid, rows) = parse_balances_json(&val);
@@ -888,7 +888,7 @@ pub fn inspect_coinbase_workspace(
         }
 
         let ctrl_args = vec!["agent-controls".into(), "-e".into(), env_name];
-        if let Ok((0, stdout, _)) = run_coinbase_bounded(path, &ctrl_args, NETWORK_CLI_TIMEOUT)
+        if let Ok((0, stdout, _)) = run_coinbase_read(path, &ctrl_args, NETWORK_CLI_TIMEOUT)
             && let Some(val) = extract_json(&stdout)
         {
             snap.agent_controls = Some(parse_agent_controls_json(&val));

@@ -1,8 +1,8 @@
 {
   "schema": "cloak.gpui.parity-matrix.v1",
   "seedCommit": "f09384b4ee8f6cd4627b2653c74b4bd30c4340aa",
-  "lastCollectedCommit": "0d51d826c69a9f16f3cd612f1b051866d145ff16",
-  "totalOutcomes": 1164,
+  "lastCollectedCommit": "558b54426f89ccbe4ec4450a71ce5429fc1f3a75",
+  "totalOutcomes": 1165,
   "outcomes": [
     {
       "id": "abi.cloak_ffi_handle_close",
@@ -505,6 +505,31 @@
         }
       },
       "notes": []
+    },
+    {
+      "id": "capability.nanocode_offline",
+      "category": "capability",
+      "source": "manifest",
+      "line": 1,
+      "origin": "live-9fc4cc00d",
+      "destinationOwner": "core/crates/cloak-door + desktop/crates/cloak-desktop-service",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
+        }
+      },
+      "notes": [
+        "Requires the separate Nanocode engine and Metal library on Apple silicon. Windows and Linux lack this engine."
+      ]
     },
     {
       "id": "capability.paranoid_local_first_consultation",

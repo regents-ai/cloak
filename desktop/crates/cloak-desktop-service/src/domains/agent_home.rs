@@ -367,6 +367,32 @@ pub fn agent_run(job: &DurableJob) -> Option<(&str, u64)> {
     Some((thread, cp["runGeneration"].as_u64()?))
 }
 
+/// Both Agent Home and the requesting app see the same live state. Only the
+/// journal owns the final outcome, even if Stop has already been requested.
+pub(super) fn connected_task_state(
+    job: &DurableJob,
+    g: &ServiceInner,
+    snap: &cloak_core::skycloak::PacingSnapshot,
+) -> (JobState, Option<cloak_core::ContextPermissionScope>) {
+    if matches!(
+        snap.state,
+        cloak_core::skycloak::PacingState::Stopped { .. }
+    ) {
+        return (JobState::StopRequested, None);
+    }
+    let approval = g.door_gateway.get().and_then(|rt| {
+        rt.context_backend.task_prompt_scope(
+            job.job_id,
+            job.principal_id,
+            g.meta.service_generation,
+        )
+    });
+    match approval {
+        Some(_) => (JobState::AwaitingApproval, approval),
+        None => (job.state, None),
+    }
+}
+
 pub(super) fn save_agent_job(dir: &Path, mut job: DurableJob) -> Result<DurableJob, String> {
     if let Some(prev) = read_jobs(dir)?.iter().find(|j| j.job_id == job.job_id) {
         job.created_at = prev.created_at;
@@ -621,21 +647,15 @@ impl DesktopService {
                 let Some((id, generation)) = agent_run(job) else {
                     continue;
                 };
-                let stopping = if job.op_id == ASSIGNMENT_OP_ID {
-                    g.skycloak.pacing_gates.get(id).is_some_and(|gate| {
-                        gate.run_gen() == generation
-                            && matches!(
-                                gate.snapshot().state,
-                                cloak_core::skycloak::PacingState::Stopped { .. }
-                            )
-                    })
-                } else {
-                    g.workspace_agent.thread_by_id(id).is_some_and(|t| {
-                        t.active_run_generation == generation
-                            && t.run_state == AgentRunState::Stopping
-                    })
-                };
-                if stopping {
+                if job.op_id == ASSIGNMENT_OP_ID {
+                    if let Some(gate) = g.skycloak.pacing_gates.get(id)
+                        && gate.run_gen() == generation
+                    {
+                        job.state = connected_task_state(job, &g, &gate.snapshot()).0;
+                    }
+                } else if g.workspace_agent.thread_by_id(id).is_some_and(|t| {
+                    t.active_run_generation == generation && t.run_state == AgentRunState::Stopping
+                }) {
                     job.state = JobState::StopRequested;
                 }
             }

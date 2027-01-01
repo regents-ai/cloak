@@ -51,7 +51,7 @@ pub fn tool_definition() -> Value {
     let mut def = super::tool_definition();
     def["name"] = json!("cloak_assign");
     def["description"] = json!(concat!(
-        "Run one bounded Nanocode task. Supply a fresh UUID and prompt to start. Local by default. ",
+        "Run a bounded Nanocode agent task. Supply a fresh UUID and prompt to start. Local by default. ",
         "For cloud, set provider and model or supply roundRobin. App permissions and limits apply on every call. ",
         "Multiple calls may be billed. Boundless Base uses the separate payment review flow. ",
         "Use the same ID to inspect, pause, step, redirect, resume or stop. ",
@@ -355,6 +355,16 @@ impl Run {
     }
     pub fn allowed_tools(&self) -> &[String] {
         &self.tools
+    }
+
+    /// Only for a read already in this task's allowlist. Tool execution checks again.
+    pub fn read_access(&self, name: &str) -> &'static str {
+        let required = domain_required_scopes(name, &Value::Null, false);
+        crate::context_api::discovery::permission_state(
+            required,
+            self.backend.granted_scopes(self.app).as_deref(),
+            &self.backend.pending_scopes(self.app),
+        )
     }
 
     pub async fn read(&self, tool: &str, args: &Value) -> Result<Value, DoorFailure> {

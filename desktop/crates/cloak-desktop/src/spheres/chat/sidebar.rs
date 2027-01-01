@@ -5,6 +5,7 @@ use super::state::h_between;
 use super::{ChatCtx, ChatViewCtx};
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
 use cloak_desktop_service::{ChatMode, ConversationThread, ThreadSidebarSummary};
+use cloak_platform::interaction_sound::InteractionSound;
 use cloak_ui_kit::{
     BrandMark, Btn, Format, LucideIcon, NavRow, NoticeTone, SearchInput, SidebarShell, StatusPill,
     UiSurface,
@@ -165,6 +166,8 @@ pub(crate) fn render_thread_sidebar(
             c.saved_work.update(cx, |e, cx| e.sync(w, cx));
             if let Some((next_id, _)) = c.service.workspace_new_thread(ChatMode::Ask, None) {
                 finish_switch(c, next_id, fw, w, cx);
+                c.parent
+                    .update(cx, |ws, cx| ws.play_feedback(InteractionSound::New, cx));
             }
         },
     );
@@ -198,7 +201,12 @@ fn run_cmd(
             _ = ws.execute_popout_command(PopOutCommand::PopOutOrFocus(tid.to_owned()), w, cx)
         }),
         Cmd::Pin => {
-            let _ = ctx.service.workspace_toggle_pin_thread(tid);
+            let updated = ctx.service.workspace_toggle_pin_thread(tid);
+            if let Some(row) = updated.thread_summaries.iter().find(|row| row.id == tid) {
+                ctx.parent.update(cx, |ws, cx| {
+                    ws.play_feedback(InteractionSound::toggle(row.pinned), cx)
+                });
+            }
             ctx.notify(cx);
         }
         Cmd::Rename => {

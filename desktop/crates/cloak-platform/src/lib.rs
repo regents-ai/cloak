@@ -7,6 +7,7 @@ pub use capabilities::{
     PlatformCapabilities, UpdateChannel, UpdaterInstallMode,
 };
 pub mod chrome;
+pub mod interaction_sound;
 pub mod linux;
 pub mod local_media;
 #[cfg(not(target_os = "macos"))]

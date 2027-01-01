@@ -25,8 +25,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSImage", "NSImageView",
     "NSMenu", "NSMenuItem", "NSParagraphStyle", "NSPasteboard", "NSPopUpButton", "NSPopover", "NSResponder",
     "NSScreen", "NSScrollView", "NSSwitch", "NSText", "NSTextField", "NSView",
-    "NSViewController", "NSWindow", "NSWorkspace", "objc2-core-foundation",
+    "NSSound", "NSViewController", "NSWindow", "NSWorkspace", "objc2-core-foundation",
 ] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Media_Audio"] }
