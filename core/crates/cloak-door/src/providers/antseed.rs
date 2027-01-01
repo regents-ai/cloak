@@ -1,10 +1,26 @@
 //! Antseed local P2P buyer (`http://127.0.0.1:8377/v1`) OpenAI-compatible adapter.
+use std::collections::BTreeMap;
 use axum::http::StatusCode;
 use reqwest::Url;
 use serde_json::Value;
 use crate::{error::DoorFailure, openai_compat::OpenAiCompatHooks};
 
 pub const ANTSEED_BUYER_API_BASE: &str = "http://127.0.0.1:8377/v1";
+
+fn is_clock_sync_discovery_error(low: &str) -> bool {
+    (low.contains("clock") && (low.contains("sync") || low.contains("skew") || low.contains("time")))
+        || (low.contains("timestamp")
+            && (low.contains("clock")
+                || low.contains("sync")
+                || low.contains("skew")
+                || low.contains("metadata")))
+}
+
+fn is_endpoint_not_served_error(low: &str) -> bool {
+    low.contains("endpoint_not_served")
+        || low.contains("endpoint not served")
+        || (low.contains("method") && low.contains("not served"))
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct AntseedHooks;
@@ -42,6 +58,23 @@ impl OpenAiCompatHooks for AntseedHooks {
             if t != model { obj.insert("model".into(), Value::String(t.to_string())); }
         }
         Ok(())
+    }
+    fn inspect_completion(
+        &self,
+        _status: u16,
+        headers: &BTreeMap<String, String>,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, DoorFailure> {
+        self.check_chat_headers(headers)?;
+        let envelope: Value = serde_json::from_slice(&body).map_err(|_| {
+            DoorFailure::bad_gateway(
+                "antseed_invalid_completion",
+                "Antseed buyer returned unreadable completion JSON.",
+            )
+        })?;
+        crate::chat_stream::check_envelope(&envelope, None)
+            .map_err(|err| DoorFailure::bad_gateway("provider_stream_error", err.to_string()))?;
+        Ok(body)
     }
     fn map_http_error(&self, status: u16, body: &[u8]) -> DoorFailure {
         let detail = super::extract_error_detail(body, 512);
@@ -82,6 +115,14 @@ impl OpenAiCompatHooks for AntseedHooks {
             );
         }
         let (st, code, msg) = match status {
+            400 | 404 | 405 if is_endpoint_not_served_error(&low) => (
+                StatusCode::from_u16(status).unwrap_or(StatusCode::NOT_FOUND),
+                "antseed_endpoint_not_served",
+                format!(
+                    "Selected Antseed seller does not serve this endpoint or protocol. \
+                     Pick a compatible offer.{suf}"
+                ),
+            ),
             400 => (StatusCode::BAD_REQUEST, "antseed_invalid_request",
                 format!("Antseed rejected the request.{suf}")),
             402 if low.contains("spend_limit_reached") => (StatusCode::PAYMENT_REQUIRED, "antseed_spend_limit_reached",
@@ -102,12 +143,28 @@ impl OpenAiCompatHooks for AntseedHooks {
                 format!("No connected Antseed peer currently serves the requested model.{suf}")),
             408 | 504 => (StatusCode::GATEWAY_TIMEOUT, "antseed_peer_timeout",
                 format!("Antseed serving peer timed out before completing the reply.{suf}")),
+            429 if low.contains("channel_reserve_in_flight") => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "antseed_channel_reserve_in_flight",
+                format!(
+                    "An Antseed payment channel reserve is already in flight on this seller. \
+                     Wait for it to finish before retrying.{suf}"
+                ),
+            ),
             429 if low.contains("free_tier_exhausted") => (StatusCode::TOO_MANY_REQUESTS, "antseed_free_tier_exhausted",
                 format!("Free Antseed seller rate limit reached. Try another free model or add USDC funds.{suf}")),
             429 => (StatusCode::TOO_MANY_REQUESTS, "antseed_peer_at_capacity",
                 format!("Pinned Antseed peer is at full concurrency. Pick another offer with spare capacity.{suf}")),
             501 if low.contains("topup_unavailable") => (StatusCode::NOT_IMPLEMENTED, "antseed_topup_unavailable",
                 format!("Antseed gateway x402 top-ups are off or require @antseed/cli 0.1.289+.{suf}")),
+            502 if is_clock_sync_discovery_error(&low) => (
+                StatusCode::BAD_GATEWAY,
+                "antseed_clock_skew",
+                format!(
+                    "Antseed discovery rejected signed peer metadata timestamps. \
+                     Check your system clock sync and retry.{suf}"
+                ),
+            ),
             502 | 503 => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "antseed_buyer_unavailable",

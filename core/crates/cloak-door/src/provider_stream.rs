@@ -39,17 +39,35 @@ pub fn completion_stream(
 
 /// Drives incremental OpenAI-compatible SSE bytes into [`StreamEvent`]s (text & reasoning alias restoration, never tool_calls).
 pub struct IncrementalSseTranslator {
-    parser: ChatStream, unscrubber: Option<StreamingUnscrubber>, reasoning_unscrubber: Option<StreamingUnscrubber>,
-    served_host: String, started: bool, finished: bool, emitted_tool_state: Vec<(bool, usize, usize)>,
+    parser: ChatStream,
+    unscrubber: Option<StreamingUnscrubber>,
+    reasoning_unscrubber: Option<StreamingUnscrubber>,
+    served_host: String,
+    started: bool,
+    finished: bool,
+    terminal_failure: Option<(&'static str, String)>,
+    emitted_tool_state: Vec<(bool, usize, usize)>,
 }
 
 impl IncrementalSseTranslator {
     pub fn new(served_host: impl Into<String>, model: Option<String>, redaction_map: Option<RedactionMap>) -> Self {
         let reasoning_unscrubber = redaction_map.clone().map(StreamingUnscrubber::new);
-        Self { parser: ChatStream::new(model), unscrubber: redaction_map.map(StreamingUnscrubber::new), reasoning_unscrubber, served_host: served_host.into(), started: false, finished: false, emitted_tool_state: Vec::new() }
+        Self {
+            parser: ChatStream::new(model),
+            unscrubber: redaction_map.map(StreamingUnscrubber::new),
+            reasoning_unscrubber,
+            served_host: served_host.into(),
+            started: false,
+            finished: false,
+            terminal_failure: None,
+            emitted_tool_state: Vec::new(),
+        }
     }
 
     pub fn is_finished(&self) -> bool { self.finished }
+    pub fn terminal_failure(&self) -> Option<(&'static str, &str)> {
+        self.terminal_failure.as_ref().map(|(c, m)| (*c, m.as_str()))
+    }
 
     fn flush_unscrubbers(&mut self, out: &mut Vec<StreamEvent>) {
         if let Some(u) = &mut self.unscrubber {
@@ -68,7 +86,10 @@ impl IncrementalSseTranslator {
         self.finished = true;
         let mut out = Vec::new();
         self.flush_unscrubbers(&mut out);
-        out.push(stream_error_event(&ChatStreamError::Unfinished));
+        let code = stream_error_code(&ChatStreamError::Unfinished);
+        let message = ChatStreamError::Unfinished.to_string();
+        self.terminal_failure = Some((code, message.clone()));
+        out.push(StreamEvent::Failed { code: code.into(), message });
         out
     }
 
@@ -115,7 +136,15 @@ impl IncrementalSseTranslator {
             Err(err) => {
                 self.finished = true;
                 self.flush_unscrubbers(&mut out);
-                out.push(stream_error_event(&err));
+                if self.parser.normalized_usage() != prev_u.as_ref()
+                    && let Some(usage) = self.parser.normalized_usage().cloned()
+                {
+                    out.push(StreamEvent::UsageUpdate { usage, cost: self.parser.cost() });
+                }
+                let code = stream_error_code(&err);
+                let message = err.to_string();
+                self.terminal_failure = Some((code, message.clone()));
+                out.push(StreamEvent::Failed { code: code.into(), message });
             }
         }
         out
@@ -123,9 +152,20 @@ impl IncrementalSseTranslator {
     pub fn cancel(&mut self, upstream_confirmed: bool) -> StreamEvent { self.finished = true; StreamEvent::Cancelled { upstream_confirmed } }
 }
 
+pub fn stream_error_code(err: &ChatStreamError) -> &'static str {
+    match err {
+        ChatStreamError::EmptyReply => "empty_reply",
+        ChatStreamError::ThinkingLimit => "thinking_limit",
+        ChatStreamError::ContentFiltered => "content_filter",
+        ChatStreamError::OtherModel => "other_model",
+        ChatStreamError::Unfinished => "stream_unfinished",
+        ChatStreamError::Unreadable => "stream_unreadable",
+        ChatStreamError::Failed(_) => "provider_stream_error",
+    }
+}
+
 pub fn stream_error_event(err: &ChatStreamError) -> StreamEvent {
-    let code = match err { ChatStreamError::EmptyReply => "empty_reply", ChatStreamError::ThinkingLimit => "thinking_limit", ChatStreamError::ContentFiltered => "content_filter", ChatStreamError::OtherModel => "other_model", ChatStreamError::Unfinished => "stream_unfinished", ChatStreamError::Unreadable => "stream_unreadable", ChatStreamError::Failed(_) => "provider_stream_error" };
-    StreamEvent::Failed { code: code.into(), message: err.to_string() }
+    StreamEvent::Failed { code: stream_error_code(err).into(), message: err.to_string() }
 }
 pub(crate) fn encode_gateway_frame(model: &str, event: &StreamEvent) -> Option<String> {
     let terminal = encode_openai_sse_chunk(model, event)?;

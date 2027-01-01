@@ -24,7 +24,14 @@ use crate::security_profile::SecurityProfile;
 use crate::spend_guard::{ PaymentNetworkId, SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote, SpendReceiptStatus, SpendSnapshot };
 use crate::storage;
 pub use crate::taskmarket_tempo::validate_presigned_upload_url;
-use crate::taskmarket_tempo::{ MppChallenge, TEMPO_DEFAULT_SPONSORED_GAS_LIMIT, TEMPO_EXPIRING_NONCE_VALID_BEFORE_SECS, TEMPO_MAX_VALID_BEFORE_AHEAD_SECS, encode_mpp_attribution_memo, encode_tip20_transfer, encode_tip20_transfer_with_memo, format_mpp_tempo_authorization, parse_csv_row, parse_hex_32, parse_mpp_www_authenticate, rlp_encode_bytes, rlp_encode_list, rlp_encode_u64, rlp_encode_u128, sign_tempo_sponsored_call, with_taskmarket_lock };
+use crate::taskmarket_tempo::{
+    MppChallenge, TEMPO_DEFAULT_SPONSORED_GAS_LIMIT, TEMPO_EXPIRING_NONCE_VALID_BEFORE_SECS,
+    TEMPO_MAX_VALID_BEFORE_AHEAD_SECS, encode_mpp_attribution_memo, encode_tip20_transfer,
+    encode_tip20_transfer_with_memo, format_mpp_tempo_authorization,
+    parse_all_mpp_www_authenticate, parse_csv_row, parse_hex_32, parse_strict_atomic_u64,
+    rlp_encode_bytes, rlp_encode_list, rlp_encode_u64, rlp_encode_u128, sign_tempo_self_paid_call,
+    sign_tempo_sponsored_call, validate_mpp_tempo_challenge_binding, with_taskmarket_lock,
+};
 #[cfg(unix)] use crate::taskmarket_tempo::UnixTorBridge; use crate::vault::{VaultEntry, WalletKind, is_valid_evm_address}; pub const TASKMARKET_PROD_BASE_URL: &str = "https://api.taskmarket.dev/api"; pub const TASKMARKET_TESTNET_BASE_URL: &str = "https://testnet-api-market.daydreams.systems/api";
 /// Out-of-the-box default base URL matches default chain `8453` (Base Mainnet -> production API).
 pub const TASKMARKET_DEFAULT_BASE_URL: &str = TASKMARKET_PROD_BASE_URL;
@@ -387,7 +394,13 @@ impl PendingActionKind {
             "accept" | "accept_submission" | "accept-submission" => Self::AcceptSubmission,
             "accept-submissions" | "accept_submissions" | "split-accept" => Self::AcceptSubmissions,
             "release" | "release_task" | "release-task" => Self::ReleaseTask, "reject" | "reject_delivery" | "reject-delivery" => Self::RejectDelivery, "reject-submission" | "reject_submission" => Self::RejectSubmission, "request-revision" | "request_revision" | "revision" => Self::RequestRevision,
-            "settle" | "settle_task" | "settle-task" => Self::SettleTask, "refund-expired" | "refund_expired" | "refund" => Self::RefundExpired, "requester-timeout" | "requester_timeout" => Self::RequesterTimeout, "forfeit" | "forfeit_claim" | "forfeit-claim" => Self::ForfeitClaim, "cancel" | "cancel_task" | "cancel-task" => Self::CancelTask, "rate" | "rate_task" | "rate-task" => Self::RateTask,
+            "settle" | "settle_task" | "settle-task" | "settle_lapsed_review"
+            | "settle-lapsed-review" => Self::SettleTask,
+            "refund-expired" | "refund_expired" | "refund" => Self::RefundExpired,
+            "requester-timeout" | "requester_timeout" => Self::RequesterTimeout,
+            "forfeit" | "forfeit_claim" | "forfeit-claim" => Self::ForfeitClaim,
+            "cancel" | "cancel_task" | "cancel-task" => Self::CancelTask,
+            "rate" | "rate_task" | "rate-task" => Self::RateTask,
             "decline-hire" | "decline_hire" => Self::DeclineHire,
             "start-review" | "start_review" => Self::StartReview,
             "evaluate" | "evaluate_task" => Self::EvaluateTask,
@@ -865,8 +878,36 @@ pub fn scan_artifact_for_leaks(bytes: &[u8]) -> ArtifactLeakScan {
     if text.split_whitespace().any(|w| { let t = w.trim_matches(|c: char| { matches!(c, '"' | '\'' | '<' | '>' | ',' | ';' | '(' | ')' | '[' | ']') }); t.split_once('@').is_some_and(|(l, d)| !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.')) }) { pii_count += 1; findings.push("pii: Email address".into()); }
     ArtifactLeakScan { passed: secret_count == 0 && pii_count == 0, secret_count, pii_count, binary_unscanned: false, private_term_hits: Vec::new(), corpus_overlap_hits: Vec::new(), advisory_disclaimer: DISCLOSURE_ADVISORY_DISCLAIMER.into(), findings }
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct StagedArtifact { pub artifact_id: String, pub task_id: String, pub file_name: String, pub mime_type: String, pub role: String, pub staged_path: PathBuf, pub size_bytes: u64, pub frozen_sha256: String,
-    #[serde(default)] pub frozen_keccak256: String, pub check_report: CheckReport, #[serde(default)] pub leak_scan: ArtifactLeakScan, #[serde(default)] pub metadata_scrubbed: Option<MetadataScrubReport>, pub verification_level: VerificationLevel, pub uploaded_key: Option<String>, #[serde(default)] pub uploaded_at: Option<DateTime<Utc>>, pub created_at: DateTime<Utc>, } pub fn sha256_hex_bytes(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) } pub fn keccak256_0x_bytes(bytes: &[u8]) -> String { format!("0x{}", hex::encode(keccak256(bytes))) }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedArtifact {
+    pub artifact_id: String,
+    pub task_id: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub role: String,
+    pub staged_path: PathBuf,
+    pub size_bytes: u64,
+    pub frozen_sha256: String,
+    #[serde(default)]
+    pub frozen_keccak256: String,
+    pub check_report: CheckReport,
+    #[serde(default)]
+    pub leak_scan: ArtifactLeakScan,
+    #[serde(default)]
+    pub metadata_scrubbed: Option<MetadataScrubReport>,
+    pub verification_level: VerificationLevel,
+    pub uploaded_key: Option<String>,
+    #[serde(default)]
+    pub uploaded_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub server_checked_key: Option<String>,
+    #[serde(default)]
+    pub server_checked_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+pub fn sha256_hex_bytes(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
+pub fn keccak256_0x_bytes(bytes: &[u8]) -> String { format!("0x{}", hex::encode(keccak256(bytes))) }
 fn chk(check: &str, ok: bool, detail: impl Into<String>) -> CheckResult { CheckResult { check: check.into(), status: if ok { CheckStatus::Passed } else { CheckStatus::Failed }, detail: detail.into() } }
 pub fn run_narrow_checks(bytes: &[u8], specs: &[TaskCheckSpec]) -> CheckReport {
     let results: Vec<CheckResult> = specs.iter().map(|spec| match spec {
@@ -924,7 +965,13 @@ pub fn stage_and_check_artifact_bytes_with_options(
         artifact_id, task_id: tid.into(), file_name: file_name.into(), mime_type: mime_type.into(), role: norm_role.into(), staged_path,
         size_bytes: staged_bytes.len() as u64, frozen_sha256: sha256_hex_bytes(&staged_bytes), frozen_keccak256: keccak256_0x_bytes(&staged_bytes),
         check_report: run_narrow_checks(&staged_bytes, specs), leak_scan: scan_for_disclosure(&staged_bytes, private_terms, private_corpus),
-        metadata_scrubbed: meta_report, verification_level: VerificationLevel::LocalBytesChecked, uploaded_key: None, uploaded_at: None, created_at: Utc::now(),
+        metadata_scrubbed: meta_report,
+        verification_level: VerificationLevel::LocalBytesChecked,
+        uploaded_key: None,
+        uploaded_at: None,
+        server_checked_key: None,
+        server_checked_at: None,
+        created_at: Utc::now(),
     })
 }
 pub fn stage_and_check_artifact(
@@ -936,9 +983,40 @@ pub fn stage_and_check_artifact(
 pub fn verify_approval_freshness(artifact: &StagedArtifact, approved_sha256: &str,) -> Result<Vec<u8>, TaskmarketError> { let bytes = std::fs::read(&artifact.staged_path).map_err(|e| TaskmarketError::InvalidState(format!("read staged: {e}")))?; let actual = sha256_hex_bytes(&bytes); if actual != artifact.frozen_sha256 || actual != approved_sha256 { return Err(TaskmarketError::ArtifactModified { expected_sha256: approved_sha256.into(), actual_sha256: actual }); } Ok(bytes) }
 // ---- Wire DTOs, Signer & Replaceable TaskmarketAdapter ----
 #[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskFilter { pub chain_id: Option<u64>, pub status: Option<String>, pub mode: Option<String>, pub limit: Option<u32>, pub cursor: Option<String>, pub requester: Option<String>, pub worker: Option<String>, pub tags: Option<String>, pub q: Option<String>, }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct CallerAuth { pub address: String, pub signature: String } #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct PaymentChallenge { #[serde(default = "default_x402_rail")] pub rail: PaymentRail, pub raw_header: Option<String>, pub amount_micro_usd: u64,
-    pub recipient: Option<String>, pub chain_id: Option<u64>, pub asset: Option<String>, pub raw_body: Value,
-    #[serde(default)] pub network: Option<String>, #[serde(default)] pub token_name: Option<String>, #[serde(default)] pub token_version: Option<String>, #[serde(default)] pub max_timeout_secs: Option<u64>, #[serde(default)] pub accepted: Option<Value>, #[serde(default)] pub mpp: Option<MppChallenge>, } fn default_x402_rail() -> PaymentRail { PaymentRail::X402 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallerAuth {
+    pub address: String,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentChallenge {
+    #[serde(default = "default_x402_rail")]
+    pub rail: PaymentRail,
+    pub raw_header: Option<String>,
+    pub amount_micro_usd: u64,
+    pub recipient: Option<String>,
+    pub chain_id: Option<u64>,
+    pub asset: Option<String>,
+    pub raw_body: Value,
+    #[serde(default)]
+    pub network: Option<String>,
+    #[serde(default)]
+    pub token_name: Option<String>,
+    #[serde(default)]
+    pub token_version: Option<String>,
+    #[serde(default)]
+    pub max_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub accepted: Option<Value>,
+    #[serde(default)]
+    pub mpp: Option<MppChallenge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_id: Option<String>,
+}
+fn default_x402_rail() -> PaymentRail { PaymentRail::X402 }
 /// A signed payment header pair (e.g. `("PAYMENT-SIGNATURE", ...)` for Base x402 or
 /// `("Authorization", "Payment ...")` for Tempo MPP).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -961,7 +1039,49 @@ pub enum WriteOutcome {
 /// Bug 5: live OpenAPI requires `expiresAt: integer` (Unix seconds <= now + 630) and valid `role`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct UploadUrlRequest { pub worker_address: String, pub signature: String, pub file_name: String, pub mime_type: String, pub size_bytes: u64, pub role: String, pub expires_at: u64 }
 /// Bug 5: live OpenAPI 200 response returns `artifactKey` (alias `objectKey` kept for compat).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct UploadUrlResponse { pub upload_url: String, #[serde(rename = "artifactKey", alias = "objectKey")] pub artifact_key: String, #[serde(default)] pub headers: BTreeMap<String, String>, }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadUrlResponse {
+    pub upload_url: String,
+    #[serde(rename = "artifactKey", alias = "objectKey")]
+    pub artifact_key: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+pub const FINISH_UPLOAD_MAX_SIZE_BYTES: u64 = 524_288_000;
+const FINISH_UPLOAD_MAX_POLLS: usize = 6;
+const FINISH_UPLOAD_POLL_BACKOFF_MS: [u64; 5] = [500, 1_000, 1_000, 2_000, 2_000];
+
+/// `POST /tasks/{taskId}/submissions/finish-upload` signed per-file verification request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishUploadRequest {
+    pub worker_address: String,
+    pub signature: String,
+    pub expires_at: u64,
+    pub artifact_key: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub sha256_hash: String,
+    pub keccak256_hash: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FinishUploadStatus {
+    Checked,
+    Checking,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishUploadResponse {
+    pub status: FinishUploadStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_key: Option<String>,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ManifestResponse { pub raw_bytes: Vec<u8>, pub json: Value, pub deliverable_hash: Option<String>, pub hash_function: Option<String>, pub submit_tx_hash: Option<String> }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct IntentStatusRecord { pub intent_id: Option<String>, pub idempotency_key: Option<String>, pub operation: Option<String>, pub status: String, pub tx_hash: Option<String>, pub terminal_reason: Option<String>, pub task_id: Option<String>, pub refund_status: Option<String>, pub refund_tx_hash: Option<String>, pub result: Option<Value>, pub raw: Value, }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct MarketEvent { pub id: String, pub kind: String, pub task_id: Option<String>, pub address: Option<String>, pub chain_id: Option<u64>, pub created_at: Option<String>, #[serde(default)] pub pending_actions: Vec<PendingActionKind>, #[serde(default)] pub payload: Value, }
@@ -1045,14 +1165,103 @@ impl EvmSecp256k1Signer {
         Ok(base64::engine::general_purpose::STANDARD.encode(env.to_string().as_bytes()))
     }
     fn sign_mpp_tempo_payment(&self, c: &PaymentChallenge) -> Result<String, TaskmarketError> {
-        let mpp = c.mpp.as_ref().ok_or_else(|| { TaskmarketError::InvalidState("Tempo MPP challenge missing parsed WWW-Authenticate Payment metadata".into()) })?; let cid = c.chain_id.unwrap_or(TASKMARKET_TEMPO_CHAIN_ID);
-        if !matches!(cid, TASKMARKET_TEMPO_CHAIN_ID | TASKMARKET_TEMPO_TEST_CHAIN_ID) { return Err(TaskmarketError::InvalidState(format!( "MPP Tempo payment refused for non-Tempo chain {cid}" ))); }
-        let to = c.recipient.as_deref().map(str::trim).filter(|a| is_valid_evm_address(a)).ok_or_else(|| { TaskmarketError::InvalidState("Tempo MPP challenge missing valid recipient address".into()) })?; let token = c.asset.as_deref().filter(|a| is_valid_evm_address(a)).unwrap_or(TASKMARKET_TEMPO_OUSD);
-        if !token.eq_ignore_ascii_case(TASKMARKET_TEMPO_OUSD) { return Err(TaskmarketError::SpendGuardRejected(format!("Tempo MPP challenge requested unexpected currency {token} (expected OUSD {TASKMARKET_TEMPO_OUSD})"))); }
-        let explicit_memo = mpp.request_json.get("methodDetails").and_then(|d| j_str(d, &["memo"])).and_then(|s| parse_hex_32(&s)); let memo = explicit_memo.unwrap_or_else(|| encode_mpp_attribution_memo(&mpp.id, &mpp.realm)); let calldata = encode_tip20_transfer_with_memo(to, c.amount_micro_usd as u128, memo)?; let now = Utc::now().timestamp().max(0) as u64; let mut valid_before = now.saturating_add(TEMPO_EXPIRING_NONCE_VALID_BEFORE_SECS);
-        if let Some(ref exp_str) = mpp.expires && let Ok(dt) = DateTime::parse_from_rfc3339(exp_str) { let exp_ts = dt.timestamp().max(0) as u64; valid_before = valid_before.min(exp_ts.saturating_add(1)); }
-        valid_before = valid_before.min(now.saturating_add(TEMPO_MAX_VALID_BEFORE_AHEAD_SECS)); let (env_78, _tx_76) = sign_tempo_sponsored_call(self, cid, token, &calldata, valid_before, TEMPO_DEFAULT_SPONSORED_GAS_LIMIT,)?;
-        format_mpp_tempo_authorization(mpp, cid, &self.address, &env_78)
+        let mpp = c.mpp.as_ref().ok_or_else(|| {
+            TaskmarketError::InvalidState(
+                "Tempo MPP challenge missing parsed WWW-Authenticate Payment metadata".into(),
+            )
+        })?;
+        let cid = c.chain_id.ok_or_else(|| {
+            TaskmarketError::SpendGuardRejected("Tempo MPP challenge missing chainId".into())
+        })?;
+        if !matches!(cid, TASKMARKET_TEMPO_CHAIN_ID | TASKMARKET_TEMPO_TEST_CHAIN_ID) {
+            return Err(TaskmarketError::InvalidState(format!(
+                "MPP Tempo payment refused for non-Tempo chain {cid}"
+            )));
+        }
+        if c.amount_micro_usd == 0 {
+            return Err(TaskmarketError::SpendGuardRejected(
+                "Tempo MPP challenge amount must be > 0 atomic units".into(),
+            ));
+        }
+        let to = c
+            .recipient
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| is_valid_evm_address(a))
+            .ok_or_else(|| {
+                TaskmarketError::InvalidState(
+                    "Tempo MPP challenge missing valid recipient address".into(),
+                )
+            })?;
+        let token = c
+            .asset
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| is_valid_evm_address(a))
+            .ok_or_else(|| {
+                TaskmarketError::SpendGuardRejected(
+                    "Tempo MPP challenge missing explicit currency address".into(),
+                )
+            })?;
+        if !token.eq_ignore_ascii_case(TASKMARKET_TEMPO_OUSD) {
+            return Err(TaskmarketError::SpendGuardRejected(format!(
+                "Tempo MPP challenge requested unexpected currency {token} \
+                 (expected OUSD {TASKMARKET_TEMPO_OUSD})"
+            )));
+        }
+        let md = mpp.request_json.get("methodDetails");
+        let explicit_memo = md
+            .and_then(|d| j_str(d, &["memo"]))
+            .and_then(|s| parse_hex_32(&s));
+        let memo = explicit_memo
+            .unwrap_or_else(|| encode_mpp_attribution_memo(&mpp.id, &mpp.realm));
+        let calldata = encode_tip20_transfer_with_memo(to, c.amount_micro_usd as u128, memo)?;
+        let now = Utc::now().timestamp().max(0) as u64;
+        let mut valid_before = now.saturating_add(TEMPO_EXPIRING_NONCE_VALID_BEFORE_SECS);
+        if let Some(ref exp_str) = mpp.expires {
+            let dt = DateTime::parse_from_rfc3339(exp_str.trim()).map_err(|_| {
+                TaskmarketError::SpendGuardRejected(
+                    "Tempo MPP challenge has malformed expires timestamp".into(),
+                )
+            })?;
+            let exp_ts = u64::try_from(dt.timestamp()).map_err(|_| {
+                TaskmarketError::SpendGuardRejected(
+                    "Tempo MPP challenge has negative expires timestamp".into(),
+                )
+            })?;
+            if now >= exp_ts {
+                return Err(TaskmarketError::SpendGuardRejected(
+                    "Tempo MPP challenge expired before signing".into(),
+                ));
+            }
+            valid_before = valid_before.min(exp_ts.saturating_add(1));
+        }
+        valid_before = valid_before.min(now.saturating_add(TEMPO_MAX_VALID_BEFORE_AHEAD_SECS));
+        let fee_payer = md
+            .and_then(|d| d.get("feePayer"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let wire_tx = if fee_payer {
+            let (env_78, _tx_76) = sign_tempo_sponsored_call(
+                self,
+                cid,
+                token,
+                &calldata,
+                valid_before,
+                TEMPO_DEFAULT_SPONSORED_GAS_LIMIT,
+            )?;
+            env_78
+        } else {
+            sign_tempo_self_paid_call(
+                self,
+                cid,
+                token,
+                &calldata,
+                valid_before,
+                TEMPO_DEFAULT_SPONSORED_GAS_LIMIT,
+            )?
+        };
+        format_mpp_tempo_authorization(mpp, cid, &self.address, &wire_tx)
     }
 }
 impl PaymentSigner for EvmSecp256k1Signer {
@@ -1080,7 +1289,32 @@ impl PaymentSigner for EvmSecp256k1Signer {
 pub trait TaskmarketAdapter: Send + Sync {
     fn health(&self) -> BoxFuture<'_, Result<Value, TaskmarketError>>; fn terms_bounds(&self, chain_id: Option<u64>) -> BoxFuture<'_, Result<Value, TaskmarketError>>; fn list_tasks<'a>(&'a self, filter: &'a TaskFilter, auth: Option<&'a CallerAuth>,) -> BoxFuture<'a, Result<Value, TaskmarketError>>; fn get_task<'a>(&'a self, task_id: &'a str, auth: Option<&'a CallerAuth>,) -> BoxFuture<'a, Result<Value, TaskmarketError>>;
     #[allow(clippy::too_many_arguments)] fn post_paid_write<'a>( &'a self, path: &'a str, idempotency_key: &'a str, body_json: &'a str, payment: Option<&'a SignedPaymentCredential>, auth: Option<&'a CallerAuth>, legal_receipt: Option<&'a str>, expected_chain_id: Option<u64>, ) -> BoxFuture<'a, Result<WriteOutcome, TaskmarketError>>;
-    fn request_upload_url<'a>(&'a self, task_id: &'a str, idempotency_key: &'a str, req: &'a UploadUrlRequest, legal_receipt: Option<&'a str>,) -> BoxFuture<'a, Result<UploadUrlResponse, TaskmarketError>>; fn upload_presigned<'a>(&'a self, presigned_url: &'a str, mime_type: &'a str, extra_headers: &'a BTreeMap<String, String>, bytes: Vec<u8>,) -> BoxFuture<'a, Result<(), TaskmarketError>>;
+    fn request_upload_url<'a>(
+        &'a self,
+        task_id: &'a str,
+        idempotency_key: &'a str,
+        req: &'a UploadUrlRequest,
+        legal_receipt: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<UploadUrlResponse, TaskmarketError>>;
+    fn upload_presigned<'a>(
+        &'a self,
+        presigned_url: &'a str,
+        mime_type: &'a str,
+        extra_headers: &'a BTreeMap<String, String>,
+        bytes: Vec<u8>,
+    ) -> BoxFuture<'a, Result<(), TaskmarketError>>;
+    fn finish_upload<'a>(
+        &'a self,
+        _task_id: &'a str,
+        _req: &'a FinishUploadRequest,
+        _legal_receipt: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<FinishUploadResponse, TaskmarketError>> {
+        Box::pin(async {
+            Err(TaskmarketError::Adapter(
+                "adapter does not support /submissions/finish-upload".into(),
+            ))
+        })
+    }
     fn list_submissions<'a>(&'a self, task_id: &'a str, cursor: Option<&'a str>, limit: Option<u32>, auth: Option<&'a CallerAuth>,) -> BoxFuture<'a, Result<Value, TaskmarketError>>; fn get_submission_manifest<'a>(&'a self, task_id: &'a str, submission_id: &'a str, auth: Option<&'a CallerAuth>,) -> BoxFuture<'a, Result<ManifestResponse, TaskmarketError>>;
     #[allow(clippy::too_many_arguments)] fn poll_ecosystem_events<'a>( &'a self, since: Option<&'a str>, order: Option<&'a str>, limit: u32, chain_id: Option<u64>, address: Option<&'a str>, task_id: Option<&'a str>, auth: Option<&'a CallerAuth>, ) -> BoxFuture<'a, Result<EventsPage, TaskmarketError>>;
     fn poll_market_events<'a>(&'a self, since: Option<&'a str>, order: Option<&'a str>, limit: u32, auth: &'a CallerAuth,) -> BoxFuture<'a, Result<EventsPage, TaskmarketError>>; fn get_action_queue<'a>(&'a self, address: &'a str, limit: u32, cursor: Option<&'a str>, auth: Option<&'a CallerAuth>,) -> BoxFuture<'a, Result<Value, TaskmarketError>>;
@@ -1232,23 +1466,175 @@ impl DirectApiAdapter {
         TaskmarketError::ApiError(Box::new(api_err))
     }
     fn decode_b64_json(raw: &str) -> Option<Value> { use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD}; let t = raw.trim(); let bytes = STANDARD.decode(t).or_else(|_| STANDARD_NO_PAD.decode(t)).or_else(|_| URL_SAFE.decode(t)).or_else(|_| URL_SAFE_NO_PAD.decode(t)).ok(); bytes.and_then(|b| serde_json::from_slice(&b).ok()).or_else(|| serde_json::from_str(t).ok()) }
-    /// Bug 4 & Bug 24.1: Parses BOTH Tempo MPP (`WWW-Authenticate: Payment`) AND x402 v2
-    /// (`PAYMENT-REQUIRED`), matching `scheme == "exact"` + `expected_chain_id` instead of blindly
-    /// grabbing `accepts[0]`.
+    /// Parses BOTH Tempo MPP (`WWW-Authenticate: Payment`) AND x402 v2 (`PAYMENT-REQUIRED`),
+    /// enforcing rail pinning (no silent MPP -> x402 fallback), strict atomic integer amounts,
+    /// and exact route/chain/asset/recipient/expiry/digest/externalId binding.
     fn parse_402(
-        headers: &HeaderMap, body: Value, expected_chain_id: Option<u64>,
-    ) -> PaymentChallenge {
-        if let Some(www) = headers.get("www-authenticate").and_then(|v| v.to_str().ok()) && let Some(mpp) = parse_mpp_www_authenticate(www) && mpp.method.eq_ignore_ascii_case("tempo") {
-            let req = &mpp.request_json; let md = req.get("methodDetails"); let amount_micro_usd = j_u64(req, &["amount", "maxAmountRequired"]).unwrap_or(0); let recipient = j_str(req, &["recipient", "payTo"]); let asset = j_str(req, &["currency", "asset"]); let chain_id = md.and_then(|m| j_u64(m, &["chainId"])).or_else(|| j_u64(req, &["chainId"])).or(expected_chain_id);
-            return PaymentChallenge { rail: PaymentRail::MppTempo, raw_header: Some(www.to_string()), amount_micro_usd, recipient, chain_id, asset, raw_body: body, network: chain_id.map(|c| format!("eip155:{c}")), token_name: Some("OUSD".into()), token_version: Some("1".into()), max_timeout_secs: Some(TEMPO_EXPIRING_NONCE_VALID_BEFORE_SECS), accepted: None, mpp: Some(mpp) };
+        headers: &HeaderMap,
+        body: Value,
+        expected_chain_id: Option<u64>,
+        api_base_url: &str,
+        request_body: &[u8],
+    ) -> Result<PaymentChallenge, TaskmarketError> {
+        let expected_rail = expected_chain_id
+            .and_then(network_spec_for_chain)
+            .map(|s| s.rail);
+        let tempo_mpp = headers
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|www| {
+                parse_all_mpp_www_authenticate(www)
+                    .into_iter()
+                    .find(|m| m.method.eq_ignore_ascii_case("tempo"))
+                    .map(|m| (www.to_string(), m))
+            });
+        if expected_rail == Some(PaymentRail::MppTempo) {
+            let (raw_hdr, mpp) = tempo_mpp.ok_or_else(|| {
+                TaskmarketError::SpendGuardRejected(
+                    "Tempo chain requires a valid WWW-Authenticate: Payment (method=tempo) \
+                     challenge; refusing silent x402 fallback."
+                        .into(),
+                )
+            })?;
+            let now = Utc::now().timestamp().max(0) as u64;
+            let bound = validate_mpp_tempo_challenge_binding(
+                &mpp,
+                expected_chain_id,
+                TASKMARKET_TEMPO_OUSD,
+                api_base_url,
+                request_body,
+                now,
+            )?;
+            return Ok(PaymentChallenge {
+                rail: PaymentRail::MppTempo,
+                raw_header: Some(raw_hdr),
+                amount_micro_usd: bound.amount_micro_usd,
+                recipient: Some(bound.recipient),
+                chain_id: Some(bound.chain_id),
+                asset: Some(bound.asset),
+                raw_body: body,
+                network: Some(format!("eip155:{}", bound.chain_id)),
+                token_name: Some("OUSD".into()),
+                token_version: Some("1".into()),
+                max_timeout_secs: Some(TEMPO_EXPIRING_NONCE_VALID_BEFORE_SECS),
+                accepted: None,
+                mpp: Some(mpp),
+                external_id: bound.external_id,
+            });
         }
-        let raw_header = headers.get("payment-required").and_then(|v| v.to_str().ok()).map(str::to_string); let hdr_val = raw_header.as_deref().and_then(Self::decode_b64_json); let accepts_arr = hdr_val.as_ref().and_then(|v| v.get("accepts").and_then(Value::as_array)).or_else(|| body.get("accepts").and_then(Value::as_array));
-        // Bug 24.1: Prefer `scheme == "exact"` matching `expected_chain_id`
-        let acc = accepts_arr.and_then(|arr| { let exact_chain = expected_chain_id.and_then(|want| { arr.iter().find(|a| { j_str(a, &["scheme"]).as_deref() == Some("exact") && j_str(a, &["network"]).as_deref().and_then(parse_network_chain_id) == Some(want) }) }); exact_chain.or_else(|| arr.iter().find(|a| j_str(a, &["scheme"]).as_deref() == Some("exact"))).or_else(|| arr.first()) });
-        let pick_str = |ks: &[&str]| { acc.and_then(|a| j_str(a, ks)) .or_else(|| hdr_val.as_ref().and_then(|v| j_str(v, ks))) .or_else(|| j_str(&body, ks)) }; let pick_u64 = |ks: &[&str]| { acc.and_then(|a| j_u64(a, ks)) .or_else(|| hdr_val.as_ref().and_then(|v| j_u64(v, ks))) .or_else(|| j_u64(&body, ks)) };
-        let amount_micro_usd = pick_u64(&["amount", "maxAmountRequired", "amountMicroUsd"]).unwrap_or(0); let recipient = pick_str(&["payTo", "recipient"]); let network = pick_str(&["network"]); let chain_id = pick_u64(&["chainId"]).or_else(|| network.as_deref().and_then(parse_network_chain_id)); let asset = pick_str(&["asset"]); let max_timeout_secs = pick_u64(&["maxTimeoutSeconds"]);
-        let extra = acc.and_then(|a| a.get("extra")).or_else(|| hdr_val.as_ref().and_then(|v| v.get("extra"))).or_else(|| body.get("extra")); let default_name = chain_id.and_then(network_spec_for_chain).map(|s| s.eip712_name).unwrap_or("USDC"); let token_name = extra.and_then(|e| j_str(e, &["name"])).or_else(|| Some(default_name.into())); let token_version = extra.and_then(|e| j_str(e, &["version"])).or_else(|| Some("2".into())); let accepted = acc.cloned();
-        PaymentChallenge { rail: PaymentRail::X402, raw_header, amount_micro_usd, recipient, chain_id, asset, raw_body: body, network, token_name, token_version, max_timeout_secs, accepted, mpp: None }
+        if let Some((raw_hdr, mpp)) = tempo_mpp {
+            if expected_rail == Some(PaymentRail::X402) {
+                return Err(TaskmarketError::SpendGuardRejected(
+                    "Received Tempo MPP challenge on an x402 Base chain; refusing rail switch."
+                        .into(),
+                ));
+            }
+            let now = Utc::now().timestamp().max(0) as u64;
+            let bound = validate_mpp_tempo_challenge_binding(
+                &mpp,
+                expected_chain_id,
+                TASKMARKET_TEMPO_OUSD,
+                api_base_url,
+                request_body,
+                now,
+            )?;
+            return Ok(PaymentChallenge {
+                rail: PaymentRail::MppTempo,
+                raw_header: Some(raw_hdr),
+                amount_micro_usd: bound.amount_micro_usd,
+                recipient: Some(bound.recipient),
+                chain_id: Some(bound.chain_id),
+                asset: Some(bound.asset),
+                raw_body: body,
+                network: Some(format!("eip155:{}", bound.chain_id)),
+                token_name: Some("OUSD".into()),
+                token_version: Some("1".into()),
+                max_timeout_secs: Some(TEMPO_EXPIRING_NONCE_VALID_BEFORE_SECS),
+                accepted: None,
+                mpp: Some(mpp),
+                external_id: bound.external_id,
+            });
+        }
+        let raw_header = headers
+            .get("payment-required")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let hdr_val = raw_header.as_deref().and_then(Self::decode_b64_json);
+        let accepts_arr = hdr_val
+            .as_ref()
+            .and_then(|v| v.get("accepts").and_then(Value::as_array))
+            .or_else(|| body.get("accepts").and_then(Value::as_array));
+        let acc = accepts_arr.and_then(|arr| {
+            let exact_chain = expected_chain_id.and_then(|want| {
+                arr.iter().find(|a| {
+                    j_str(a, &["scheme"]).as_deref() == Some("exact")
+                        && j_str(a, &["network"])
+                            .as_deref()
+                            .and_then(parse_network_chain_id)
+                            == Some(want)
+                })
+            });
+            exact_chain
+                .or_else(|| arr.iter().find(|a| j_str(a, &["scheme"]).as_deref() == Some("exact")))
+                .or_else(|| arr.first())
+        });
+        let pick_val = |ks: &[&str]| {
+            acc.and_then(|a| j_val(a, ks))
+                .or_else(|| hdr_val.as_ref().and_then(|v| j_val(v, ks)))
+                .or_else(|| j_val(&body, ks))
+        };
+        let pick_str = |ks: &[&str]| {
+            acc.and_then(|a| j_str(a, ks))
+                .or_else(|| hdr_val.as_ref().and_then(|v| j_str(v, ks)))
+                .or_else(|| j_str(&body, ks))
+        };
+        let pick_u64 = |ks: &[&str]| {
+            acc.and_then(|a| j_u64(a, ks))
+                .or_else(|| hdr_val.as_ref().and_then(|v| j_u64(v, ks)))
+                .or_else(|| j_u64(&body, ks))
+        };
+        let amt_val = pick_val(&["amount", "maxAmountRequired", "amountMicroUsd"]).ok_or_else(|| {
+            TaskmarketError::SpendGuardRejected("402 x402 challenge missing atomic amount".into())
+        })?;
+        let amount_micro_usd = parse_strict_atomic_u64(amt_val, "amount")?;
+        let recipient = pick_str(&["payTo", "recipient"]);
+        let network = pick_str(&["network"]);
+        let chain_id = pick_u64(&["chainId"])
+            .or_else(|| network.as_deref().and_then(parse_network_chain_id));
+        let asset = pick_str(&["asset"]);
+        let max_timeout_secs = pick_u64(&["maxTimeoutSeconds"]);
+        let extra = acc
+            .and_then(|a| a.get("extra"))
+            .or_else(|| hdr_val.as_ref().and_then(|v| v.get("extra")))
+            .or_else(|| body.get("extra"));
+        let default_name = chain_id
+            .and_then(network_spec_for_chain)
+            .map(|s| s.eip712_name)
+            .unwrap_or("USDC");
+        let token_name = extra
+            .and_then(|e| j_str(e, &["name"]))
+            .or_else(|| Some(default_name.into()));
+        let token_version = extra
+            .and_then(|e| j_str(e, &["version"]))
+            .or_else(|| Some("2".into()));
+        let accepted = acc.cloned();
+        let external_id = pick_str(&["externalId"]);
+        Ok(PaymentChallenge {
+            rail: PaymentRail::X402,
+            raw_header,
+            amount_micro_usd,
+            recipient,
+            chain_id,
+            asset,
+            raw_body: body,
+            network,
+            token_name,
+            token_version,
+            max_timeout_secs,
+            accepted,
+            mpp: None,
+            external_id,
+        })
     }
 }
 fn push_opt<T: ToString>(q: &mut Vec<(&'static str, String)>, k: &'static str, v: Option<T>) { if let Some(val) = v { q.push((k, val.to_string())); } }
@@ -1358,8 +1744,17 @@ impl TaskmarketAdapter for DirectApiAdapter {
             if status == 402 {
                 // Distinguish a fresh 402 challenge from a paid-round `payment_rejected` refusal
                 let api_err = TaskmarketApiError::from_response(path, status, &headers, body.clone());
-                if paid_dispatched && matches!(api_err.reason.as_deref(), Some("payment_rejected" | "sponsored_transaction_refused")) { return Err(TaskmarketError::ApiError(Box::new(api_err))); }
-                return Ok(WriteOutcome::PaymentRequired { challenge: Self::parse_402(&headers, body, expected_chain_id), });
+                if paid_dispatched && matches!(api_err.reason.as_deref(), Some("payment_rejected" | "sponsored_transaction_refused")) {
+                    return Err(TaskmarketError::ApiError(Box::new(api_err)));
+                }
+                let challenge = Self::parse_402(
+                    &headers,
+                    body,
+                    expected_chain_id,
+                    &self.base_url,
+                    body_json.as_bytes(),
+                )?;
+                return Ok(WriteOutcome::PaymentRequired { challenge });
             }
             if (200..300).contains(&status) { let payment_receipt = headers.get("payment-receipt").or_else(|| headers.get("payment-response")).and_then(|v| v.to_str().ok()).map(str::to_string); return Ok(WriteOutcome::Completed { status, body, payment_receipt }); }
             Err(Self::error_from_response(path, status, &headers, body))
@@ -1372,6 +1767,50 @@ impl TaskmarketAdapter for DirectApiAdapter {
             let tid = validate_taskmarket_path_id("taskId", tid)?;
             let s = serde_json::to_string(req).map_err(|e| TaskmarketError::Adapter(e.to_string()))?;
             match self.post_paid_write(&format!("/tasks/{tid}/submissions/request-upload-url"), idem, &s, None, None, legal_receipt, None,).await? { WriteOutcome::Completed { body, .. } => serde_json::from_value(body).map_err(|e| TaskmarketError::Http(format!("bad upload resp: {e}"))), WriteOutcome::PaymentRequired { .. } => { Err(TaskmarketError::Http("unexpected 402 on request-upload-url".into())) } }
+        })
+    }
+    fn finish_upload<'a>(
+        &'a self,
+        tid: &'a str,
+        req: &'a FinishUploadRequest,
+        legal_receipt: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<FinishUploadResponse, TaskmarketError>> {
+        Box::pin(async move {
+            let tid = validate_taskmarket_path_id("taskId", tid)?;
+            let body_json =
+                serde_json::to_string(req).map_err(|e| TaskmarketError::Adapter(e.to_string()))?;
+            let path = format!("/tasks/{tid}/submissions/finish-upload");
+            let url = self.url(&path);
+            let resp = self
+                .send_with_backoff(false, || {
+                    let mut rb = self
+                        .client
+                        .post(&url)
+                        .header(CONTENT_TYPE, "application/json")
+                        .body(body_json.clone());
+                    if let Some(rec) = legal_receipt {
+                        rb = rb.header(HEADER_LEGAL_RECEIPT, rec);
+                    }
+                    rb
+                })
+                .await?;
+            let body = Self::parse_checked_json(&path, resp).await?;
+            let status_raw = j_str(&body, &["status"]).ok_or_else(|| {
+                TaskmarketError::Http("finish-upload response missing status field".into())
+            })?;
+            let status = match status_raw.as_str() {
+                "checked" => FinishUploadStatus::Checked,
+                "checking" => FinishUploadStatus::Checking,
+                other => {
+                    return Err(TaskmarketError::Http(format!(
+                        "unexpected finish-upload status '{other}'"
+                    )));
+                }
+            };
+            Ok(FinishUploadResponse {
+                status,
+                artifact_key: j_str(&body, &["artifactKey", "objectKey"]),
+            })
         })
     }
     fn upload_presigned<'a>(
@@ -1760,6 +2199,424 @@ pub fn scan_submission_bytes_for_safety(bytes: &[u8]) -> BriefSafetyReport {
     pub required_identity: Vec<String>,
     #[serde(default)]
     pub submit_requires_payment: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hire_undelivered: Option<HireUndeliveredState>,
+}
+
+/// Optional `hire.undelivered.stake` sub-object from OpenAPI `/tasks` and `/agents/action-queue`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HireUndeliveredStake {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+}
+
+/// Distinguishes absent/null `refunded` from an explicit settled refund object `{ at }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum HireRefundStatus {
+    NotRefunded,
+    Refunded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+    },
+}
+
+/// Read-only projection of `hire.undelivered` state (never implies authority to auto-refund).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HireUndeliveredState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refund: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refund_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stake: Option<HireUndeliveredStake>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_confirming: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_unconfirmed: Option<bool>,
+    pub refund_status: HireRefundStatus,
+}
+
+impl HireUndeliveredState {
+    pub fn summary_line(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(ref refund) = self.refund {
+            let dest = self
+                .refund_to
+                .as_deref()
+                .map(|d| format!(" -> {d}"))
+                .unwrap_or_default();
+            parts.push(format!("refund {refund}{dest}"));
+        }
+        if let Some(ref stake) = self.stake
+            && (stake.amount.is_some() || stake.destination.is_some())
+        {
+            let amt = stake.amount.as_deref().unwrap_or("unspecified");
+            let dest = stake
+                .destination
+                .as_deref()
+                .map(|d| format!(" -> {d}"))
+                .unwrap_or_default();
+            parts.push(format!("stake {amt}{dest}"));
+        }
+        if let Some(ref dl) = self.deadline {
+            parts.push(format!("deadline {dl}"));
+        }
+        match self.delivery_confirming {
+            Some(true) => parts.push("delivery confirming".into()),
+            Some(false) => parts.push("delivery not confirming".into()),
+            None => {}
+        }
+        match self.delivery_unconfirmed {
+            Some(true) => parts.push("delivery unconfirmed".into()),
+            Some(false) => parts.push("delivery confirmed".into()),
+            None => {}
+        }
+        match &self.refund_status {
+            HireRefundStatus::Refunded { at: Some(ts) } => parts.push(format!("refunded at {ts}")),
+            HireRefundStatus::Refunded { at: None } => parts.push("refunded".into()),
+            HireRefundStatus::NotRefunded => parts.push("not refunded".into()),
+        }
+        parts.join(" · ")
+    }
+}
+
+/// Optional `/health` `swarmChainSwitches` summary (`enabled: null` does not imply all enabled).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmChainSwitches {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<Vec<u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<Vec<u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_read_at: Option<String>,
+}
+
+/// Per-chain `/health` `indexerGapChecks` coverage record (distinct from API liveness).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexerGapCheck {
+    pub chain_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_gaps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compared_through_block: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_completed_at: Option<String>,
+    pub caught_up: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskmarketHealthSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_chain_switches: Option<SwarmChainSwitches>,
+    #[serde(default)]
+    pub indexer_gap_checks: Vec<IndexerGapCheck>,
+}
+
+impl TaskmarketHealthSummary {
+    pub fn is_chain_stopped(&self, chain_id: u64) -> bool {
+        self.swarm_chain_switches
+            .as_ref()
+            .and_then(|s| s.stopped.as_ref())
+            .is_some_and(|list| list.contains(&chain_id))
+    }
+
+    pub fn chain_gap_check(&self, chain_id: u64) -> Option<&IndexerGapCheck> {
+        self.indexer_gap_checks.iter().find(|g| g.chain_id == chain_id)
+    }
+
+    pub fn is_chain_indexer_lagging(&self, chain_id: u64) -> bool {
+        self.chain_gap_check(chain_id)
+            .is_some_and(|g| !g.caught_up || g.open_gaps.is_some_and(|n| n > 0))
+    }
+}
+
+/// Normalized entry from `/agents/action-queue` supporting both nested OpenAPI (`items[].task`
+/// + `items[].actions[]` + `waiting[]`) and legacy flat items.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedActionQueueEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_action: Option<String>,
+    pub safe_kind: PendingActionKind,
+    pub waiting: bool,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hire_undelivered: Option<HireUndeliveredState>,
+}
+
+impl NormalizedActionQueueEntry {
+    pub fn display_title(&self) -> String {
+        let label = if self.waiting {
+            "Waiting".to_owned()
+        } else if self.safe_kind != PendingActionKind::Unknown {
+            self.raw_action
+                .clone()
+                .unwrap_or_else(|| format!("{:?}", self.safe_kind))
+        } else {
+            self.raw_action
+                .as_deref()
+                .map(|raw| format!("Inspect ({raw})"))
+                .unwrap_or_else(|| "Inspect-only item".into())
+        };
+        match &self.task_id {
+            Some(tid) => format!("{label} · {tid}"),
+            None => label,
+        }
+    }
+
+    pub fn display_detail(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(ref role) = self.role {
+            parts.push(role.clone());
+        }
+        parts.push(self.detail.clone());
+        if let Some(ref due) = self.due_at {
+            parts.push(format!("due {due}"));
+        }
+        if let Some(ref hu) = self.hire_undelivered {
+            parts.push(format!("Hire undelivered: {}", hu.summary_line()));
+        }
+        parts.join(" · ")
+    }
+}
+
+fn j_scalar_str(v: &Value, keys: &[&str]) -> Option<String> {
+    j_val(v, keys).and_then(|x| match x {
+        Value::String(s) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    })
+}
+
+fn parse_u64_list(v: Option<&Value>) -> Option<Vec<u64>> {
+    let arr = v.and_then(Value::as_array)?;
+    Some(
+        arr.iter()
+            .filter_map(|x| x.as_u64().or_else(|| x.as_str()?.trim().parse().ok()))
+            .collect(),
+    )
+}
+
+/// Parses `hire.undelivered` from a task object (or directly from a `hire` object).
+pub fn parse_hire_undelivered(raw: &Value) -> Option<HireUndeliveredState> {
+    let obj = raw
+        .pointer("/hire/undelivered")
+        .or_else(|| raw.get("undelivered"))
+        .and_then(Value::as_object)?;
+    let v = Value::Object(obj.clone());
+    let stake = v.get("stake").and_then(Value::as_object).map(|s| {
+        let sv = Value::Object(s.clone());
+        HireUndeliveredStake {
+            amount: j_scalar_str(&sv, &["amount", "amountMicroUsd"]),
+            destination: j_str(&sv, &["destination", "to"]),
+        }
+    });
+    let refund_status = match v.get("refunded") {
+        Some(Value::Object(m)) => HireRefundStatus::Refunded {
+            at: j_scalar_str(&Value::Object(m.clone()), &["at", "timestamp"]),
+        },
+        _ => HireRefundStatus::NotRefunded,
+    };
+    Some(HireUndeliveredState {
+        deadline: j_scalar_str(&v, &["deadline"]),
+        refund: j_scalar_str(&v, &["refund"]),
+        refund_to: j_str(&v, &["refundTo", "refund_to"]),
+        stake,
+        delivery_confirming: v.get("deliveryConfirming").and_then(Value::as_bool),
+        delivery_unconfirmed: v.get("deliveryUnconfirmed").and_then(Value::as_bool),
+        refund_status,
+    })
+}
+
+/// Parses `/health` into typed `swarmChainSwitches` and `indexerGapChecks` state.
+pub fn parse_taskmarket_health(raw: &Value) -> TaskmarketHealthSummary {
+    let swarm_chain_switches = raw
+        .get("swarmChainSwitches")
+        .and_then(Value::as_object)
+        .map(|m| {
+            let v = Value::Object(m.clone());
+            SwarmChainSwitches {
+                enabled: parse_u64_list(v.get("enabled")),
+                stopped: parse_u64_list(v.get("stopped")),
+                stopped_read_at: j_str(&v, &["stoppedReadAt"]),
+            }
+        });
+    let indexer_gap_checks = raw
+        .get("indexerGapChecks")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let chain_id = j_u64(item, &["chainId"])?;
+                    let caught_up = item.get("caughtUp").and_then(Value::as_bool)?;
+                    Some(IndexerGapCheck {
+                        chain_id,
+                        open_gaps: j_u64(item, &["openGaps"]),
+                        compared_through_block: j_u64(item, &["comparedThroughBlock"]),
+                        last_completed_at: j_str(item, &["lastCompletedAt"]),
+                        caught_up,
+                        read_at: j_str(item, &["readAt"]),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    TaskmarketHealthSummary {
+        status: j_str(raw, &["status"]),
+        swarm_chain_switches,
+        indexer_gap_checks,
+    }
+}
+
+/// Normalizes `/agents/action-queue` responses across both OpenAPI nested (`items[]` with
+/// `item.task` + `item.actions[]` and `waiting[]`) and legacy flat formats.
+/// Maps only exact allowlisted typed actions via `PendingActionKind::parse` (never substring
+/// synthesis), and marks `waiting[]` items as inspect-only (`waiting: true`, `Unknown`).
+pub fn normalize_action_queue(raw: &Value) -> Vec<NormalizedActionQueueEntry> {
+    let mut out = Vec::new();
+    let actionable = raw
+        .get("items")
+        .or_else(|| raw.get("actions"))
+        .or_else(|| raw.get("pendingActions"))
+        .and_then(Value::as_array)
+        .or_else(|| raw.as_array());
+    for item in actionable.into_iter().flatten() {
+        let item_id = j_str(item, &["id", "itemId"]);
+        let task_obj = item.get("task").filter(|v| v.is_object());
+        let task_id = task_obj
+            .and_then(task_id)
+            .or_else(|| j_str(item, &["taskId", "task_id"]));
+        let task_title = task_obj
+            .and_then(|t| j_str(t, &["title", "name"]))
+            .or_else(|| j_str(item, &["title"]));
+        let base_role = j_str(item, &["role"]);
+        let intent = j_str(item, &["intent"]);
+        let due_at = j_scalar_str(item, &["dueAt", "due_at"]);
+        let priority = j_scalar_str(item, &["priority"]);
+        let hire_undelivered = task_obj
+            .and_then(parse_hire_undelivered)
+            .or_else(|| parse_hire_undelivered(item));
+        let base_detail = j_str(item, &["reason", "summary", "status"])
+            .or_else(|| intent.clone())
+            .or_else(|| task_obj.and_then(|t| j_str(t, &["status"])))
+            .unwrap_or_else(|| "Awaiting action on Taskmarket".into());
+        if let Some(actions) = item.get("actions").and_then(Value::as_array)
+            && !actions.is_empty()
+        {
+            for act in actions {
+                let raw_action = j_str(act, &["action", "kind", "type", "command"]);
+                let safe_kind = raw_action
+                    .as_deref()
+                    .map(PendingActionKind::parse)
+                    .unwrap_or(PendingActionKind::Unknown);
+                let role = j_str(act, &["role"]).or_else(|| base_role.clone());
+                let detail = j_str(act, &["reason", "summary"]).unwrap_or_else(|| base_detail.clone());
+                out.push(NormalizedActionQueueEntry {
+                    item_id: item_id.clone(),
+                    task_id: task_id.clone(),
+                    task_title: task_title.clone(),
+                    role,
+                    intent: intent.clone(),
+                    due_at: due_at.clone(),
+                    priority: priority.clone(),
+                    raw_action,
+                    safe_kind,
+                    waiting: false,
+                    detail,
+                    hire_undelivered: hire_undelivered.clone(),
+                });
+            }
+            continue;
+        }
+        let raw_action = j_str(item, &["action", "kind", "type", "command"]);
+        let safe_kind = raw_action
+            .as_deref()
+            .map(PendingActionKind::parse)
+            .unwrap_or(PendingActionKind::Unknown);
+        out.push(NormalizedActionQueueEntry {
+            item_id,
+            task_id,
+            task_title,
+            role: base_role,
+            intent,
+            due_at,
+            priority,
+            raw_action,
+            safe_kind,
+            waiting: false,
+            detail: base_detail,
+            hire_undelivered,
+        });
+    }
+    if let Some(waiting) = raw.get("waiting").and_then(Value::as_array) {
+        for item in waiting {
+            let item_id = j_str(item, &["id", "itemId"]);
+            let task_obj = item.get("task").filter(|v| v.is_object());
+            let task_id = task_obj
+                .and_then(task_id)
+                .or_else(|| j_str(item, &["taskId", "task_id"]));
+            let task_title = task_obj
+                .and_then(|t| j_str(t, &["title", "name"]))
+                .or_else(|| j_str(item, &["title"]));
+            let role = j_str(item, &["role"]);
+            let intent = j_str(item, &["intent"]);
+            let due_at = j_scalar_str(item, &["dueAt", "due_at"]);
+            let priority = j_scalar_str(item, &["priority"]);
+            let hire_undelivered = task_obj
+                .and_then(parse_hire_undelivered)
+                .or_else(|| parse_hire_undelivered(item));
+            let detail = j_str(item, &["reason", "summary", "status"])
+                .or_else(|| intent.clone())
+                .or_else(|| task_obj.and_then(|t| j_str(t, &["status"])))
+                .unwrap_or_else(|| "Waiting on counterparty or chain confirmation".into());
+            out.push(NormalizedActionQueueEntry {
+                item_id,
+                task_id,
+                task_title,
+                role,
+                intent,
+                due_at,
+                priority,
+                raw_action: j_str(item, &["action", "kind", "type"]),
+                safe_kind: PendingActionKind::Unknown,
+                waiting: true,
+                detail,
+                hire_undelivered,
+            });
+        }
+    }
+    out
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct RichTaskDetail { #[serde(flatten)] pub summary: RichTaskSummary, pub description: String, pub feedback: Option<String>, pub checks: Vec<TaskCheckSpec>, pub metric_description: Option<String>, pub metric_target: Option<String>, pub pending_actions: Vec<PendingActionKind>, pub raw: Value, }
 fn j_val<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> { keys.iter().find_map(|k| v.get(*k).filter(|x| !x.is_null())) }
@@ -2041,6 +2898,7 @@ pub fn parse_rich_task_summary_with_context(
         verified_by: parse_verified_by_list(raw),
         required_identity: parse_str_list(raw, &["identity"]),
         submit_requires_payment: parse_submit_requires_payment(raw),
+        hire_undelivered: parse_hire_undelivered(raw),
     }
 }
 pub fn parse_rich_task_detail(raw: &Value, now: DateTime<Utc>) -> RichTaskDetail {
@@ -4125,6 +4983,23 @@ impl TaskmarketController {
         }
         // Bug 2: Canonical read-auth header `taskmarket:read:<lowercaseAddress>`
         let effective_auth = match auth { Some(a) => Some(a.clone()), None => signer.sign_personal_message(&canonical_read_auth_message(signer.payer_address()))?.map(|signature| CallerAuth { address: signer.payer_address().into(), signature }) }; let auth_ref = effective_auth.as_ref(); let legal_receipt = self.active_legal_receipt_for(signer.payer_address()).map(|r| r.receipt);
+        // Check `/health` `swarmChainSwitches`: block new financial writes on explicitly stopped chains
+        // while keeping read-only browsing and `resume_operation` reconciliation working.
+        if op.kind.is_financial()
+            && let Ok(raw_health) = adapter.health().await
+            && parse_taskmarket_health(&raw_health).is_chain_stopped(op.chain_id)
+        {
+            let msg = format!(
+                "Taskmarket chain {} is stopped per /health; new paid operations are blocked \
+                 (read-only reconciliation remains available).",
+                op.chain_id
+            );
+            op.error_class = Some(TaskmarketErrorClass::CompatibilityBlocked);
+            op.last_error = Some(msg.clone());
+            op.updated_at = Utc::now();
+            let _ = self.journal.upsert_and_persist(op);
+            return Err(TaskmarketError::AdmissionDenied(msg));
+        }
         if let Some(ref tid) = op.task_id {
             self.config.project_authority.allows_existing_task(tid)?;
             if let Ok(snap) = adapter.get_task(tid, auth_ref).await {
@@ -4193,18 +5068,134 @@ impl TaskmarketController {
                 let tid = op.task_id.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| TaskmarketError::InvalidState("missing taskId".into()))?.to_string(); let mut artifact_entries = Vec::with_capacity(aids.len()); let mut keys = Vec::with_capacity(aids.len()); let mut artifacts_dirty = false;
                 for aid in &aids {
                     let approved_sha = op.approved_artifact_hashes.get(aid).cloned().or_else(|| { if op.artifact_id.as_deref() == Some(aid.as_str()) { op.approved_artifact_sha256.clone() } else { None } }).ok_or_else(|| { TaskmarketError::ApprovalRequired(format!("missing approved artifact hash for '{aid}'")) })?;
-                    let art = self.artifacts.get(aid).cloned().ok_or_else(|| { TaskmarketError::InvalidState(format!("artifact '{aid}' not found")) })?; let bytes = verify_approval_freshness(&art, &approved_sha)?; let kec_hash = if art.frozen_keccak256.is_empty() { keccak256_0x_bytes(&bytes) } else { art.frozen_keccak256.clone() }; let norm_role = normalize_artifact_role(&art.role)?;
+                    let art = self.artifacts.get(aid).cloned().ok_or_else(|| {
+                        TaskmarketError::InvalidState(format!("artifact '{aid}' not found"))
+                    })?;
+                    let bytes = verify_approval_freshness(&art, &approved_sha)?;
+                    if art.size_bytes == 0 || art.size_bytes > FINISH_UPLOAD_MAX_SIZE_BYTES {
+                        return Err(TaskmarketError::InvalidState(format!(
+                            "artifact '{}' size {} bytes is outside 1..={} bounds",
+                            art.file_name, art.size_bytes, FINISH_UPLOAD_MAX_SIZE_BYTES
+                        )));
+                    }
+                    let kec_hash = if art.frozen_keccak256.is_empty() { keccak256_0x_bytes(&bytes) } else { art.frozen_keccak256.clone() };
+                    let norm_role = normalize_artifact_role(&art.role)?;
                     // Bug 7: Re-upload if never uploaded OR >23h old (24h R2 unreferenced TTL)
-                    let reuse_fresh = art.uploaded_key.is_some() && art.uploaded_at.is_some_and(|t| { (Utc::now() - t).num_seconds() < R2_UPLOAD_REUSE_MAX_AGE_SECS });
+                    let reuse_fresh = art.uploaded_key.is_some() && art.uploaded_at.is_some_and(|t| {
+                        (Utc::now() - t).num_seconds() < R2_UPLOAD_REUSE_MAX_AGE_SECS
+                    });
+                    let mut upload_sig_pair: Option<(u64, String)> = None;
                     let artifact_key = if reuse_fresh {
                         art.uploaded_key.clone().expect("checked")
                     } else {
                         // Bug 5: integer expiresAt <= now + 540s, valid role, canonical upload EIP-191 sig, UUID idem key
-                        let expires_at = (Utc::now().timestamp().max(0) as u64).saturating_add(MAX_UPLOAD_EXPIRY_SECS as u64); let upload_msg = canonical_upload_sign_message(&tid, expires_at); let upload_sig = signer.sign_personal_message(&upload_msg)?.ok_or_else(|| { TaskmarketError::Adapter("signer could not produce EIP-191 upload signature".into(),) })?;
-                        let req = UploadUrlRequest { worker_address: signer.payer_address().into(), signature: upload_sig, file_name: art.file_name.clone(), mime_type: art.mime_type.clone(), size_bytes: art.size_bytes, role: norm_role.into(), expires_at }; let upload_idem = Uuid::new_v4().to_string(); let up = adapter.request_upload_url(&tid, &upload_idem, &req, legal_receipt.as_deref()).await?; adapter.upload_presigned(&up.upload_url, &art.mime_type, &up.headers, bytes).await?;
-                        if let Some(s) = self.artifacts.get_mut(aid) { s.uploaded_key = Some(up.artifact_key.clone()); s.uploaded_at = Some(Utc::now()); if s.frozen_keccak256.is_empty() { s.frozen_keccak256 = kec_hash.clone(); } artifacts_dirty = true; }
+                        let expires_at = (Utc::now().timestamp().max(0) as u64)
+                            .saturating_add(MAX_UPLOAD_EXPIRY_SECS as u64);
+                        let upload_msg = canonical_upload_sign_message(&tid, expires_at);
+                        let upload_sig = signer.sign_personal_message(&upload_msg)?.ok_or_else(|| {
+                            TaskmarketError::Adapter(
+                                "signer could not produce EIP-191 upload signature".into(),
+                            )
+                        })?;
+                        let req = UploadUrlRequest {
+                            worker_address: signer.payer_address().into(),
+                            signature: upload_sig.clone(),
+                            file_name: art.file_name.clone(),
+                            mime_type: art.mime_type.clone(),
+                            size_bytes: art.size_bytes,
+                            role: norm_role.into(),
+                            expires_at,
+                        };
+                        let upload_idem = Uuid::new_v4().to_string();
+                        let up = adapter
+                            .request_upload_url(&tid, &upload_idem, &req, legal_receipt.as_deref())
+                            .await?;
+                        adapter
+                            .upload_presigned(&up.upload_url, &art.mime_type, &up.headers, bytes)
+                            .await?;
+                        upload_sig_pair = Some((expires_at, upload_sig));
+                        if let Some(s) = self.artifacts.get_mut(aid) {
+                            s.uploaded_key = Some(up.artifact_key.clone());
+                            s.uploaded_at = Some(Utc::now());
+                            s.server_checked_key = None;
+                            s.server_checked_at = None;
+                            if s.frozen_keccak256.is_empty() {
+                                s.frozen_keccak256 = kec_hash.clone();
+                            }
+                            artifacts_dirty = true;
+                        }
                         up.artifact_key
                     };
+                    // Wire `POST /tasks/{taskId}/submissions/finish-upload` so uploaded keys are
+                    // never submitted via `from-keys` until the server confirms `status == "checked"`.
+                    let already_checked = reuse_fresh
+                        && art.server_checked_key.as_deref() == Some(artifact_key.as_str());
+                    if !already_checked {
+                        if artifacts_dirty {
+                            self.save_json("artifacts.json", &self.artifacts)?;
+                            artifacts_dirty = false;
+                        }
+                        let (expires_at, signature) = match upload_sig_pair {
+                            Some(pair) => pair,
+                            None => {
+                                let exp = (Utc::now().timestamp().max(0) as u64)
+                                    .saturating_add(MAX_UPLOAD_EXPIRY_SECS as u64);
+                                let msg = canonical_upload_sign_message(&tid, exp);
+                                let sig = signer.sign_personal_message(&msg)?.ok_or_else(|| {
+                                    TaskmarketError::Adapter(
+                                        "signer could not produce EIP-191 finish-upload signature"
+                                            .into(),
+                                    )
+                                })?;
+                                (exp, sig)
+                            }
+                        };
+                        let finish_req = FinishUploadRequest {
+                            worker_address: signer.payer_address().into(),
+                            signature,
+                            expires_at,
+                            artifact_key: artifact_key.clone(),
+                            file_name: art.file_name.clone(),
+                            mime_type: art.mime_type.clone(),
+                            size_bytes: art.size_bytes,
+                            sha256_hash: art.frozen_sha256.clone(),
+                            keccak256_hash: kec_hash.clone(),
+                        };
+                        let mut server_checked = false;
+                        for attempt in 0..FINISH_UPLOAD_MAX_POLLS {
+                            if (Utc::now().timestamp().max(0) as u64) >= finish_req.expires_at {
+                                break;
+                            }
+                            let res = adapter
+                                .finish_upload(&tid, &finish_req, legal_receipt.as_deref())
+                                .await?;
+                            match res.status {
+                                FinishUploadStatus::Checked => {
+                                    server_checked = true;
+                                    break;
+                                }
+                                FinishUploadStatus::Checking => {
+                                    if let Some(&delay_ms) =
+                                        FINISH_UPLOAD_POLL_BACKOFF_MS.get(attempt)
+                                    {
+                                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                                    }
+                                }
+                            }
+                        }
+                        if !server_checked {
+                            return Err(TaskmarketError::InvalidState(format!(
+                                "Uploaded artifact '{}' is still being checked by Taskmarket \
+                                 ('checking'); retry submission shortly without re-uploading.",
+                                art.file_name
+                            )));
+                        }
+                        if let Some(s) = self.artifacts.get_mut(aid) {
+                            s.server_checked_key = Some(artifact_key.clone());
+                            s.server_checked_at = Some(Utc::now());
+                            artifacts_dirty = true;
+                        }
+                    }
                     keys.push(artifact_key.clone()); artifact_entries.push(json!({ "kind": "file", "artifactKey": artifact_key, "fileName": art.file_name, "mimeType": art.mime_type, "sizeBytes": art.size_bytes, "role": norm_role, "sha256Hash": art.frozen_sha256, "keccak256Hash": kec_hash, }));
                 }
                 if artifacts_dirty { self.save_json("artifacts.json", &self.artifacts)?; }
@@ -4247,6 +5238,25 @@ impl TaskmarketController {
                 Ok(op)
             }
             Ok(WriteOutcome::PaymentRequired { challenge }) => {
+                if let Some(spec) = network_spec_for_chain(op.chain_id)
+                    && challenge.rail != spec.rail
+                {
+                    let msg = format!(
+                        "402 challenge rail {:?} does not match authorized chain {} rail {:?}",
+                        challenge.rail, op.chain_id, spec.rail
+                    );
+                    op.last_error = Some(msg.clone());
+                    op.updated_at = Utc::now();
+                    let _ = self.journal.upsert_and_persist(op);
+                    return Err(TaskmarketError::SpendGuardRejected(msg));
+                }
+                if challenge.amount_micro_usd == 0 {
+                    let msg = "402 challenge specified zero atomic amount".to_string();
+                    op.last_error = Some(msg.clone());
+                    op.updated_at = Utc::now();
+                    let _ = self.journal.upsert_and_persist(op);
+                    return Err(TaskmarketError::SpendGuardRejected(msg));
+                }
                 if let Some(cid) = challenge.chain_id && cid != op.chain_id { let msg = format!("402 chainId {cid} != {}", op.chain_id); op.last_error = Some(msg.clone()); op.updated_at = Utc::now(); let _ = self.journal.upsert_and_persist(op); return Err(TaskmarketError::SpendGuardRejected(msg)); }
                 if let Err(err) = validate_challenge_asset_for_chain(op.chain_id, challenge.asset.as_deref()) { op.last_error = Some(err.to_string()); op.updated_at = Utc::now(); let _ = self.journal.upsert_and_persist(op); return Err(err); }
                 if challenge.amount_micro_usd > op.approved_max_micro_usd { let msg = format!("402 amount {} > approved {}", challenge.amount_micro_usd, op.approved_max_micro_usd); op.last_error = Some(msg.clone()); op.updated_at = Utc::now(); let _ = self.journal.upsert_and_persist(op); return Err(TaskmarketError::SpendGuardRejected(msg)); }
@@ -4382,7 +5392,12 @@ impl TaskmarketController {
             }
             Ok(WriteOutcome::PaymentRequired { .. }) => {
                 let now_u64 = Utc::now().timestamp().max(0) as u64;
-                if cred.valid_before_unix.is_some_and(|exp| now_u64 >= exp) {
+                let indexer_lagging = adapter
+                    .health()
+                    .await
+                    .ok()
+                    .is_some_and(|h| parse_taskmarket_health(&h).is_chain_indexer_lagging(op.chain_id));
+                if cred.valid_before_unix.is_some_and(|exp| now_u64 >= exp) && !indexer_lagging {
                     self.reconcile_op_spend(op, None, None, true);
                     self.wipe_pending_credential(op.op_id);
                     op.financial_certainty = FinancialCertainty::NoneSent;
@@ -4400,14 +5415,52 @@ impl TaskmarketController {
                     return Ok(op.clone());
                 }
                 op.phase = OpPhase::Reconciling;
-                op.user_message = Some(RECONCILING_USER_MESSAGE.into());
+                op.user_message = Some(if indexer_lagging {
+                    format!(
+                        "Chain {} indexer gap-check is lagging; retaining spend hold until \
+                         authoritative intent reconciliation completes.",
+                        op.chain_id
+                    )
+                } else {
+                    RECONCILING_USER_MESSAGE.into()
+                });
                 op.updated_at = Utc::now();
                 self.journal.upsert_and_persist(op.clone())?;
                 Ok(op.clone())
             }
             Err(TaskmarketError::ApiError(api_err)) => {
-                if api_err.is_definite_pre_settlement_refusal() { if let Some(res_id) = op.spend_reservation_id { let _ = self .spend_ledger .reconcile_reservation(res_id, None, None, None, true); self.sync_spend_persist_error(); } self.wipe_pending_credential(op.op_id); op.set_failed(false, api_err.to_string()); self.journal.upsert_and_persist(op.clone())?; return Ok(op.clone()); }
-                op.remote_intent_id = api_err.intent_id.clone().or_else(|| op.remote_intent_id.clone()); op.remote_intent_status = api_err.intent_status.clone().or_else(|| op.remote_intent_status.clone()); op.set_reconciling(true, Some(api_err.to_string())); self.journal.upsert_and_persist(op.clone())?;
+                let generic_not_found = api_err.reason.as_deref() == Some("not_found");
+                let indexer_lagging = generic_not_found
+                    && adapter
+                        .health()
+                        .await
+                        .ok()
+                        .is_some_and(|h| parse_taskmarket_health(&h).is_chain_indexer_lagging(op.chain_id));
+                if api_err.is_definite_pre_settlement_refusal() && !indexer_lagging {
+                    if let Some(res_id) = op.spend_reservation_id {
+                        let _ = self
+                            .spend_ledger
+                            .reconcile_reservation(res_id, None, None, None, true);
+                        self.sync_spend_persist_error();
+                    }
+                    self.wipe_pending_credential(op.op_id);
+                    op.set_failed(false, api_err.to_string());
+                    self.journal.upsert_and_persist(op.clone())?;
+                    return Ok(op.clone());
+                }
+                op.remote_intent_id = api_err.intent_id.clone().or_else(|| op.remote_intent_id.clone());
+                op.remote_intent_status = api_err.intent_status.clone().or_else(|| op.remote_intent_status.clone());
+                let reason = if indexer_lagging {
+                    format!(
+                        "Chain {} indexer gap-check is lagging; holding spend reservation instead \
+                         of releasing on generic not_found ({api_err}).",
+                        op.chain_id
+                    )
+                } else {
+                    api_err.to_string()
+                };
+                op.set_reconciling(true, Some(reason));
+                self.journal.upsert_and_persist(op.clone())?;
                 Ok(op.clone())
             }
             Err(e) => { op.last_error = Some(e.to_string()); op.updated_at = Utc::now(); self.journal.upsert_and_persist(op.clone())?; Err(e) }
@@ -5167,12 +6220,27 @@ pub async fn dispatch_taskmarket_mcp_tool_with_context(
             let cursor = args.get("cursor").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
             let adp = c.build_adapter(0).map_err(err)?;
             let mut raw = c.get_action_queue(adp.as_ref(), limit, cursor, None).await.map_err(err)?;
+            let normalized = normalize_action_queue(&raw);
             if let Some(items) = raw.get_mut("items").and_then(Value::as_array_mut) {
                 for item in items {
                     if let Some(s) = item.get("action").or_else(|| item.get("command")).and_then(Value::as_str) {
                         item["safeKind"] = json!(PendingActionKind::parse(s));
                     }
+                    if let Some(actions) = item.get_mut("actions").and_then(Value::as_array_mut) {
+                        for act in actions {
+                            if let Some(s) = act
+                                .get("action")
+                                .or_else(|| act.get("command"))
+                                .and_then(Value::as_str)
+                            {
+                                act["safeKind"] = json!(PendingActionKind::parse(s));
+                            }
+                        }
+                    }
                 }
+            }
+            if let Some(obj) = raw.as_object_mut() {
+                obj.insert("normalizedItems".into(), json!(normalized));
             }
             Ok(raw)
         }

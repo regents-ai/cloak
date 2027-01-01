@@ -3546,7 +3546,7 @@ async fn drain_stream_events_detailed(
     is_local: bool,
 ) -> Result<(AskCompletion, StreamDrainMeta), Box<StreamDrainError>> {
     let mut meta = StreamDrainMeta::default();
-    let (mut full, mut cost, mut obs_model) = (String::new(), None, None);
+    let (mut full, mut cost, mut obs_model, mut saw_completed) = (String::new(), None, None, false);
     loop {
         let next = if cancel.is_cancelled() {
             Err(AskFailure::NotSent("Stopped.".into()))
@@ -3596,6 +3596,7 @@ async fn drain_stream_events_detailed(
             StreamEvent::Completed {
                 usage: u, cost: c, ..
             } => {
+                saw_completed = true;
                 meta.usage = u.or(meta.usage);
                 cost = c.and_then(|v| v.total_compute_micro_usd()).or(cost);
             }
@@ -3610,6 +3611,19 @@ async fn drain_stream_events_detailed(
             }
             _ => {}
         }
+    }
+    if !saw_completed {
+        let partial = !full.is_empty() || meta.had_reasoning;
+        return Err(Box::new(StreamDrainError {
+            failure: AskFailure::stream(
+                full,
+                format!("{provider} ended the reply before finishing."),
+            ),
+            error_code: Some("stream_unfinished".into()),
+            cancelled: false,
+            partial,
+            meta,
+        }));
     }
     if full.trim().is_empty() {
         return Err(Box::new(StreamDrainError {
@@ -4571,6 +4585,12 @@ async fn execute_ask_async(
                 );
                 let mut completion =
                     cloud.chat_json_reply(provider_name, host, &reply_bytes, summary, false)?;
+                if !is_near {
+                    // Omitted/null `usage.cost` on Phala (#957) stays `None` (unknown), never `$0`.
+                    completion.observed_cost_micros = serde_json::from_slice::<Value>(&reply_bytes)
+                        .ok()
+                        .and_then(|v| cloak_core::cloud_usage::extract_reported_cost_micro_usd(&v));
+                }
                 completion.near_proof = near_proof;
                 Ok(completion)
             }

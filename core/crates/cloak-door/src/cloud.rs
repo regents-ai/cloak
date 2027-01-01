@@ -414,7 +414,20 @@ fn parse_stopped_failure(service: DoorRoute, val: &Value, use_tor: bool) -> Door
         ("status", Some(401)) => (StatusCode::UNAUTHORIZED, unauthorized, key_words),
         ("status", Some(402)) => (StatusCode::PAYMENT_REQUIRED, "insufficient_funds", format!("Your {n} account has no credit for this. Add credit with {n}, then try again.")),
         ("status", Some(404)) => (StatusCode::NOT_FOUND, "model_not_found", format!("{n} doesn't serve this model now. Pick another model.")),
-        ("status", Some(412 | 503)) if phala => (StatusCode::SERVICE_UNAVAILABLE, "phala_no_verified_host", "Phala has no verified, no-retention host for this model right now. Pick another model or try again.".to_string()),
+        ("status", Some(412)) if phala => (
+            StatusCode::PRECONDITION_FAILED,
+            "phala_pinned_instance_invalid",
+            "Phala's pinned verified instance failed or expired attestation (412). \
+             Start a fresh verified session or pick another model."
+                .to_string(),
+        ),
+        ("status", Some(503)) if phala => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "phala_no_verified_host",
+            "Phala has no verified, no-retention host for this model right now (503). \
+             Pick another model or try again."
+                .to_string(),
+        ),
         ("status", Some(429)) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", format!("{n} is limiting your account. Wait, then send again.")),
         ("status", Some(403)) if use_tor => (StatusCode::BAD_GATEWAY, upstream, format!("{n} or its firewall turned this Tor exit away. Try again for a fresh Tor exit, check your key in Private Cloud, or {tor_off}.")),
         ("status", Some(403)) => (StatusCode::BAD_GATEWAY, upstream, key_words),
@@ -1709,7 +1722,9 @@ mod tests { use super::*;
         for (step, code_num, sent, tor, want) in [("line", None, false, false, "invalid_request_error"), ("request", None, false, false, "invalid_request_error"),
             ("fetch", None, false, true, "phala_unreachable"), ("refused", None, false, false, "attestation_failed"), ("connect", None, false, false, "phala_unreachable"),
             ("pin", None, false, false, "attestation_failed"), ("send", None, true, true, "phala_failed"), ("status", Some(401), true, false, "phala_unauthorized"),
-            ("status", Some(402), true, false, "insufficient_funds"), ("status", Some(412), true, false, "phala_no_verified_host"), ("status", Some(503), true, false, "phala_no_verified_host"),
+            ("status", Some(402), true, false, "insufficient_funds"),
+            ("status", Some(412), true, false, "phala_pinned_instance_invalid"),
+            ("status", Some(503), true, false, "phala_no_verified_host"),
             ("status", Some(403), true, true, "phala_upstream_error"), ("reply", None, true, false, "phala_failed"), ("receipt", None, true, false, "phala_receipt_failed")] {
             let stopped = json!({"answer": "stopped", "sent": sent, "stop": step, "code": code_num, "text": "x"}); let stop = parse_phala_ask_answer(&stopped, tor).unwrap_err();
             assert_eq!((stop.failure.code, stop.sent), (want, sent), "{step} {code_num:?}"); assert!(!stop.failure.message.contains("NEAR"), "{step}: {}", stop.failure.message); }

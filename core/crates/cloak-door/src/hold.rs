@@ -116,7 +116,23 @@ pub(crate) fn charge_detailed(completion: &[u8], pricing: Option<Pricing>, route
             compute_micro_usd, diem_micro_usd: r.diem_micro_units(), usd_micro_usd: r.usd_micro_units(),
         };
     }
-    let Some(usage) = serde_json::from_slice::<Value>(completion).ok().and_then(|v| v.get("usage").cloned()) else {
+    let Ok(root) = serde_json::from_slice::<Value>(completion) else {
+        return ChargeOutcome::Unknown;
+    };
+    if route == DoorRoute::Phala {
+        if let Some(compute_micro_usd) = cloak_core::cloud_usage::extract_reported_cost_micro_usd(&root) {
+            return ChargeOutcome::Reported {
+                compute_micro_usd,
+                diem_micro_usd: None,
+                usd_micro_usd: Some(compute_micro_usd),
+            };
+        }
+        // Omitted or null `usage.cost` on Phala (#957) is unknown, never `$0` / free.
+        if pricing.is_none() {
+            return ChargeOutcome::Unknown;
+        }
+    }
+    let Some(usage) = root.get("usage") else {
         return ChargeOutcome::Unknown;
     };
     let count = |a: &str, b: &str| usage.get(a).or_else(|| usage.get(b)).and_then(Value::as_i64).unwrap_or(0);
@@ -165,7 +181,9 @@ pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
                 | "surplus_guard_persist_failed" | "surplus_sign_failed" | "surplus_encode_failed"
                 | "boundless_x402_paused" | "boundless_x402_invalid_offer" | "boundless_x402_unavailable"
                 | "boundless_x402_refused" | "near_sidecar_missing" | "near_sidecar_spawn_failed"
-                | "near_not_sent" | "phala_not_sent" | "phala_no_verified_host" | "orbio_tor_not_qualified"
+                | "near_not_sent" | "phala_not_sent" | "phala_no_verified_host"
+                | "phala_pinned_instance_invalid" | "antseed_endpoint_not_served"
+                | "orbio_tor_not_qualified"
                 | "orbio_worker_unavailable" | "orbio_trust_policy_outdated" | "orbio_broker_blocked"
                 | "orbio_incognito_unavailable" | "orbio_gateway_unavailable" | "orbio_profile_blocked"
                 | "orbio_scope_required" | "orbio_not_connected" | "opengradient_not_configured"

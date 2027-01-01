@@ -158,7 +158,23 @@ impl<H: OpenAiCompatHooks> OpenAiCompatAdapter<H> {
                 return Err(err);
             }
         } {
-            for ev in tr.push_bytes(&chunk) { if tx.send(ev).await.is_err() { return Ok(()); } }
+            for ev in tr.push_bytes(&chunk) {
+                if tx.send(ev).await.is_err() {
+                    if let Some((code, msg)) = tr.terminal_failure() {
+                        return Err(DispatchOutcome::new(true, DoorFailure::bad_gateway(code, msg.to_owned())));
+                    }
+                    return Ok(());
+                }
+            }
+            if let Some((code, msg)) = tr.terminal_failure() {
+                return Err(DispatchOutcome::new(true, DoorFailure::bad_gateway(code, msg.to_owned())));
+            }
+            if tr.is_finished() {
+                break;
+            }
+        }
+        if let Some((code, msg)) = tr.terminal_failure() {
+            return Err(DispatchOutcome::new(true, DoorFailure::bad_gateway(code, msg.to_owned())));
         }
         if !tr.is_finished() {
             for ev in tr.finish_eof() { if tx.send(ev).await.is_err() { break; } }

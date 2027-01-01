@@ -121,6 +121,24 @@ pub fn classify_antseed_buyer_http_error(status: u16, body: &[u8]) -> AntseedBuy
                 detail: "Antseed couldn’t verify the selected seller.".into(),
             };
         }
+        let low = clean.to_ascii_lowercase();
+        if status == 502
+            && ((low.contains("clock")
+                && (low.contains("sync") || low.contains("skew") || low.contains("time")))
+                || (low.contains("timestamp")
+                    && (low.contains("clock")
+                        || low.contains("sync")
+                        || low.contains("skew")
+                        || low.contains("metadata"))))
+        {
+            let short: String = clean.chars().take(180).collect();
+            return AntseedBuyerProbeOutcome::Offline {
+                reason: format!(
+                    "Antseed discovery rejected peer metadata timestamps. \
+                     Check your system clock sync and retry ({short})."
+                ),
+            };
+        }
     }
     AntseedBuyerProbeOutcome::Offline {
         reason: "Buyer unreachable. Start the local buyer and try again.".into(),

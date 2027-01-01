@@ -20,8 +20,8 @@ use cloak_core::poidh::{PoidhFeedItem, PoidhLocalDraft, PoidhOpRecord, PoidhOpSt
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::spend_guard::parse_usd_to_micro;
 use cloak_core::taskmarket::{
-    RichTaskDetail, RichTaskSummary, humanize_task_status, is_open_task_status,
-    network_spec_for_chain,
+    HireUndeliveredState, RichTaskDetail, RichTaskSummary, humanize_task_status,
+    is_open_task_status, network_spec_for_chain,
 };
 use cloak_core::visa::{self, Brief, VisaProposal};
 use cloak_pack_sdk::path_safety::{end_truncate, plural};
@@ -116,6 +116,7 @@ pub struct TaskmarketPublicBrief {
     pub acceptance_checks_json: Option<String>,
     pub metric_description: Option<String>,
     pub metric_target: Option<String>,
+    pub hire_undelivered: Option<HireUndeliveredState>,
     pub is_full_detail: bool,
 }
 
@@ -490,6 +491,9 @@ fn taskmarket_row_data(
             "Prompt-injection & secret scan clean; personal context excluded in Chat",
         ));
     }
+    if let Some(ref hu) = sum.hire_undelivered {
+        notes.push(note("Hire Undelivered (Read-Only)", hu.summary_line()));
+    }
     let summary_brief = TaskmarketPublicBrief {
         reference_code: sum.reference_code.clone(),
         mode: sum.mode.clone(),
@@ -507,6 +511,7 @@ fn taskmarket_row_data(
         submission_visibility: sum.submission_visibility.clone(),
         expiry_remaining_secs: sum.expiry_remaining_secs,
         web_url: nonblank(Some(&sum.settlement.web_url)),
+        hire_undelivered: sum.hire_undelivered.clone(),
         ..brief
     };
     let subtitle = dedup_task_subtitle(

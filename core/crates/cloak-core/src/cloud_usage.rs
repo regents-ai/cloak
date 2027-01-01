@@ -34,13 +34,29 @@ fn default_true() -> bool { true }
 impl NormalizedTokenUsage {
     pub fn from_usage_value(u: &Value) -> Option<Self> { let prompt_tokens = u.get("prompt_tokens").or_else(|| u.get("input_tokens")).and_then(Value::as_u64);
         let completion_tokens = u.get("completion_tokens").or_else(|| u.get("output_tokens")).and_then(Value::as_u64);
-        let cached_prompt_tokens = u.pointer("/prompt_tokens_details/cached_tokens").or_else(|| u.get("cache_read_input_tokens")).or_else(|| u.get("input_cache_read")).and_then(Value::as_u64);
+        let cached_included_in_prompt = u.get("cache_read_input_tokens").is_none();
+        let raw_cached = u
+            .pointer("/prompt_tokens_details/cached_tokens")
+            .or_else(|| u.get("cache_read_input_tokens"))
+            .or_else(|| u.get("input_cache_read"))
+            .and_then(Value::as_u64);
+        let cached_prompt_tokens = match (cached_included_in_prompt, prompt_tokens, raw_cached) {
+            (true, Some(prompt), Some(cached)) => Some(cached.min(prompt)),
+            (_, _, other) => other,
+        };
         let cache_write_tokens = u.get("cache_creation_input_tokens").or_else(|| u.pointer("/prompt_tokens_details/cache_write_tokens")).and_then(Value::as_u64);
         let reasoning_tokens = u.pointer("/completion_tokens_details/reasoning_tokens").or_else(|| u.get("reasoning_tokens")).and_then(Value::as_u64);
         let total_tokens = u.get("total_tokens").and_then(Value::as_u64).or_else(|| sum_opt_u64(prompt_tokens, completion_tokens));
         (prompt_tokens.is_some() || completion_tokens.is_some() || total_tokens.is_some()).then_some(Self {
-            prompt_tokens, completion_tokens, cached_prompt_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
-            cached_included_in_prompt: u.get("cache_read_input_tokens").is_none(), reasoning_included_in_completion: true, }) }
+            prompt_tokens,
+            completion_tokens,
+            cached_prompt_tokens,
+            cache_write_tokens,
+            reasoning_tokens,
+            total_tokens,
+            cached_included_in_prompt,
+            reasoning_included_in_completion: true,
+        }) }
     pub fn uncached_prompt_tokens(&self) -> u64 { let p = self.prompt_tokens.unwrap_or(0);
         if self.cached_included_in_prompt { p.saturating_sub(self.cached_prompt_tokens.unwrap_or(0)) } else { p } }
     pub fn cache_hit_percent(&self) -> Option<u8> { let cached = self.cached_prompt_tokens.filter(|&c| c > 0)?; let denom = if self.cached_included_in_prompt {
@@ -51,13 +67,47 @@ impl NormalizedTokenUsage {
 pub trait UsageAccountant: Send + Sync {
     fn normalize_usage(&self, response_json: Option<&Value>, stream_usage: Option<&NormalizedTokenUsage>, pricing: Option<&ModelPricingSpec>, interrupted: bool,
     ) -> CloudUsageReceipt; }
+/// Extracts an explicitly reported finite non-negative USD cost in micro-USD.
+/// Returns `None` when omitted or `null` so missing `usage.cost` is never mistaken for `$0`.
+pub fn extract_reported_cost_micro_usd(root: &Value) -> Option<u64> {
+    const POINTERS: &[&str] = &[
+        "/usage/cost",
+        "/message/usage/cost",
+        "/response/usage/cost",
+        "/cost/usd",
+        "/cost",
+    ];
+    let usd = POINTERS
+        .iter()
+        .find_map(|ptr| json_f64(root.pointer(ptr)))
+        .filter(|&n| n.is_finite() && n >= 0.0)?;
+    let scaled = (usd * 1_000_000.0).round();
+    if !scaled.is_finite() || scaled < 0.0 {
+        return None;
+    }
+    format!("{scaled:.0}").parse::<u64>().ok()
+}
+
 pub struct StandardUsageAccountant { pub funding_kind: CloudFundingKind, pub rail_label: String, pub metering_delay_warning: bool, }
 impl UsageAccountant for StandardUsageAccountant {
-    fn normalize_usage(&self, response_json: Option<&Value>, stream_usage: Option<&NormalizedTokenUsage>, pricing: Option<&ModelPricingSpec>, interrupted: bool,
-    ) -> CloudUsageReceipt { let usage = stream_usage.cloned().or_else(|| response_json.and_then(|v| v.get("usage")).and_then(NormalizedTokenUsage::from_usage_value))
-            .unwrap_or_default(); let req_id = response_json.and_then(|v| v.get("id")).and_then(Value::as_str).map(str::to_string); let reported_usd = response_json
-            .and_then(|v| v.pointer("/usage/cost").or_else(|| v.pointer("/cost/usd")).or_else(|| v.get("cost"))).and_then(|v| json_f64(Some(v))).filter(|&n| n >= 0.0)
-            .map(|n| (n * 1_000_000.0).round() as u64); if interrupted { let mut r = CloudUsageReceipt::unresolved(self.funding_kind, self.rail_label.clone(),
+    fn normalize_usage(
+        &self,
+        response_json: Option<&Value>,
+        stream_usage: Option<&NormalizedTokenUsage>,
+        pricing: Option<&ModelPricingSpec>,
+        interrupted: bool,
+    ) -> CloudUsageReceipt {
+        let usage = stream_usage
+            .cloned()
+            .or_else(|| {
+                response_json
+                    .and_then(|v| v.get("usage"))
+                    .and_then(NormalizedTokenUsage::from_usage_value)
+            })
+            .unwrap_or_default();
+        let req_id = response_json.and_then(|v| v.get("id")).and_then(Value::as_str).map(str::to_string);
+        let reported_usd = response_json.and_then(extract_reported_cost_micro_usd);
+        if interrupted { let mut r = CloudUsageReceipt::unresolved(self.funding_kind, self.rail_label.clone(),
                 "Stopped or interrupted before completion — provider cost pending/unresolved.", usage.prompt_tokens, usage.completion_tokens);
             r.cached_input_tokens = usage.cached_prompt_tokens; r.reasoning_tokens = usage.reasoning_tokens; r.upstream_request_id = req_id; r.cancellation_confirmed = Some(false);
             r.metering_delay_warning = self.metering_delay_warning; return r; } let (cost_source, status, compute) = if let Some(micro) = reported_usd {

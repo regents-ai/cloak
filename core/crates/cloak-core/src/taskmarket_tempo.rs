@@ -9,12 +9,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use crate::credentials::keccak256;
 use crate::storage;
-use crate::taskmarket::{EvmSecp256k1Signer, PaymentSigner, TaskmarketError};
+use crate::taskmarket::{
+    EvmSecp256k1Signer, PaymentSigner, TASKMARKET_TEMPO_CHAIN_ID, TASKMARKET_TEMPO_TEST_CHAIN_ID,
+    TaskmarketError,
+};
 pub const TEMPO_TX_TYPE_ID: u8 = 0x76;
 pub const TEMPO_FEE_PAYER_ENVELOPE_TYPE_ID: u8 = 0x78;
 pub const TEMPO_MAX_FEE_PER_GAS: u128 = 41_000_000_000; // 20 gwei * 2 + 1 gwei
@@ -222,17 +227,292 @@ pub fn parse_all_mpp_www_authenticate(header: &str) -> Vec<MppChallenge> {
     }
     out
 }
-/// Parses the first `WWW-Authenticate: Payment id="...", realm="...", method="tempo", intent="charge", request="..."`.
-pub fn parse_mpp_www_authenticate(header: &str) -> Option<MppChallenge> {
-    parse_all_mpp_www_authenticate(header).into_iter().next()
+/// Parses a strict non-negative atomic integer (JSON unsigned integer or pure ASCII digit string).
+/// Rejects negative values, decimal points, whitespace/signs, hex, non-numeric text, and overflow.
+pub fn parse_strict_atomic_u64(value: &Value, field: &str) -> Result<u64, TaskmarketError> {
+    match value {
+        Value::Number(n) => n.as_u64().ok_or_else(|| {
+            TaskmarketError::SpendGuardRejected(format!(
+                "payment challenge field '{field}' must be an atomic non-negative integer"
+            ))
+        }),
+        Value::String(s) => {
+            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(TaskmarketError::SpendGuardRejected(format!(
+                    "payment challenge field '{field}' must be an atomic base-10 integer string"
+                )));
+            }
+            s.parse::<u64>().map_err(|_| {
+                TaskmarketError::SpendGuardRejected(format!(
+                    "payment challenge field '{field}' overflows u64 atomic units"
+                ))
+            })
+        }
+        _ => Err(TaskmarketError::SpendGuardRejected(format!(
+            "payment challenge field '{field}' is missing or not an atomic integer"
+        ))),
+    }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedMppTempoChallenge {
+    pub amount_micro_usd: u64,
+    pub recipient: String,
+    pub asset: String,
+    pub chain_id: u64,
+    pub external_id: Option<String>,
+    pub fee_payer: bool,
+}
+
+fn verify_mpp_digest(digest_raw: &str, request_body: &[u8]) -> Result<(), TaskmarketError> {
+    let actual = Sha256::digest(request_body);
+    let trimmed = digest_raw.trim();
+    let matched = if let Some(rest) = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))
+    {
+        hex::decode(rest.trim()).is_ok_and(|b| b.as_slice() == actual.as_slice())
+    } else if let Some(rest) = trimmed
+        .strip_prefix("sha-256=")
+        .or_else(|| trimmed.strip_prefix("SHA-256="))
+    {
+        let inner = rest.trim().trim_matches(':');
+        STANDARD
+            .decode(inner)
+            .or_else(|_| URL_SAFE_NO_PAD.decode(inner))
+            .or_else(|_| URL_SAFE.decode(inner))
+            .is_ok_and(|b| b.as_slice() == actual.as_slice())
+    } else {
+        false
+    };
+    if !matched {
+        return Err(TaskmarketError::SpendGuardRejected(
+            "Tempo MPP challenge digest does not match the authorized request payload".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates and binds a Tempo MPP `WWW-Authenticate: Payment` challenge to exact route, chain,
+/// asset, recipient, atomic amount, expiry, payload digest, and optional `externalId` before signing.
+pub fn validate_mpp_tempo_challenge_binding(
+    mpp: &MppChallenge,
+    expected_chain_id: Option<u64>,
+    expected_asset: &str,
+    api_base_url: &str,
+    request_body: &[u8],
+    now_unix: u64,
+) -> Result<ValidatedMppTempoChallenge, TaskmarketError> {
+    if mpp.id.trim().is_empty() || mpp.id.chars().any(char::is_control) {
+        return Err(TaskmarketError::SpendGuardRejected(
+            "Tempo MPP challenge has an empty or malformed id".into(),
+        ));
+    }
+    let realm = mpp.realm.trim();
+    if realm.is_empty() || realm.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(TaskmarketError::SpendGuardRejected(
+            "Tempo MPP challenge has an empty or malformed realm".into(),
+        ));
+    }
+    if !is_loopback_base_url(api_base_url)
+        && let Ok(parsed) = reqwest::Url::parse(api_base_url.trim())
+        && let Some(api_host) = parsed.host_str()
+        && !realm.eq_ignore_ascii_case(api_host)
+    {
+        return Err(TaskmarketError::SpendGuardRejected(format!(
+            "Tempo MPP challenge realm '{realm}' does not match authorized route host '{api_host}'"
+        )));
+    }
+    if !mpp.method.eq_ignore_ascii_case("tempo") {
+        return Err(TaskmarketError::SpendGuardRejected(format!(
+            "unsupported MPP payment method '{}'",
+            mpp.method
+        )));
+    }
+    if !mpp.intent.eq_ignore_ascii_case("charge") {
+        return Err(TaskmarketError::SpendGuardRejected(format!(
+            "unsupported Tempo MPP intent '{}' (only 'charge' is authorized)",
+            mpp.intent
+        )));
+    }
+    if let Some(ref digest) = mpp.digest {
+        verify_mpp_digest(digest, request_body)?;
+    }
+    if let Some(ref exp_str) = mpp.expires {
+        let dt = DateTime::parse_from_rfc3339(exp_str.trim()).map_err(|_| {
+            TaskmarketError::SpendGuardRejected(
+                "Tempo MPP challenge has a malformed RFC3339 expires timestamp".into(),
+            )
+        })?;
+        let exp_unix = u64::try_from(dt.timestamp()).map_err(|_| {
+            TaskmarketError::SpendGuardRejected(
+                "Tempo MPP challenge expires timestamp is negative".into(),
+            )
+        })?;
+        if now_unix >= exp_unix {
+            return Err(TaskmarketError::SpendGuardRejected(
+                "Tempo MPP challenge has already expired before signing".into(),
+            ));
+        }
+    }
+    let req = mpp.request_json.as_object().ok_or_else(|| {
+        TaskmarketError::SpendGuardRejected("Tempo MPP request payload must be a JSON object".into())
+    })?;
+    let md = req.get("methodDetails").and_then(Value::as_object);
+    let amount_val = req
+        .get("amount")
+        .or_else(|| req.get("maxAmountRequired"))
+        .ok_or_else(|| {
+            TaskmarketError::SpendGuardRejected("Tempo MPP challenge missing atomic amount".into())
+        })?;
+    let amount_micro_usd = parse_strict_atomic_u64(amount_val, "amount")?;
+    if amount_micro_usd == 0 {
+        return Err(TaskmarketError::SpendGuardRejected(
+            "Tempo MPP challenge amount must be > 0 atomic units".into(),
+        ));
+    }
+    let recipient = req
+        .get("recipient")
+        .or_else(|| req.get("payTo"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| parse_evm_addr20(s).is_ok())
+        .ok_or_else(|| {
+            TaskmarketError::SpendGuardRejected(
+                "Tempo MPP challenge missing valid 20-byte EVM recipient address".into(),
+            )
+        })?
+        .to_owned();
+    let asset = req
+        .get("currency")
+        .or_else(|| req.get("asset"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| parse_evm_addr20(s).is_ok())
+        .ok_or_else(|| {
+            TaskmarketError::SpendGuardRejected(
+                "Tempo MPP challenge missing valid 20-byte currency/asset contract address".into(),
+            )
+        })?
+        .to_owned();
+    if !asset.eq_ignore_ascii_case(expected_asset) {
+        return Err(TaskmarketError::SpendGuardRejected(format!(
+            "Tempo MPP challenge currency '{asset}' does not match expected asset '{expected_asset}'"
+        )));
+    }
+    let raw_chain = md
+        .and_then(|m| m.get("chainId"))
+        .or_else(|| req.get("chainId"));
+    let chain_id = match raw_chain {
+        Some(v) => parse_strict_atomic_u64(v, "chainId")?,
+        None => expected_chain_id.ok_or_else(|| {
+            TaskmarketError::SpendGuardRejected("Tempo MPP challenge missing chainId".into())
+        })?,
+    };
+    if !matches!(chain_id, TASKMARKET_TEMPO_CHAIN_ID | TASKMARKET_TEMPO_TEST_CHAIN_ID) {
+        return Err(TaskmarketError::SpendGuardRejected(format!(
+            "Tempo MPP challenge requested non-Tempo chain {chain_id}"
+        )));
+    }
+    if let Some(want) = expected_chain_id
+        && chain_id != want
+    {
+        return Err(TaskmarketError::SpendGuardRejected(format!(
+            "Tempo MPP challenge chainId {chain_id} does not match expected chain {want}"
+        )));
+    }
+    let external_id = match req
+        .get("externalId")
+        .or_else(|| md.and_then(|m| m.get("externalId")))
+    {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                return Err(TaskmarketError::SpendGuardRejected(
+                    "Tempo MPP challenge externalId is empty or contains control characters".into(),
+                ));
+            }
+            Some(trimmed.to_owned())
+        }
+        Some(_) => {
+            return Err(TaskmarketError::SpendGuardRejected(
+                "Tempo MPP challenge externalId must be a string".into(),
+            ));
+        }
+    };
+    let fee_payer = match md.and_then(|m| m.get("feePayer")) {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(TaskmarketError::SpendGuardRejected(
+                "Tempo MPP challenge methodDetails.feePayer must be a boolean".into(),
+            ));
+        }
+    };
+    Ok(ValidatedMppTempoChallenge {
+        amount_micro_usd,
+        recipient,
+        asset,
+        chain_id,
+        external_id,
+        fee_payer,
+    })
+}
+
 /// Formats an MPP `Authorization: Payment <base64url-json>` header value for Tempo `charge`.
 pub fn format_mpp_tempo_authorization(
-    mpp: &MppChallenge, chain_id: u64, from: &str, signed_tx_bytes: &[u8],
+    mpp: &MppChallenge,
+    chain_id: u64,
+    from: &str,
+    signed_tx_bytes: &[u8],
 ) -> Result<String, TaskmarketError> {
-    let mut echo = serde_json::Map::new(); echo.insert("id".into(), json!(mpp.id)); echo.insert("realm".into(), json!(mpp.realm)); echo.insert("method".into(), json!(mpp.method)); echo.insert("intent".into(), json!(mpp.intent)); echo.insert("request".into(), json!(mpp.request_b64));
-    for (k, v) in [("expires", &mpp.expires), ("description", &mpp.description), ("digest", &mpp.digest), ("opaque", &mpp.opaque)] { if let Some(s) = v { echo.insert(k.into(), json!(s)); } }
-    let cred = json!({ "challenge": Value::Object(echo), "source": format!("did:pkh:eip155:{chain_id}:{from}"), "payload": { "type": "transaction", "signature": format!("0x{}", hex::encode(signed_tx_bytes)) } }); let encoded = URL_SAFE_NO_PAD.encode(cred.to_string().as_bytes());
+    parse_evm_addr20(from)?;
+    if signed_tx_bytes.is_empty()
+        || !matches!(
+            signed_tx_bytes[0],
+            TEMPO_FEE_PAYER_ENVELOPE_TYPE_ID | TEMPO_TX_TYPE_ID
+        )
+    {
+        return Err(TaskmarketError::InvalidState(
+            "Tempo MPP signed transaction must start with 0x78 or 0x76 envelope byte".into(),
+        ));
+    }
+    if mpp.id.trim().is_empty()
+        || mpp.realm.trim().is_empty()
+        || mpp.method.trim().is_empty()
+        || mpp.intent.trim().is_empty()
+        || mpp.request_b64.trim().is_empty()
+    {
+        return Err(TaskmarketError::InvalidState(
+            "Tempo MPP challenge is missing required echo fields".into(),
+        ));
+    }
+    let mut echo = serde_json::Map::new();
+    echo.insert("id".into(), json!(mpp.id));
+    echo.insert("realm".into(), json!(mpp.realm));
+    echo.insert("method".into(), json!(mpp.method));
+    echo.insert("intent".into(), json!(mpp.intent));
+    echo.insert("request".into(), json!(mpp.request_b64));
+    for (k, v) in [
+        ("expires", &mpp.expires),
+        ("description", &mpp.description),
+        ("digest", &mpp.digest),
+        ("opaque", &mpp.opaque),
+    ] {
+        if let Some(s) = v {
+            echo.insert(k.into(), json!(s));
+        }
+    }
+    let cred = json!({
+        "challenge": Value::Object(echo),
+        "source": format!("did:pkh:eip155:{chain_id}:{from}"),
+        "payload": {
+            "type": "transaction",
+            "signature": format!("0x{}", hex::encode(signed_tx_bytes)),
+        }
+    });
+    let encoded = URL_SAFE_NO_PAD.encode(cred.to_string().as_bytes());
     Ok(format!("Payment {encoded}"))
 }
 pub fn parse_hex_32(s: &str) -> Option<[u8; 32]> { let clean = s.trim().trim_start_matches("0x").trim_start_matches("0X"); let raw = hex::decode(clean).ok()?; if raw.len() != 32 { return None; } let mut out = [0u8; 32]; out.copy_from_slice(&raw); Some(out) }

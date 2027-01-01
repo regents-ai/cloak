@@ -683,6 +683,13 @@ fn push_selected_task_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>)
             b.summary_line(i.tap_ready, i.tap_pending),
             links,
         );
+        if let Some(ref hu) = b.hire_undelivered {
+            r.kv(
+                "Hire undelivered (read-only)",
+                hu.summary_line(),
+                "Informational server status only — inspect task state before any manual action.",
+            );
+        }
         if b.is_full_detail && !b.description.is_empty() {
             r.kv(
                 "Untrusted task brief",
@@ -1088,7 +1095,7 @@ fn push_requester_and_feeds_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInpu
         for (ix, item) in i.action_queue.iter().take(5).enumerate() {
             let (title, detail) = (
                 end_truncate(&item.title, 48),
-                end_truncate(&item.detail, 90),
+                end_truncate(&item.detail, 110),
             );
             if let Some(tid) = item.task_id.clone() {
                 r.act(

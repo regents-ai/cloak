@@ -46,6 +46,13 @@ const NOT_FOUND_RETRIES: u64 = 3;
 const FRESH_PROOFS: usize = 3;
 const KEPT_KEYSETS: usize = 4;
 const KEPT_SESSIONS: usize = 64;
+/// Withdrawn Phala Stable release compose hashes (Dec 31 2026 & Jan 1 2027) that must never be trusted.
+const WITHDRAWN_STABLE_COMPOSE_HASHES: &[&str] = &[
+    "bd4238139a9ab9608036ee0a0671bad2a27575f10ffbf579f86f27d2c9579679",
+    "7b9076b232fd2f8cc5ef85356e837c3af1b56864dca1590e0c5601abc3ae7352",
+];
+/// Known Phala Rapid-channel app IDs that must never be accepted on the Stable host.
+const RAPID_CHANNEL_APP_IDS: &[&str] = &["62cd912177da86a54a98a01cab6a5425c96eb127"];
 
 /// What Phala's gateway must measure as: compiled in from
 /// `reference/phala-pins.json`.
@@ -68,6 +75,8 @@ pub enum PhalaRefusal {
     Channel,
     Provenance(&'static str),
     ComposeHash,
+    WithdrawnCompose(String),
+    CrossChannelApp(String),
     Declares(&'static str),
     Custody(String),
     KmsRoot(String),
@@ -85,6 +94,12 @@ impl fmt::Display for PhalaRefusal {
             PhalaRefusal::Channel => write!(f, "Phala's gateway does not tie its keys to the TLS key on our connection to {PHALA}"),
             PhalaRefusal::Provenance(w) => write!(f, "Phala's gateway's source claim: {w}"),
             PhalaRefusal::ComposeHash => write!(f, "Phala's gateway's measured compose-hash event is missing, repeated or not its compose file"),
+            PhalaRefusal::WithdrawnCompose(hash) => {
+                write!(f, "Phala's gateway presented a withdrawn compose hash ({hash})")
+            }
+            PhalaRefusal::CrossChannelApp(app_id) => {
+                write!(f, "Phala's gateway presented a Rapid-channel app id ({app_id}) on {PHALA}")
+            }
             PhalaRefusal::Declares(name) => write!(f, "Phala's gateway's measured compose file does not set {name} to the claimed value exactly once"),
             PhalaRefusal::Custody(w) => write!(f, "Phala's receipt key custody: {w}"),
             PhalaRefusal::KmsRoot(root) => write!(f, "Phala's receipt key comes from a key service root that is not pinned ({root})"),
@@ -233,10 +248,24 @@ pub fn verify_phala(
     }
 
     let events: Vec<Event> = serde_json::from_str(&a.evidence.event_log).map_err(|e| malformed("event log", &e))?;
+    let compose = sha256(a.evidence.app_compose.as_bytes());
+    let compose_hex = hex::encode(compose);
+    if WITHDRAWN_STABLE_COMPOSE_HASHES.contains(&compose_hex.as_str()) {
+        return Err(no(PhalaRefusal::WithdrawnCompose(compose_hex)));
+    }
+    for ev in events.iter().filter(|e| e.imr == 3 && e.event == "app-id") {
+        let low = ev.event_payload.trim().to_ascii_lowercase();
+        if RAPID_CHANNEL_APP_IDS.contains(&low.as_str()) {
+            return Err(no(PhalaRefusal::CrossChannelApp(low)));
+        }
+    }
     let mut slot = [0u8; 64];
     slot[..32].copy_from_slice(&bound);
     let measured = server(Who::Phala, &a.evidence.quote, &events, &a.evidence.app_compose, &slot, collateral, now)?;
-    let compose = sha256(a.evidence.app_compose.as_bytes());
+    let measured_app_id = hex::encode(&measured.measurements.app_id);
+    if RAPID_CHANNEL_APP_IDS.contains(&measured_app_id.as_str()) {
+        return Err(no(PhalaRefusal::CrossChannelApp(measured_app_id)));
+    }
     let mut hashes = events.iter().filter(|e| e.imr == 3 && e.event == "compose-hash");
     match (hashes.next(), hashes.next()) {
         (Some(e), None) if hex32(&e.event_payload) == Some(compose) => {}
