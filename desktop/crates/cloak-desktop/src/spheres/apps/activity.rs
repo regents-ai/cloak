@@ -516,7 +516,7 @@ impl WorkspaceWindow {
         );
         let total = Format::plural(count, "event", "events");
         let sub = format!("{total} on this device · Port {door_port}");
-        let header = PageHeader::new("Live activity")
+        let header = PageHeader::new("Live Activity")
             .subtitle(sub)
             .right(
                 UiSurface::row_wrap()

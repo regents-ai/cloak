@@ -1516,7 +1516,7 @@ impl WorkspaceWindow {
         };
         library_page_shell("local-library-page", self.window_id.clone())
             .child(
-                PageHeader::new("Files & Search")
+                PageHeader::new("Library")
                     .subtitle("Cloak skips secret files and rechecks citations before sending.")
                     .right(actions)
                     .render(cx),
@@ -1649,7 +1649,7 @@ impl WorkspaceWindow {
         let (err_el, ex_el) = Self::render_rag_excerpt_and_error(&rag, true, cx);
         let disabled = locked || grants.is_empty();
         let page = library_page_shell("local-media-page", self.window_id.clone()).child(
-            PageHeader::new("Local Media Search")
+            PageHeader::new("Media Search")
                 .subtitle(os_note)
                 .posture(
                     Format::plural(items.len(), "item", "items"),

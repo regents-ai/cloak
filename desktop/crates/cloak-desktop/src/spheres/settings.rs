@@ -807,7 +807,7 @@ impl WorkspaceWindow {
             .min_w_0()
             .min_h_0()
             .when(!narrow, |c| c.h_full())
-            .child(toolbar)
+            .when(detached || narrow || searching, |c| c.child(toolbar))
             .when(has_notice, |c| {
                 c.child(
                     col(8.)

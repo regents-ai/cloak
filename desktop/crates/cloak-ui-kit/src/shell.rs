@@ -474,6 +474,12 @@ impl PageHeader {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabBarStyle {
+    Segmented,
+    Underline,
+}
+
 /// Unified adaptive section tabs (segmented -> compact -> dropdown menu) and horizontal scroll strip.
 pub struct SectionTabs;
 
@@ -551,6 +557,46 @@ impl SectionTabs {
         cx: &App,
         select: impl Fn(&T, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
+        Self::render_adaptive(
+            TabBarStyle::Segmented,
+            tabs,
+            selected,
+            width,
+            window,
+            cx,
+            select,
+        )
+    }
+
+    /// Quiet level-2 underline tab strip (distinct visual rank below `SectionTabs::segmented`).
+    pub fn underline<T: Copy + Eq + 'static>(
+        tabs: impl IntoIterator<Item = (T, impl Into<SharedString>, SharedString, Option<LucideIcon>)>,
+        selected: Option<T>,
+        width: Pixels,
+        window: &Window,
+        cx: &App,
+        select: impl Fn(&T, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        Self::render_adaptive(
+            TabBarStyle::Underline,
+            tabs,
+            selected,
+            width,
+            window,
+            cx,
+            select,
+        )
+    }
+
+    fn render_adaptive<T: Copy + Eq + 'static>(
+        bar_style: TabBarStyle,
+        tabs: impl IntoIterator<Item = (T, impl Into<SharedString>, SharedString, Option<LucideIcon>)>,
+        selected: Option<T>,
+        width: Pixels,
+        window: &Window,
+        cx: &App,
+        select: impl Fn(&T, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
         let tabs: Vec<_> = tabs
             .into_iter()
             .map(|(tab, id, label, icon)| (tab, id.into(), label, icon))
@@ -617,29 +663,51 @@ impl SectionTabs {
                 })
                 .into_any_element();
         };
-        Self::track(cx)
+        let t = ThemeTokens::of(cx);
+        let container = match bar_style {
+            TabBarStyle::Segmented => Self::track(cx),
+            TabBarStyle::Underline => h_flex().max_w_full().min_w_0().gap(px(4.)),
+        };
+        container
             .children(tabs.into_iter().map(|(tab, id, label, icon)| {
                 let active = Some(tab) == selected;
-                Self::tab(
-                    Btn::interactive(id.clone(), on_tab(tab, active)),
-                    active,
-                    cx,
-                )
-                .h(size + px(14.))
-                .px(px(padding))
-                .accessibility_id(id)
-                .accessibility_label(label.clone())
-                .child(
-                    h_flex()
-                        .gap(px(6.))
-                        .text_size(size)
-                        .whitespace_nowrap()
-                        .font_medium()
-                        .when_some(icon.filter(|_| show_icons), |row, icon| {
-                            row.child(BrandMark::icon(icon, icon_size))
+                let base = Btn::interactive(id.clone(), on_tab(tab, active));
+                let button = match bar_style {
+                    TabBarStyle::Segmented => Self::tab(base, active, cx).h(size + px(14.)),
+                    TabBarStyle::Underline => base
+                        .ghost()
+                        .xsmall()
+                        .h(size + px(16.))
+                        .rounded_none()
+                        .min_w_0()
+                        .aria_selected(active)
+                        .border_b_2()
+                        .border_color(if active {
+                            t.accent
+                        } else {
+                            transparent_black()
                         })
-                        .child(label),
-                )
+                        .text_color(if active { t.fg } else { t.nav_muted_fg }),
+                };
+                button
+                    .px(px(padding))
+                    .accessibility_id(id)
+                    .accessibility_label(label.clone())
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .text_size(size)
+                            .whitespace_nowrap()
+                            .when_else(
+                                bar_style == TabBarStyle::Underline && active,
+                                |r| r.font_semibold(),
+                                |r| r.font_medium(),
+                            )
+                            .when_some(icon.filter(|_| show_icons), |row, icon| {
+                                row.child(BrandMark::icon(icon, icon_size))
+                            })
+                            .child(label),
+                    )
             }))
             .into_any_element()
     }

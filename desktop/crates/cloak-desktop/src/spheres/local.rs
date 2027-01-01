@@ -246,17 +246,6 @@ impl WorkspaceWindow {
         let active_spec = page_spec(active_page);
         let active_pillar = pillar_spec(active_spec.pillar);
         let attention = pending_prefs + inbox_n;
-        let bar = |id: &'static str, pad, cx: &App| {
-            h_flex()
-                .id(id)
-                .w_full()
-                .min_w_0()
-                .flex_shrink_0()
-                .px(px(16.))
-                .py(px(pad))
-                .border_b_1()
-                .border_color(cx.theme().border)
-        };
         let width = if preview_320 {
             pane_width.min(px(320.))
         } else {
@@ -264,16 +253,8 @@ impl WorkspaceWindow {
         };
         let narrow_320 = LayoutTier::from_viewport(width, window.rem_size()).is_compact();
         let has_subpages = active_pillar.pages.len() > 1;
-        let guide = || {
-            (active_page != LocalPage::Voice)
-                .then(|| active_spec.value_card().map(|card| card.info_button()))
-                .flatten()
-        };
-        let reserved = if active_page == LocalPage::Voice {
-            px(0.)
-        } else {
-            px(40.)
-        };
+        let guide = active_spec.value_card().map(|card| card.info_button());
+        let reserved = if guide.is_some() { px(40.) } else { px(0.) };
         let tabs = LOCAL_PILLARS.iter().map(|pillar| {
             let label = if pillar.id == LocalPillar::InboxProfile && attention > 0 {
                 format!("{} ({attention})", pillar.label).into()
@@ -285,7 +266,7 @@ impl WorkspaceWindow {
         let sections = SectionTabs::segmented(
             tabs,
             Some(active_pillar.id),
-            width - px(32.) - if has_subpages { px(0.) } else { reserved },
+            width - px(32.) - reserved,
             window,
             cx,
             cx.listener(|this, pillar: &LocalPillar, window, cx| {
@@ -302,46 +283,47 @@ impl WorkspaceWindow {
             })
             .min_w_0()
             .child(
-                bar("local-pillar-bar", 8., cx)
+                h_flex()
+                    .id("local-pillar-bar")
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_2()
+                    .px(px(16.))
+                    .py(px(8.))
                     .bg(cx.theme().secondary.opacity(0.55))
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .child(sections)
-                    .when(!has_subpages, |bar| {
-                        bar.children(guide().map(|b| b.ml_auto()))
-                    }),
+                    .children(guide.map(|b| b.ml_auto())),
             )
             .when(has_subpages, |el| {
                 let pages = active_pillar.pages.iter().map(|pg| {
                     let spec = page_spec(*pg);
-                    (*pg, spec.element_id, spec.title.into(), Some(spec.icon()))
+                    (*pg, spec.element_id, spec.title.into(), None)
                 });
                 el.child(
-                    bar("local-subpage-bar", 7., cx)
+                    h_flex()
+                        .id("local-subpage-bar")
+                        .w_full()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .px(px(16.))
                         .bg(cx.theme().background)
-                        .gap_2()
-                        .child(SectionTabs::segmented(
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(SectionTabs::underline(
                             pages,
                             Some(active_page),
-                            width - px(32.) - reserved,
+                            width - px(32.),
                             window,
                             cx,
                             cx.listener(|this, page: &LocalPage, window, cx| {
                                 window.focus(&this.window_focus, cx);
                                 this.navigate_local_page(*page, cx)
                             }),
-                        ))
-                        .children(guide().map(|b| {
-                            if matches!(
-                                active_page,
-                                LocalPage::Models
-                                    | LocalPage::Benchmarks
-                                    | LocalPage::Voice
-                                    | LocalPage::Media
-                            ) {
-                                b.ml_auto()
-                            } else {
-                                b
-                            }
-                        })),
+                        )),
                 )
             })
             .when(show_spec, |el| {
@@ -417,7 +399,7 @@ impl WorkspaceWindow {
             LocalPage::Notebooks => self.render_local_notebooks_page(cx).into_any_element(),
             LocalPage::Recipes => self.render_local_recipes_page(cx).into_any_element(),
             LocalPage::Voice => self
-                .render_local_voice_page(narrow_320, cx)
+                .render_local_voice_page(narrow_320, window, cx)
                 .into_any_element(),
             LocalPage::Media => self
                 .render_local_media_page(narrow_320, cx)

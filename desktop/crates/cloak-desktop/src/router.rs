@@ -71,10 +71,10 @@ pub(crate) fn destination_labels(dest: &CloakDestination) -> (Option<&'static st
         CloakDestination::Quill { sub } => (Some("Quill"), sub.label()),
         CloakDestination::Local { sub } => {
             let name = match sub {
-                LocalSubRoute::Overview => "Overview",
-                LocalSubRoute::Models => "Models",
+                LocalSubRoute::Overview => "Summary",
+                LocalSubRoute::Models => "Catalog",
                 LocalSubRoute::Engines => "Engines",
-                LocalSubRoute::Studio => "Model Studio",
+                LocalSubRoute::Studio => "Studio",
                 LocalSubRoute::Benchmarks => "Benchmarks",
                 LocalSubRoute::Swarm => "Swarm",
                 LocalSubRoute::Files => "Library",
@@ -87,9 +87,9 @@ pub(crate) fn destination_labels(dest: &CloakDestination) -> (Option<&'static st
                 LocalSubRoute::AiProfile => "AI Profile",
                 LocalSubRoute::MemoryProjects => "Memory & Projects",
                 LocalSubRoute::SecretsBroker => "Secrets & SSH",
-                LocalSubRoute::OfflinePacks => "Offline Packs",
-                LocalSubRoute::Archive => "Archive",
-                LocalSubRoute::LocalAccess => "Local Access",
+                LocalSubRoute::OfflinePacks => "Packs",
+                LocalSubRoute::Archive => "Backup & Restore",
+                LocalSubRoute::LocalAccess => "Device Access",
                 LocalSubRoute::Skycloak => "Quill",
             };
             (Some("Local"), name)
@@ -139,7 +139,7 @@ pub(crate) fn destination_labels(dest: &CloakDestination) -> (Option<&'static st
                 AppsSubRoute::McpHub => "MCP Hub",
                 AppsSubRoute::Permissions => "Agent Firewall",
             };
-            (Some("Connected Apps"), name)
+            (Some("Apps"), name)
         }
         CloakDestination::PrivateFunds { sub } => {
             let name = match sub {

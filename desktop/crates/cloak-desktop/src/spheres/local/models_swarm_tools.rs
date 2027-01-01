@@ -1417,11 +1417,10 @@ impl WorkspaceWindow {
             let tor_ready = sw.tor_proxy_ready && sess.tor_available && browse_ok;
             let page = UiSurface::scroll_pane("local-swarm-page")
                 .child(
-                    PageHeader::new("Swarm · OpenFace, PirateFace & NostrFace")
+                    PageHeader::new("Swarm")
                         .subtitle(concat!(
-                            "Verify Ed25519-witnessed snapshots locally or via Tor .onion, ",
-                            "download via 8x parallel HTTPS or confined P2P with selective ",
-                            "quant filters, adopt into Chat, and deduplicate weights.",
+                            "OpenFace, PirateFace & NostrFace — verify Ed25519 snapshots locally or ",
+                            "via Tor, download via 8x HTTPS or confined P2P, and deduplicate weights.",
                         ))
                         .posture(pill_text, pill_tone)
                         .render(cx),

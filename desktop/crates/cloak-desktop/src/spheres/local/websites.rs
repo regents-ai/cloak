@@ -858,7 +858,7 @@ impl WorkspaceWindow {
         };
         UiSurface::scroll_pane("local-websites-page")
             .child(
-                PageHeader::new("Websites · Offline Importer")
+                PageHeader::new("Websites")
                     .subtitle(
                         "Capture clean readable Markdown copies of documentation pages via \
                          cloak-web, preview before saving, and index locally for offline search.",

@@ -228,7 +228,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
     page(
         (Pg::Models, Pl::Models),
         ("local-page-models", "local.models"),
-        "Model library",
+        "Catalog",
         "Find a model for this device, verify downloads and manage installed models.",
         &["models", "local-models"],
         "Local only blocks downloads",
@@ -246,7 +246,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
     page(
         (Pg::Studio, Pl::Models),
         ("local-page-studio", "local.studio"),
-        "Model Studio",
+        "Studio",
         "Import a model, tune adapters and manage the model cache.",
         &["studio", "model-studio"],
         "Local files and optional Hugging Face downloads",
@@ -277,7 +277,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
     page(
         (Pg::Library, Pl::Files),
         ("local-page-library", "local.files.library"),
-        "Files & Search",
+        "Library",
         "Approved local RAG folders, exact citations, renewal checks, and encrypted .cloaklibrary backups.",
         &["library", "files", "rag"],
         "Approved local folders only; secret files automatically excluded",
@@ -295,7 +295,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
     page(
         (Pg::Notebooks, Pl::Files),
         ("local-page-notebooks", "local.files.notebooks"),
-        "Notebooks (marimo)",
+        "Notebooks",
         "Reactive Python marimo notebooks with inline diff gutter and external browser launch (never inline webview).",
         &["notebooks", "marimo"],
         "Source review in GPUI; live server launches in external window",
@@ -313,7 +313,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
     page(
         (Pg::Voice, Pl::VoiceMedia),
         ("local-page-voice", "local.voice"),
-        "Voice & Translate",
+        "Voice",
         "Supertonic offline text-to-speech, Voice Notes inbox, and Offline Translate with honest OS engine status.",
         &["voice", "translate"],
         "100% on-device speech and translation when engine pack is present",
@@ -331,7 +331,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
     page(
         (Pg::Inbox, Pl::InboxProfile),
         ("local-page-inbox", "local.inbox"),
-        "Private Inbox",
+        "Inbox",
         "Capture local notes and transcripts with automatic .env and key-file refusal, then promote to Library.",
         &["inbox", "private-inbox"],
         "Refuses .env, .pem, .key, .p12, .kdbx, and .cloakvault files",
@@ -367,7 +367,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
     page(
         (Pg::Datasets, Pl::OfflinePacks),
         ("local-page-datasets", "local.offline_packs"),
-        "Pack library",
+        "Packs",
         "Categorized optional packs: Local AI, Private Cloud & Sealed Sandbox, and Private Money (Opt-in over Tor).",
         &["datasets", "offline", "packs"],
         "Private Money packs strictly require Tor; clearnet blocked in Local only",
@@ -385,7 +385,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
     page(
         (Pg::LocalAccess, Pl::OfflinePacks),
         ("local-page-local-access", "local.local_access"),
-        "Local Access",
+        "Device Access",
         "Loopback API binding, approved folder permissions, and Strict Offline Session status.",
         &["local-access", "access"],
         "127.0.0.1 loopback-only listener; owner-only authorization",

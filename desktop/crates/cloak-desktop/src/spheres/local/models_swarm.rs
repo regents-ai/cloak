@@ -962,18 +962,23 @@ impl WorkspaceWindow {
         let online_ok =
             direct_downloads_allowed(sess.security_profile, sess.offline_session_enforced);
         let active_studio = local_ui_entity(&self.window_id, cx).read(cx).studio_tab;
-        let studio_tabs = UiSurface::bar()
+        let studio_tabs = UiSurface::segmented_bar(cx)
             .id("local-models-studio-tabs")
-            .gap_1p5()
             .children(StudioToolTab::ALL.iter().copied().map(|tab| {
-                Btn::choice(
+                Btn::segment(
                     tab.id(),
                     tab.label(),
                     tab == active_studio,
+                    false,
                     cx.listener(move |t, _, _, cx| t.select_models_studio_tab(tab, cx)),
+                    cx,
                 )
             }));
+        let header = PageHeader::new("Model Studio")
+            .subtitle("Import local weights, tune LoRA adapters, and manage the model cache.")
+            .render(cx);
         UiSurface::scroll_pane("local-studio-page")
+            .child(header)
             .child(studio_tabs)
             .child(self.render_models_studio_tab_body(active_studio, online_ok, cx))
     }
@@ -4714,11 +4719,13 @@ impl WorkspaceWindow {
             StatusPill::label("Requires Normal Web", NoticeTone::Neutral, cx)
         };
         let format_choice = |id: &'static str, label: &'static str, mlx| {
-            Btn::choice(
+            Btn::segment(
                 id,
                 label,
                 is_mlx == mlx,
+                false,
                 cx.listener(move |this, _, _, cx| this.set_studio_format_mlx(mlx, cx)),
+                cx,
             )
         };
         let inspect_bar =
@@ -4747,9 +4754,16 @@ impl WorkspaceWindow {
                         "Import a model",
                         "Check compatibility before adding a local file or folder.",
                         UiSurface::bar()
-                            .gap_1()
-                            .child(format_choice("studio-fmt-gguf", "GGUF", false))
-                            .child(format_choice("studio-fmt-mlx", "Apple Silicon MLX", true))
+                            .gap_2()
+                            .child(
+                                UiSurface::segmented_bar(cx)
+                                    .child(format_choice("studio-fmt-gguf", "GGUF", false))
+                                    .child(format_choice(
+                                        "studio-fmt-mlx",
+                                        "Apple Silicon MLX",
+                                        true,
+                                    )),
+                            )
                             .child(Btn::of(
                                 "studio-import-local-gguf",
                                 Format::pick(is_mlx, "Choose MLX Folder…", "Choose GGUF…"),

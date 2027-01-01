@@ -22,7 +22,7 @@ use cloak_desktop_service::{
 };
 use cloak_ui_kit::{
     BrandMark, BreakUiHarness, BreakUiMode, Btn, FormPageBuilder, Format, InputCap, LucideIcon,
-    MeterCard, NoticeTone, PostureBanner, Row, StatusPill, UiSurface, WindowStore,
+    MeterCard, NoticeTone, PageHeader, PostureBanner, Row, StatusPill, UiSurface, WindowStore,
 };
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{
@@ -497,6 +497,7 @@ impl WorkspaceWindow {
     pub(crate) fn render_local_voice_page(
         &self,
         narrow_320: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sess = self.session.read(cx).clone();
@@ -513,22 +514,32 @@ impl WorkspaceWindow {
         let mount = WindowStore::mount_hook(move |w, cx| {
             ensure_voice_ui_mounted(&win_id, &svc, owner, w, cx);
         });
-        FormPageBuilder::new("local-voice-page")
+        let header = PageHeader::new("Voice")
+            .subtitle(
+                "On-device voice conversation, encrypted Voice Notes, and offline translation.",
+            )
+            .render(cx);
+        let voice_hero = self.render_embedded_voice_hero(window, cx);
+        let mut form = FormPageBuilder::new("local-voice-page")
             .standalone(mount, cx)
-            .standalone(
-                self.render_voice_pack(VoicePack::TinyAsr, &snap, &sess, online_ok, cx),
-                cx,
-            )
-            .standalone(
-                self.render_voice_notes(&snap, &voice_ui, break_mode, narrow_320, cx),
-                cx,
-            )
-            .standalone(self.render_offline_translate(&voice_ui, cx), cx)
-            .standalone(
-                self.render_voice_pack(VoicePack::Supertonic, &snap, &sess, online_ok, cx),
-                cx,
-            )
-            .finish_scroll(cx)
+            .standalone(header, cx);
+        if let Some(hero) = voice_hero {
+            form = form.standalone(hero, cx);
+        }
+        form.standalone(
+            self.render_voice_pack(VoicePack::TinyAsr, &snap, &sess, online_ok, cx),
+            cx,
+        )
+        .standalone(
+            self.render_voice_notes(&snap, &voice_ui, break_mode, narrow_320, cx),
+            cx,
+        )
+        .standalone(self.render_offline_translate(&voice_ui, cx), cx)
+        .standalone(
+            self.render_voice_pack(VoicePack::Supertonic, &snap, &sess, online_ok, cx),
+            cx,
+        )
+        .finish_scroll(cx)
     }
 
     fn render_voice_pack(

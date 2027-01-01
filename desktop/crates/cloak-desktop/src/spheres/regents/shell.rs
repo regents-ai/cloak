@@ -188,7 +188,7 @@ impl RegentsWorkbenchView {
                     "← All Apps",
                     cx.listener(|t, _, w, cx| t.select_slug(RegentsSlug::Gallery, w, cx)),
                 ))
-                .child(SectionTabs::segmented(
+                .child(SectionTabs::underline(
                     tabs.map(|(slug, id, label)| (slug, id, label.into(), None)),
                     selected,
                     width,
@@ -232,9 +232,7 @@ impl RegentsWorkbenchView {
     }
 
     pub(super) fn render_product_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut shell = SidebarShell::new("regents-product-rail")
-            .width(204.0)
-            .header_with_mark(BrandMark::crown_tile(0x0A84FF, 22.0), "Regents");
+        let mut shell = SidebarShell::new("regents-product-rail").width(204.0);
         let (mut grp, mut bucket) = (None, Vec::new());
         for sp in REGENTS_PRODUCTS.iter() {
             if let Some(g) = sp.sidebar_group {
@@ -311,6 +309,27 @@ impl RegentsWorkbenchView {
         online: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        if let Some(mode) = self.st.prediction {
+            let (title, sub) = match mode {
+                Mode::Predict => (
+                    "Cloak {Predict}",
+                    "Compare local prediction markets and forecasts.",
+                ),
+                Mode::Chainagent => (
+                    "Chainagent watches",
+                    "Track live Chainagent watches and events.",
+                ),
+                Mode::Combined => (
+                    "Predict + Chainagent",
+                    "Combined market predictions and Chainagent watches.",
+                ),
+            };
+            return PageHeader::new(title)
+                .subtitle(sub)
+                .mark(BrandMark::crown(30., rgb(0x0A84FF).into()))
+                .render(cx)
+                .id("regents-product-header");
+        }
         let sp = self.st.active_slug.spec();
         let agents_btn = Btn::of(
             "regents-open-agents-modal",

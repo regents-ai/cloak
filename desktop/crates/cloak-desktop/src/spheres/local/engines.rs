@@ -37,7 +37,7 @@ use cloak_desktop_service::domains::local_runtime::{
 };
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, InputCap,
-    NoticeTone, ProgressRow, Row, StatusPill, UiSurface,
+    NoticeTone, PageHeader, ProgressRow, Row, StatusPill, UiSurface,
 };
 use gpui_kit::component::{button::Button, input::InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1599,8 +1599,12 @@ impl WorkspaceWindow {
             ],
             cx,
         );
+        let header = PageHeader::new("Engines")
+            .subtitle("Start a managed engine or connect a loopback server on this device.")
+            .render(cx);
         FormPageBuilder::new("studio-local-engines-root")
             .gap(8.0)
+            .standalone(header, cx)
             .bare_section("studio-local-servers-group", cx)
             .view_action(
                 "Local Inference Servers",
