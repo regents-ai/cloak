@@ -4,7 +4,7 @@
 #
 # Usage:
 #   bash scripts/prepush_fast.sh [base-ref]
-#   ./scripts/prepush_fast.sh feat/gpui-unified
+#   ./scripts/prepush_fast.sh origin/beta
 #   ./scripts/prepush_fast.sh origin/main
 set -euo pipefail
 

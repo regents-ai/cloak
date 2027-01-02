@@ -19,10 +19,10 @@ mod enabled {
     use cloak_pack_p2p_serving::colony::{
         ColonyFrameAction, ColonyFrameSink, ColonyProtocolState, ColonyStateAccess,
         DEFAULT_COLONY_LEASE_BYTES, check_host_start_prereqs, check_pool_verdict_and_payout,
-        complete_payout_link_async, handle_encrypted_request, import_join_text_into,
-        persist_ledger_snapshot, prepare_payout_link, probe_local_model_ready,
-        process_colony_frame, save_plan_checked, send_services, send_stats_req,
-        send_withdraw_services,
+        complete_payout_link_async, handle_colony_ws_closed, handle_encrypted_request,
+        import_join_text_into, persist_ledger_snapshot, prepare_payout_link,
+        probe_local_model_ready, process_colony_frame, save_plan_checked, send_services,
+        send_stats_req, send_withdraw_services,
     };
     use tokio::sync::Notify;
     use tokio::task::JoinHandle;
@@ -395,10 +395,10 @@ mod enabled {
                                     }
                                 }
                                 Some(ColonyWsEvent::Closed(why)) => {
-                                    ctrl.with_gen(gen_id, |g| {
-                                        g.proto.snap.last_message =
-                                            Some(format!("Pool disconnected ({why}). Retrying…"));
-                                    });
+                                    if handle_colony_ws_closed(&ctrl, gen_id, &why) {
+                                        ws.abort();
+                                        return;
+                                    }
                                     break;
                                 }
                                 None => break,

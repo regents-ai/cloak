@@ -290,7 +290,10 @@ pub async fn connect_colony_ws(raw_url: &str, connect_timeout: Duration) -> Resu
                                 break 'io Some("Pong write failed".into());
                             },
                             0xA => { let _ = ev_tx.try_send(ColonyWsEvent::Pong); }
-                            0x8 => { let _ = stream.send_frame(0x8, &[]).await; break 'io Some("Pool closed WebSocket".into()); }
+                            0x8 => {
+                                let _ = stream.send_frame(0x8, &[]).await;
+                                break 'io Some(format_close_reason(&payload));
+                            }
                             _ => {}
                         }
                     }
@@ -325,4 +328,20 @@ pub async fn connect_colony_ws(raw_url: &str, connect_timeout: Duration) -> Resu
         if let Some(reason) = close_reason { let _ = ev_tx.send(ColonyWsEvent::Closed(reason)).await; }
     });
     Ok(ColonyWsConnection { sender: ColonyWsSender { tx: out_tx }, events: ev_rx, task })
+}
+
+fn format_close_reason(payload: &[u8]) -> String {
+    if payload.len() < 2 {
+        return "Pool closed WebSocket".into();
+    }
+    let code = u16::from_be_bytes([payload[0], payload[1]]);
+    let raw: String = String::from_utf8_lossy(&payload[2..])
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    match raw.trim() {
+        "" => format!("Pool closed WebSocket ({code})"),
+        detail => format!("Pool closed WebSocket ({code}: {detail})"),
+    }
 }

@@ -275,14 +275,7 @@ pub fn save_plan_checked<C: ColonyStateAccess>(
     state: &C,
     plan: ColonyPlan,
 ) -> Result<ColonyPlan, String> {
-    let problems = [
-        plan.pool_problem(),
-        plan.service_problem(),
-        plan.pin_problem(),
-        plan.rpc_problem(),
-        plan.channels_problem(),
-    ];
-    if let Some(err) = problems.into_iter().flatten().next() {
+    if let Some(err) = plan.pool_plan_problem() {
         return Err(err);
     }
     save_colony_plan_atomic(state.data_dir(), &plan)?;
@@ -467,12 +460,12 @@ fn attach_pin(payload: &mut Value, plan: &ColonyPlan, paused: bool) {
     }
 }
 
+fn service_list(plan: &ColonyPlan, paused: bool) -> Vec<&str> {
+    (!paused).then_some(plan.service.as_str()).into_iter().collect()
+}
+
 pub fn send_services<S: ColonyFrameSink>(sink: &S, plan: &ColonyPlan, paused: bool) {
-    let svcs: Vec<&str> = (!paused)
-        .then_some(plan.service.as_str())
-        .into_iter()
-        .collect();
-    let mut payload = json!({ "t": "services", "services": svcs });
+    let mut payload = json!({ "t": "services", "services": service_list(plan, paused) });
     attach_pin(&mut payload, plan, paused);
     let _ = send_val(sink, payload);
 }
@@ -482,42 +475,27 @@ pub fn send_withdraw_services<S: ColonyFrameSink>(sink: &S) {
 }
 
 pub fn send_stats_req<S: ColonyFrameSink>(sink: &S) {
-    let _ = send_val(
-        sink,
-        json!({ "t": "stats-request", "id": Uuid::new_v4().to_string() }),
-    );
+    let _ = send_val(sink, json!({ "t": "stats-request", "id": Uuid::new_v4().to_string() }));
 }
 
 struct RespOut<'a, S: ColonyFrameSink>(&'a S, &'a str);
 
 impl<S: ColonyFrameSink> RespOut<'_, S> {
     fn error(&self, msg: &str) {
-        let _ = send_val(
-            self.0,
-            json!({ "t": "response-error", "id": self.1, "message": msg }),
-        );
+        let _ = send_val(self.0, json!({ "t": "response-error", "id": self.1, "message": msg }));
     }
 
     fn start(&self, status: u16, ct: &str) -> Result<(), String> {
         send_val(
             self.0,
-            json!({
-                "t": "response-start",
-                "id": self.1,
-                "status": status,
-                "headers": { "content-type": ct },
-            }),
+            json!({ "t": "response-start", "id": self.1, "status": status, "headers": { "content-type": ct } }),
         )
     }
 
     fn chunk(&self, bytes: &[u8]) -> Result<(), String> {
         send_val(
             self.0,
-            json!({
-                "t": "response-chunk",
-                "id": self.1,
-                "data": ct::encode_base64_std(bytes),
-            }),
+            json!({ "t": "response-chunk", "id": self.1, "data": ct::encode_base64_std(bytes) }),
         )
     }
 
@@ -558,12 +536,8 @@ fn build_hello_frame(
     );
     let cert_sig = cc::personal_sign_utf8(pk, &cert_msg).ok()?;
     let att = ce::build_signed_attestation(keys, nonce, ce::unix_now_secs()).ok()?;
-    let svcs: Vec<&str> = (!paused)
-        .then_some(plan.service.as_str())
-        .into_iter()
-        .collect();
     let mut hello = json!({
-        "t": "hello", "address": keys.address, "signature": auth_sig, "services": svcs,
+        "t": "hello", "address": keys.address, "signature": auth_sig, "services": service_list(plan, paused),
         "maxConcurrency": ColonyRequestGate::MAX_CONCURRENCY, "serveFree": plan.free_per_hour > 0,
         "encryption": {
             "key": keys.encryption_key_hex(), "expires": exp,
@@ -573,6 +547,92 @@ fn build_hello_frame(
     });
     attach_pin(&mut hello, plan, paused);
     Some(hello)
+}
+
+const PROOF_GATE_MSG: &str = concat!(
+    "Pool requires Apple device attestation or a verified hardened engine, which Cloak's ",
+    "external loopback worker does not provide. Colony stopped and released its memory lease."
+);
+const PROOF_GATE_TERMS: &[&str] = &[
+    "attest", "proof", "hardened", "mda", "apple device", "sealed spark", "tpm",
+    "shortlist", "unverified", "not proven", "not_proven", "policy violation", "(1008",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProofCheck {
+    WelcomeAccepted,
+    Strict,
+}
+
+fn fail_colony_state<C: ColonyStateAccess>(
+    state: &C,
+    gen_id: u64,
+    msg: String,
+) -> ColonyFrameAction {
+    state.with_proto_gen(gen_id, |p| {
+        p.snap.phase = "failed".into();
+        p.snap.last_message = Some(msg);
+    });
+    ColonyFrameAction::StopConnection
+}
+
+pub fn colony_proof_rejection_message(raw: &str) -> Option<String> {
+    let lower = raw.to_ascii_lowercase();
+    PROOF_GATE_TERMS
+        .iter()
+        .any(|k| lower.contains(k))
+        .then(|| PROOF_GATE_MSG.to_owned())
+}
+
+fn frame_proof_rejection(frame: &Value, mode: ProofCheck) -> Option<String> {
+    let strict = mode == ProofCheck::Strict;
+    if ["proofError", "attestationError"]
+        .iter()
+        .any(|k| jstr(frame, k).is_some())
+    {
+        return Some(PROOF_GATE_MSG.to_owned());
+    }
+    let text_keys: &[&str] = if strict { &["reason", "message", "error"] } else { &["reason", "error"] };
+    if let Some(msg) = text_keys
+        .iter()
+        .find_map(|k| jstr(frame, k).and_then(colony_proof_rejection_message))
+    {
+        return Some(msg);
+    }
+    let flag_keys: &[&str] = if strict {
+        &["proven", "admitted", "shortlisted", "attested", "proofValid", "attestationValid", "ok"]
+    } else {
+        &["admitted", "shortlisted"]
+    };
+    let bad_flag = flag_keys
+        .iter()
+        .any(|k| frame.get(*k).and_then(Value::as_bool) == Some(false))
+        || (frame.get("proofRequired").and_then(Value::as_bool) == Some(true)
+            && frame.get("proven").and_then(Value::as_bool) != Some(true));
+    let status_keys: &[&str] = if strict {
+        &["proofStatus", "attestationStatus", "status"]
+    } else {
+        &["proofStatus", "attestationStatus"]
+    };
+    let bad_status = status_keys.iter().any(|k| {
+        jstr(frame, k).is_some_and(|s| match s.to_ascii_lowercase().as_str() {
+            "rejected" | "failed" | "denied" | "ineligible" => true,
+            "unverified" => strict,
+            _ => false,
+        })
+    });
+    (bad_flag || bad_status).then(|| PROOF_GATE_MSG.to_owned())
+}
+
+pub fn handle_colony_ws_closed<C: ColonyStateAccess>(state: &C, gen_id: u64, why: &str) -> bool {
+    if let Some(msg) = colony_proof_rejection_message(why) {
+        let _ = fail_colony_state(state, gen_id, msg);
+        return true;
+    }
+    state.with_proto_gen(gen_id, |p| {
+        p.snap.last_message = Some(format!("Pool disconnected ({why}). Retrying…"));
+    });
+    false
 }
 
 pub fn process_colony_frame<C: ColonyStateAccess, S: ColonyFrameSink>(
@@ -636,12 +696,21 @@ pub fn process_colony_frame<C: ColonyStateAccess, S: ColonyFrameSink>(
                 || (frame.get("accepted").is_some() && acc.is_empty());
             let ok = state.with_proto_gen(gen_id, |p| {
                 p.prices = prices;
-                if !p.user_paused && refused {
+                let effective_refused = !p.user_paused && refused;
+                let mode = if effective_refused {
+                    ProofCheck::Strict
+                } else {
+                    ProofCheck::WelcomeAccepted
+                };
+                let proof_err = frame_proof_rejection(&frame, mode);
+                if effective_refused || proof_err.is_some() {
                     p.snap.phase = "failed".into();
-                    p.snap.last_message = Some(format!(
-                        "Pool declined {}. Confirm service name, model pin, and free request limit.",
-                        plan.service
-                    ));
+                    p.snap.last_message = Some(proof_err.unwrap_or_else(|| {
+                        format!(
+                            "Pool declined {}. Confirm service name, model pin, and free request limit.",
+                            plan.service
+                        )
+                    }));
                     return false;
                 }
                 p.snap.share_bps = bps;
@@ -722,13 +791,28 @@ pub fn process_colony_frame<C: ColonyStateAccess, S: ColonyFrameSink>(
             }
             ColonyFrameAction::Continue
         }
-        "error" => {
-            let msg = jstr(&frame, "message").unwrap_or("Pool reported an error.");
-            state.with_proto_gen(gen_id, |p| {
-                p.snap.phase = "failed".into();
-                p.snap.last_message = Some(format!("Pool error: {msg}"));
+        "proof-result" | "attestation-result" | "attest-result" => {
+            frame_proof_rejection(&frame, ProofCheck::Strict)
+                .map_or(ColonyFrameAction::Continue, |msg| fail_colony_state(state, gen_id, msg))
+        }
+        "rejected" => {
+            let out = frame_proof_rejection(&frame, ProofCheck::Strict).unwrap_or_else(|| {
+                jstr(&frame, "reason")
+                    .or_else(|| jstr(&frame, "message"))
+                    .map_or_else(
+                        || PROOF_GATE_MSG.to_owned(),
+                        |r| format!("Pool rejected worker: {r}"),
+                    )
             });
-            ColonyFrameAction::StopConnection
+            fail_colony_state(state, gen_id, out)
+        }
+        "error" => {
+            let msg = jstr(&frame, "message")
+                .or_else(|| jstr(&frame, "reason"))
+                .unwrap_or("Pool reported an error.");
+            let out = colony_proof_rejection_message(msg)
+                .unwrap_or_else(|| format!("Pool error: {msg}"));
+            fail_colony_state(state, gen_id, out)
         }
         _ => ColonyFrameAction::Continue,
     }

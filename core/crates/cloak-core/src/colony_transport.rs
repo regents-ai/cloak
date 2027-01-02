@@ -77,32 +77,27 @@ pub struct ColonyPoolCredit {
     pub channels: Option<String>,
 }
 
+fn hex_str<'a>(v: &'a Value, kind: &str) -> Result<&'a str, String> {
+    v.as_str()
+        .filter(|s| s.starts_with("0x") || s.starts_with("0X"))
+        .ok_or_else(|| format!("Malformed {kind} RPC answer"))
+}
+
 fn decode_hex_result(v: &Value) -> Result<Vec<u8>, String> {
-    let s = v
-        .as_str()
-        .filter(|s| s.starts_with("0x") || s.starts_with("0X"))
-        .ok_or_else(|| "Malformed hex RPC answer".to_owned())?;
-    decode_hex_bytes(s).map_err(|_| "Invalid hex RPC answer".to_owned())
+    decode_hex_bytes(hex_str(v, "hex")?).map_err(|_| "Invalid hex RPC answer".into())
 }
 
-fn decode_quantity_u64(v: &Value) -> Result<u64, String> {
-    let s = v
-        .as_str()
-        .filter(|s| s.starts_with("0x") || s.starts_with("0X"))
-        .ok_or_else(|| "Malformed quantity RPC answer".to_owned())?;
-    parse_hex_u64(s).map_err(|_| "Invalid quantity RPC answer".to_owned())
+fn word_addr(w: &[u8]) -> String {
+    encode_hex_0x(&w[12..32])
 }
 
-fn selector_4(sig: &str) -> Vec<u8> {
-    evm_selector(sig).to_vec()
-}
-
-fn address_word(addr: &str) -> Result<Vec<u8>, String> {
-    addr_to_word(addr, false).map(|w| w.to_vec())
-}
-
-fn bytes32_word(raw_hex: &str) -> Result<Vec<u8>, String> {
-    decode_hex_fixed::<32>(raw_hex, "Channel id").map(|w| w.to_vec())
+fn abi_call(sig: &str, words: &[&[u8]]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(4 + words.len() * 32);
+    data.extend_from_slice(&evm_selector(sig));
+    for w in words {
+        data.extend_from_slice(w);
+    }
+    data
 }
 
 async fn read_bounded_body(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
@@ -143,39 +138,34 @@ async fn json_rpc_call(
 
 pub async fn rpc_chain_id(rpcs: &[String]) -> Result<u64, String> {
     let val = json_rpc_call(rpcs, "eth_chainId", json!([]), Duration::from_secs(6)).await?;
-    decode_quantity_u64(&val)
+    parse_hex_u64(hex_str(&val, "quantity")?).map_err(|_| "Invalid quantity RPC answer".into())
 }
 
 pub async fn rpc_eth_get_code(rpcs: &[String], addr: &str) -> Result<Vec<u8>, String> {
+    let val = json_rpc_call(rpcs, "eth_getCode", json!([addr, "latest"]), Duration::from_secs(6)).await?;
+    decode_hex_result(&val)
+}
+
+pub async fn rpc_eth_call(rpcs: &[String], to: &str, data: &[u8], block: &str) -> Result<Vec<u8>, String> {
     let val = json_rpc_call(
         rpcs,
-        "eth_getCode",
-        json!([addr, "latest"]),
+        "eth_call",
+        json!([{ "to": to, "data": encode_hex_0x(data) }, block]),
         Duration::from_secs(6),
     )
     .await?;
     decode_hex_result(&val)
 }
 
-pub async fn rpc_eth_call(
-    rpcs: &[String],
-    to: &str,
-    data: &[u8],
-    block: &str,
-) -> Result<Vec<u8>, String> {
-    let data_hex = encode_hex_0x(data);
-    let val = json_rpc_call(rpcs, "eth_call", json!([{ "to": to, "data": data_hex }, block]), Duration::from_secs(6)).await?;
-    decode_hex_result(&val)
-}
-
 pub async fn rpc_pool_code_verdict(rpcs: &[String], pool: &str) -> ColonyPoolCodeVerdict {
-    let Ok(code) = rpc_eth_get_code(rpcs, pool).await else {
+    let (code, cid) = tokio::join!(rpc_eth_get_code(rpcs, pool), rpc_chain_id(rpcs));
+    let Ok(code) = code else {
         return ColonyPoolCodeVerdict::Unreadable;
     };
     if code.is_empty() {
         return ColonyPoolCodeVerdict::NoContract;
     }
-    let Ok(cid) = rpc_chain_id(rpcs).await else {
+    let Ok(cid) = cid else {
         return ColonyPoolCodeVerdict::Unreadable;
     };
     let hash = keccak256_hex(&code).to_ascii_lowercase();
@@ -187,29 +177,17 @@ pub async fn rpc_pool_code_verdict(rpcs: &[String], pool: &str) -> ColonyPoolCod
 
 pub fn classify_channel_words(bytes: &[u8], buyer: &str, pool: &str) -> ColonyChannelState {
     if bytes.len() < 9 * 32 {
-        return ColonyChannelState {
-            belongs: None,
-            deposit: 0,
-            closed: false,
-            ended: false,
-        };
+        return ColonyChannelState { belongs: None, deposit: 0, closed: false, ended: false };
     }
     let deposit = abi_u64_saturating(&bytes[64..96]);
-    let on_chain_buyer = format!("0x{}", hex::encode(&bytes[12..32]));
-    let on_chain_seller = format!("0x{}", hex::encode(&bytes[44..64]));
     if bytes[12..32].iter().all(|&b| b == 0) {
-        return ColonyChannelState {
-            belongs: None,
-            deposit,
-            closed: false,
-            ended: false,
-        };
+        return ColonyChannelState { belongs: None, deposit, closed: false, ended: false };
     }
     let status = bytes[8 * 32 + 31];
     let status_high_zero = bytes[(8 * 32)..(8 * 32 + 31)].iter().all(|&b| b == 0);
     let close_requested = bytes[(7 * 32)..(8 * 32)].iter().any(|&b| b != 0);
-    let parties =
-        on_chain_buyer.eq_ignore_ascii_case(buyer) && on_chain_seller.eq_ignore_ascii_case(pool);
+    let parties = word_addr(&bytes[0..32]).eq_ignore_ascii_case(buyer)
+        && word_addr(&bytes[32..64]).eq_ignore_ascii_case(pool);
     let active = status_high_zero && status == ACTIVE_CHANNEL_STATUS && !close_requested;
     let closed = parties && !active;
     ColonyChannelState {
@@ -227,9 +205,8 @@ pub async fn rpc_channel_state(
     pool: &str,
     channels_contract: &str,
 ) -> Result<ColonyChannelState, String> {
-    let mut data = selector_4("channels(bytes32)");
-    data.extend_from_slice(&bytes32_word(channel)?);
-    let res = rpc_eth_call(rpcs, channels_contract, &data, "latest").await?;
+    let ch = decode_hex_fixed::<32>(channel, "Channel id")?;
+    let res = rpc_eth_call(rpcs, channels_contract, &abi_call("channels(bytes32)", &[&ch]), "latest").await?;
     Ok(classify_channel_words(&res, buyer, pool))
 }
 
@@ -239,49 +216,36 @@ pub async fn rpc_pool_credit(
     worker: &str,
     pool: &str,
 ) -> Result<Option<ColonyPoolCredit>, String> {
-    let latest = json_rpc_call(rpcs, "eth_blockNumber", json!([]), Duration::from_secs(6))
-        .await?
-        .as_str()
-        .filter(|s| s.starts_with("0x"))
-        .ok_or_else(|| "Malformed eth_blockNumber".to_owned())?
-        .to_owned();
-    let ch_id = bytes32_word(channel)?;
-    let w_word = address_word(worker)?;
-
-    let mut credit_data = selector_4("workerCredit(bytes32,address)");
-    credit_data.extend_from_slice(&ch_id);
-    credit_data.extend_from_slice(&w_word);
-
-    let mut held_data = selector_4("heldUnattributed(bytes32)");
-    held_data.extend_from_slice(&ch_id);
-
-    let reg_data = selector_4("registry()");
-    let ch_sel = selector_4("channels()");
-
-    let words = rpc_eth_call(rpcs, pool, &credit_data, &latest).await?;
-    if words.is_empty() {
-        let deployed = !rpc_eth_get_code(rpcs, pool).await?.is_empty();
-        if !deployed {
-            return Ok(None);
-        }
+    let latest_val = json_rpc_call(rpcs, "eth_blockNumber", json!([]), Duration::from_secs(6)).await?;
+    let latest = hex_str(&latest_val, "eth_blockNumber")?;
+    let ch_id = decode_hex_fixed::<32>(channel, "Channel id")?;
+    let w_word = addr_to_word(worker, false)?;
+    let credit_data = abi_call("workerCredit(bytes32,address)", &[&ch_id, &w_word]);
+    let held_data = abi_call("heldUnattributed(bytes32)", &[&ch_id]);
+    let reg_data = abi_call("registry()", &[]);
+    let (words, held, reg) = tokio::join!(
+        rpc_eth_call(rpcs, pool, &credit_data, latest),
+        rpc_eth_call(rpcs, pool, &held_data, latest),
+        rpc_eth_call(rpcs, pool, &reg_data, latest),
+    );
+    let words = words?;
+    if words.is_empty() && rpc_eth_get_code(rpcs, pool).await?.is_empty() {
+        return Ok(None);
     }
     if words.len() != 64 {
         return Err("Malformed workerCredit answer".into());
     }
-    let held = rpc_eth_call(rpcs, pool, &held_data, &latest).await?;
+    let held = held?;
     if held.len() != 64 {
         return Err("Malformed heldUnattributed answer".into());
     }
     let mut settled_channels = None;
-    if let Ok(r) = rpc_eth_call(rpcs, pool, &reg_data, &latest).await
+    if let Ok(r) = reg
         && r.len() == 32
+        && let Ok(ch_word) = rpc_eth_call(rpcs, &word_addr(&r), &abi_call("channels()", &[]), latest).await
+        && ch_word.len() == 32
     {
-        let reg_addr = format!("0x{}", hex::encode(&r[12..32]));
-        if let Ok(ch_word) = rpc_eth_call(rpcs, &reg_addr, &ch_sel, &latest).await
-            && ch_word.len() == 32
-        {
-            settled_channels = Some(format!("0x{}", hex::encode(&ch_word[12..32])));
-        }
+        settled_channels = Some(word_addr(&ch_word));
     }
     Ok(Some(ColonyPoolCredit {
         settled: abi_u64_saturating(&words[0..32]),
@@ -296,26 +260,20 @@ pub async fn rpc_payout_of(
     worker: &str,
     pool: &str,
 ) -> Result<Option<String>, String> {
-    let mut data = selector_4("payoutOf(address)");
-    data.extend_from_slice(&address_word(worker)?);
-    let word = rpc_eth_call(rpcs, pool, &data, "latest").await?;
+    let w = addr_to_word(worker, false)?;
+    let word = rpc_eth_call(rpcs, pool, &abi_call("payoutOf(address)", &[&w]), "latest").await?;
     if word.is_empty() {
         return Err("Pool has no contract on-chain".into());
     }
     if word.len() != 32 {
         return Err("Malformed payoutOf answer".into());
     }
-    if word[12..32].iter().all(|&b| b == 0) {
-        Ok(None)
-    } else {
-        Ok(Some(format!("0x{}", hex::encode(&word[12..32]))))
-    }
+    Ok((!word[12..32].iter().all(|&b| b == 0)).then(|| word_addr(&word)))
 }
 
 pub async fn rpc_payout_nonce(rpcs: &[String], worker: &str, pool: &str) -> Result<u64, String> {
-    let mut data = selector_4("payoutNonce(address)");
-    data.extend_from_slice(&address_word(worker)?);
-    let word = rpc_eth_call(rpcs, pool, &data, "latest").await?;
+    let w = addr_to_word(worker, false)?;
+    let word = rpc_eth_call(rpcs, pool, &abi_call("payoutNonce(address)", &[&w]), "latest").await?;
     if word.len() != 32 {
         return Err("Malformed payoutNonce answer".into());
     }
@@ -339,18 +297,17 @@ pub enum LocalInferenceResult {
     },
 }
 
-fn validate_loopback_base_url(base_url: &str) -> Result<url::Url, String> {
+fn loopback_endpoint(base_url: &str, path: &str) -> Result<String, String> {
     let u = url::Url::parse(base_url.trim())
         .map_err(|_| "Invalid local model server URL".to_owned())?;
     if u.scheme() != "http" || !u.host_str().is_some_and(is_loopback_host) || u.port().is_none() {
         return Err("Refused non-loopback local inference target".into());
     }
-    Ok(u)
+    Ok(format!("{}{path}", u.as_str().trim_end_matches('/')))
 }
 
 pub async fn probe_loopback_models(base_url: &str) -> Result<Vec<String>, String> {
-    let base = validate_loopback_base_url(base_url)?;
-    let url = format!("{}/v1/models", base.as_str().trim_end_matches('/'));
+    let url = loopback_endpoint(base_url, "/v1/models")?;
     let client = build_strict_loopback_client(Some(Duration::from_secs(2)), Duration::from_secs(4))
         .map_err(|e| format!("Loopback client error: {e}"))?;
     let resp = client
@@ -394,11 +351,7 @@ pub async fn complete_local_inference<F>(
 where
     F: FnMut(String, Option<Value>) -> Result<(), String>,
 {
-    let base = validate_loopback_base_url(base_url)?;
-    let url = format!(
-        "{}/v1/chat/completions",
-        base.as_str().trim_end_matches('/')
-    );
+    let url = loopback_endpoint(base_url, "/v1/chat/completions")?;
     let client =
         build_strict_loopback_client(Some(Duration::from_secs(5)), Duration::from_secs(300))
             .map_err(|e| format!("Local inference client init failed: {e}"))?;
@@ -508,22 +461,16 @@ pub async fn try_ask_antseed_buyer(
     prompt: &str,
     timeout: Duration,
 ) -> AntseedTryAskOutcome {
-    let clean_prompt = prompt.trim();
+    let fail = |detail: &str| AntseedTryAskOutcome::Failed { detail: detail.into() };
+    let (clean_prompt, clean_model) = (prompt.trim(), model.trim());
     if clean_prompt.is_empty() {
-        return AntseedTryAskOutcome::Failed {
-            detail: "Enter a prompt before sending.".into(),
-        };
+        return fail("Enter a prompt before sending.");
     }
-    let clean_model = model.trim();
     if clean_model.is_empty() {
-        return AntseedTryAskOutcome::Failed {
-            detail: "Select an offer or enter a model ID before testing.".into(),
-        };
+        return fail("Select an offer or enter a model ID before testing.");
     }
     let Ok(client) = build_strict_loopback_client(Some(Duration::from_secs(3)), timeout) else {
-        return AntseedTryAskOutcome::Failed {
-            detail: "Could not initialize loopback buyer client.".into(),
-        };
+        return fail("Could not initialize loopback buyer client.");
     };
     let url = format!("{ANTSEED_BUYER_LOOPBACK_ROOT}/v1/chat/completions");
     let body = json!({
@@ -532,18 +479,13 @@ pub async fn try_ask_antseed_buyer(
         "stream": false,
         "max_tokens": 512,
     });
-    let resp = match client.post(url).json(&body).send().await {
-        Ok(r) => r,
-        Err(_) => {
-            return AntseedTryAskOutcome::Failed {
-                detail: "Local buyer is unreachable on 127.0.0.1:8377. Start Buyer first.".into(),
-            };
-        }
+    let Ok(resp) = client.post(url).json(&body).send().await else {
+        return fail("Local buyer is unreachable on 127.0.0.1:8377. Start Buyer first.");
     };
     let status = resp.status().as_u16();
     let bytes = match read_bounded_body(resp, MAX_TRY_ASK_RESPONSE_BYTES).await {
         Ok(b) => b,
-        Err(e) => return AntseedTryAskOutcome::Failed { detail: e },
+        Err(detail) => return AntseedTryAskOutcome::Failed { detail },
     };
     let parsed = serde_json::from_slice::<Value>(&bytes).ok();
     let err_msg = parsed
@@ -561,89 +503,11 @@ pub async fn try_ask_antseed_buyer(
         });
 
     if !(200..300).contains(&status) {
-        if matches!(status, 500 | 502 | 503) {
-            if let Some((pinned, installed)) = parse_verifier_mismatch_error(&err_msg) {
-                let detail = match &installed {
-                    Some(inst) => format!(
-                        "Verifier version conflict: {inst} installed, {pinned} required by @antseed/cli."
-                    ),
-                    None => format!(
-                        "Pinned verifier @antseed/antseed-verifier@{pinned} is not prepared yet."
-                    ),
-                };
-                return AntseedTryAskOutcome::VerifierMismatch {
-                    pinned: Some(pinned),
-                    installed,
-                    detail,
-                };
-            }
-            if err_msg.contains("@antseed/antseed-verifier") && err_msg.contains("version-locked") {
-                return AntseedTryAskOutcome::VerifierMismatch {
-                    pinned: None,
-                    installed: None,
-                    detail: "Pinned verifier version conflict. Prepare the pinned verifier and restart buyer.".into(),
-                };
-            }
-            if err_msg.contains("failed required verification") {
-                return AntseedTryAskOutcome::VerificationFailed {
-                    detail:
-                        "Antseed couldn’t verify the selected seller. Pick another verified offer."
-                            .into(),
-                };
-            }
-        }
-        let low = err_msg.to_ascii_lowercase();
-        if status == 402 {
-            let detail = if low.contains("spend_limit_reached") {
-                "Gateway spend limit reached. Top-ups only add credits and never raise spend limits."
-            } else {
-                "Base USDC buyer deposit is empty or too low. Top up via x402, Base USDC QR, or Card below."
-            };
-            return AntseedTryAskOutcome::DepositRequired {
-                detail: detail.into(),
-            };
-        }
-        if status == 429 && low.contains("free_tier_exhausted") {
-            return AntseedTryAskOutcome::Failed {
-                detail: "Free Antseed seller rate limit reached. Try another free model or add funds.".into(),
-            };
-        }
-        if status == 400
-            && (low.contains("context_length")
-                || low.contains("context length")
-                || low.contains("maximum context"))
-        {
-            return AntseedTryAskOutcome::Failed {
-                detail: "Prompt exceeds the selected model’s context window. \
-                         Shorten or compact the prompt."
-                    .into(),
-            };
-        }
-        if status == 404 {
-            return AntseedTryAskOutcome::Failed {
-                detail: "No connected Antseed peer currently serves that model.".into(),
-            };
-        }
-        if low.contains("maxstreambufferbytes")
-            || (low.contains("buffer") && (low.contains("limit") || low.contains("exceeded")))
-        {
-            return AntseedTryAskOutcome::Failed {
-                detail: "Streamed answer hit Antseed’s safety buffer limit.".into(),
-            };
-        }
-        return AntseedTryAskOutcome::Failed {
-            detail: if err_msg.is_empty() {
-                format!("Buyer returned HTTP {status}.")
-            } else {
-                format!("Buyer HTTP {status}: {err_msg}")
-            },
-        };
+        return classify_buyer_error(status, &err_msg);
     }
 
     let Some(val) = parsed else {
-        return AntseedTryAskOutcome::Failed {
-            detail: "Unreadable JSON response from local buyer.".into(),
-        };
+        return fail("Unreadable JSON response from local buyer.");
     };
     let content = val
         .pointer("/choices/0/message/content")
@@ -664,6 +528,73 @@ pub async fn try_ask_antseed_buyer(
         model: returned_model,
         prompt_tokens: counts.prompt,
         completion_tokens: counts.completion,
+    }
+}
+
+fn classify_buyer_error(status: u16, err_msg: &str) -> AntseedTryAskOutcome {
+    let fail = |detail: &str| AntseedTryAskOutcome::Failed { detail: detail.into() };
+    if matches!(status, 500 | 502 | 503) {
+        if let Some((pinned, installed)) = parse_verifier_mismatch_error(err_msg) {
+            let detail = match &installed {
+                Some(inst) => format!(
+                    "Verifier version conflict: {inst} installed, {pinned} required by @antseed/cli."
+                ),
+                None => format!(
+                    "Pinned verifier @antseed/antseed-verifier@{pinned} is not prepared yet."
+                ),
+            };
+            return AntseedTryAskOutcome::VerifierMismatch {
+                pinned: Some(pinned),
+                installed,
+                detail,
+            };
+        }
+        if err_msg.contains("@antseed/antseed-verifier") && err_msg.contains("version-locked") {
+            return AntseedTryAskOutcome::VerifierMismatch {
+                pinned: None,
+                installed: None,
+                detail: "Pinned verifier version conflict. Prepare the pinned verifier and restart buyer.".into(),
+            };
+        }
+        if err_msg.contains("failed required verification") {
+            return AntseedTryAskOutcome::VerificationFailed {
+                detail: "Antseed couldn’t verify the selected seller. Pick another verified offer.".into(),
+            };
+        }
+    }
+    let low = err_msg.to_ascii_lowercase();
+    if status == 402 {
+        let detail = if low.contains("spend_limit_reached") {
+            "Gateway spend limit reached. Top-ups only add credits and never raise spend limits."
+        } else {
+            "Base USDC buyer deposit is empty or too low. Top up via x402, Base USDC QR, or Card below."
+        };
+        return AntseedTryAskOutcome::DepositRequired { detail: detail.into() };
+    }
+    if status == 429 && low.contains("free_tier_exhausted") {
+        return fail("Free Antseed seller rate limit reached. Try another free model or add funds.");
+    }
+    if status == 400
+        && ["context_length", "context length", "maximum context"]
+            .iter()
+            .any(|k| low.contains(k))
+    {
+        return fail("Prompt exceeds the selected model’s context window. Shorten or compact the prompt.");
+    }
+    if status == 404 {
+        return fail("No connected Antseed peer currently serves that model.");
+    }
+    if low.contains("maxstreambufferbytes")
+        || (low.contains("buffer") && (low.contains("limit") || low.contains("exceeded")))
+    {
+        return fail("Streamed answer hit Antseed’s safety buffer limit.");
+    }
+    AntseedTryAskOutcome::Failed {
+        detail: if err_msg.is_empty() {
+            format!("Buyer returned HTTP {status}.")
+        } else {
+            format!("Buyer HTTP {status}: {err_msg}")
+        },
     }
 }
 

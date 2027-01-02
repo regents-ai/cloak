@@ -595,7 +595,7 @@ impl ColonyPlan {
             .then(|| "Local model name must not contain spaces, commas, or equals signs.".into())
     }
 
-    fn pool_plan_problem(&self) -> Option<String> {
+    pub fn pool_plan_problem(&self) -> Option<String> {
         self.pool_problem()
             .or_else(|| self.service_problem())
             .or_else(|| self.pin_problem())
@@ -667,21 +667,15 @@ fn parse_static_shell_assignment(line: &str) -> Option<(String, String)> {
         return None;
     }
     let rhs = rhs_raw.trim_start();
-    let val = if let Some(after) = rhs.strip_prefix('\'') {
-        let end = after.find('\'')?;
-        let trailing = after[end + 1..].trim_start();
-        if !trailing.is_empty() && !trailing.starts_with('#') {
-            return None;
-        }
-        after[..end].to_owned()
-    } else if let Some(after) = rhs.strip_prefix('"') {
-        let end = after.find('"')?;
+    let val = if let Some(q) = rhs.chars().next().filter(|&c| c == '\'' || c == '"') {
+        let after = &rhs[1..];
+        let end = after.find(q)?;
         let trailing = after[end + 1..].trim_start();
         if !trailing.is_empty() && !trailing.starts_with('#') {
             return None;
         }
         let inner = &after[..end];
-        if inner.contains('\\') {
+        if q == '"' && inner.contains('\\') {
             return None;
         }
         inner.to_owned()
@@ -1199,18 +1193,18 @@ pub fn colony_worker_key_path(data_dir: &Path) -> PathBuf {
     data_dir.join("antseed").join(COLONY_WORKER_FILE)
 }
 
+fn key_err(msg: impl Into<String>) -> ColonyE2eError {
+    ColonyE2eError::KeyError(msg.into())
+}
+
 fn check_worker_key_paths(data_dir: &Path) -> Result<PathBuf, ColonyE2eError> {
     let path = colony_worker_key_path(data_dir);
     reject_symlink_path(&path)
-        .map_err(|e| ColonyE2eError::KeyError(format!("Invalid Colony worker key path: {e}")))?;
+        .map_err(|e| key_err(format!("Invalid Colony worker key path: {e}")))?;
     match std::fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        _ => {
-            return Err(ColonyE2eError::KeyError(
-                "Cannot read Colony worker key file.".into(),
-            ));
-        }
+        _ => return Err(key_err("Cannot read Colony worker key file.")),
     }
     Ok(path)
 }
@@ -1219,7 +1213,7 @@ fn build_worker_blob(eth_private_key_hex: String) -> Result<SealedWorkerKeyBlob,
     let enc_scalar = p256_ecdh::generate_scalar();
     let att_doc =
         EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
-            .map_err(|_| ColonyE2eError::KeyError("P-256 attestation keygen failed".into()))?;
+            .map_err(|_| key_err("P-256 attestation keygen failed"))?;
     Ok(SealedWorkerKeyBlob {
         schema_version: 1,
         eth_private_key_hex,
@@ -1230,9 +1224,9 @@ fn build_worker_blob(eth_private_key_hex: String) -> Result<SealedWorkerKeyBlob,
 
 /// Side-effect-free check for an existing sealed Colony worker key file.
 pub fn colony_worker_key_exists(data_dir: &Path) -> Result<bool, ColonyE2eError> {
-    let path = check_worker_key_paths(data_dir)?;
-    path.try_exists()
-        .map_err(|e| ColonyE2eError::KeyError(format!("Cannot inspect Colony worker key: {e}")))
+    check_worker_key_paths(data_dir)?
+        .try_exists()
+        .map_err(|e| key_err(format!("Cannot inspect Colony worker key: {e}")))
 }
 
 /// Exports `<data_dir>/antseed/colony-worker.sealed` as a `.cloakvault`
@@ -1244,7 +1238,7 @@ pub fn export_colony_worker_entry_in(
         return Ok(None);
     };
     let (clean, address) = normalize_secp256k1_key_hex(keys.eth_private_key_hex())
-        .map_err(|m| ColonyE2eError::KeyError(format!("corrupt eth worker key: {m}")))?;
+        .map_err(|m| key_err(format!("corrupt eth worker key: {m}")))?;
     Ok(Some(VaultEntry {
         kind: VaultSigner::AntseedColony,
         address,
@@ -1259,8 +1253,8 @@ pub(crate) fn verify_payout_address(data_dir: &Path, address: &str) -> Result<()
     if let Some(previous) = ledger.settlement.worker_address
         && !previous.eq_ignore_ascii_case(address)
     {
-        return Err(ColonyE2eError::KeyError(
-            "Choose the backup for your earlier Colony payout address.".into(),
+        return Err(key_err(
+            "Choose the backup for your earlier Colony payout address.",
         ));
     }
     Ok(())
@@ -1276,16 +1270,12 @@ pub fn import_colony_worker_entry_in(
     if entry.kind != VaultSigner::AntseedColony
         || !VaultSigner::AntseedColony.accepts_chain_id(entry.chain_id)
     {
-        return Err(ColonyE2eError::KeyError(
-            "Vault entry is not an Antseed Colony worker key.".into(),
-        ));
+        return Err(key_err("Vault entry is not an Antseed Colony worker key."));
     }
     let (clean, derived) = normalize_secp256k1_key_hex(&entry.private_key_hex)
-        .map_err(|m| ColonyE2eError::KeyError(format!("Invalid Colony worker key: {m}")))?;
+        .map_err(|m| key_err(format!("Invalid Colony worker key: {m}")))?;
     if !derived.eq_ignore_ascii_case(&entry.address) {
-        return Err(ColonyE2eError::KeyError(
-            "Colony worker key does not match its address.".into(),
-        ));
+        return Err(key_err("Colony worker key does not match its address."));
     }
     let path = check_worker_key_paths(data_dir)?;
     with_file_lock::<Result<bool, ColonyE2eError>, std::io::Error>(&path, || {
@@ -1294,62 +1284,51 @@ pub fn import_colony_worker_entry_in(
                 if existing.address.eq_ignore_ascii_case(&derived) {
                     return Ok(false);
                 }
-                return Err(ColonyE2eError::KeyError(
-                    "A different Colony worker key already exists; refusing to overwrite.".into(),
+                return Err(key_err(
+                    "A different Colony worker key already exists; refusing to overwrite.",
                 ));
             }
             verify_payout_address(data_dir, &derived)?;
             let blob = build_worker_blob(format!("0x{}", clean.as_str()))?;
-            let store = SecretStore::new(data_dir);
-            store
+            SecretStore::new(data_dir)
                 .save_sealed_json(&path, &blob, WORKER_KEYS_ENTROPY)
-                .map_err(|e| {
-                    ColonyE2eError::KeyError(format!("Could not seal Colony worker key: {e}"))
-                })?;
+                .map_err(|e| key_err(format!("Could not seal Colony worker key: {e}")))?;
             if !ColonyWorkerKeys::load_existing(data_dir)?
                 .is_some_and(|key| key.address.eq_ignore_ascii_case(&derived))
             {
-                return Err(ColonyE2eError::KeyError(
-                    "Derived Colony worker address mismatch.".into(),
-                ));
+                return Err(key_err("Derived Colony worker address mismatch."));
             }
             Ok(true)
         })())
     })
-    .map_err(|e| ColonyE2eError::KeyError(format!("Could not lock Colony worker key: {e}")))?
+    .map_err(|e| key_err(format!("Could not lock Colony worker key: {e}")))?
 }
 
 impl ColonyWorkerKeys {
     /// Loads existing worker keys from `<data_dir>/antseed/colony-worker.sealed` without
     /// creating directories, lock files, or new keys when absent.
     pub fn load_existing(data_dir: &Path) -> Result<Option<Self>, ColonyE2eError> {
-        let path = check_worker_key_paths(data_dir)?;
-        if !path.try_exists().map_err(|e| {
-            ColonyE2eError::KeyError(format!("Cannot inspect Colony worker key: {e}"))
-        })? {
+        if !colony_worker_key_exists(data_dir)? {
             return Ok(None);
         }
-        let store = SecretStore::new(data_dir);
-        let Some(blob) = store
+        let path = colony_worker_key_path(data_dir);
+        let Some(blob) = SecretStore::new(data_dir)
             .load_sealed_json::<SealedWorkerKeyBlob>(&path, WORKER_KEYS_ENTROPY)
             .map_err(|e| {
-                ColonyE2eError::KeyError(format!(
+                key_err(format!(
                     "Stored Colony worker key is locked or unreadable (left intact): {e}"
                 ))
             })?
         else {
-            return Err(ColonyE2eError::KeyError(
-                "The saved worker key could not be read.".into(),
-            ));
+            return Err(key_err("The saved worker key could not be read."));
         };
         Self::from_blob(blob).map(Some)
     }
 
     fn from_blob(blob: SealedWorkerKeyBlob) -> Result<Self, ColonyE2eError> {
-        let key_err = |msg: &str| ColonyE2eError::KeyError(msg.into());
         let eth_priv = Zeroizing::new(blob.eth_private_key_hex);
         let address = colony_crypto::address_from_private_key(&eth_priv)
-            .map_err(|e| ColonyE2eError::KeyError(format!("corrupt eth worker key: {e}")))?;
+            .map_err(|e| key_err(format!("corrupt eth worker key: {e}")))?;
         let enc_raw = Zeroizing::new(
             hex::decode(blob.enc_private_key_hex.trim())
                 .map_err(|_| key_err("corrupt P-256 encryption key hex"))?,

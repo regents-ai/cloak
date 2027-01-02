@@ -470,7 +470,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_gtrig = sub.add_parser("trigger-gpui-3os", help="Dispatch 3-OS Desktop GPUI qualification & packaging workflow")
     p_gtrig.add_argument("--repo", default=DEFAULT_REPO)
-    p_gtrig.add_argument("--ref", default="feat/gpui-unified")
+    p_gtrig.add_argument("--ref", default="beta")
     p_gtrig.add_argument("--dry-run", action="store_true")
     p_gtrig.set_defaults(func=cmd_trigger_gpui_3os)
 

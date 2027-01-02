@@ -115,12 +115,16 @@ pub struct PayoutAuthSignResult {
     pub payload: PayoutAuthPayload,
 }
 
-fn decode_hex_vec(raw: &str, label: &str) -> Result<Vec<u8>, ColonyCryptoError> {
-    decode_hex_bytes(raw).map_err(|_| ColonyCryptoError::InvalidInput(format!("invalid {label} hex")))
-}
-
 fn decode_fixed<const N: usize>(raw: &str, label: &str) -> Result<[u8; N], ColonyCryptoError> {
     decode_hex_fixed(raw, label).map_err(ColonyCryptoError::InvalidInput)
+}
+
+fn keccak_words(words: &[[u8; 32]]) -> [u8; 32] {
+    let mut buf = Vec::with_capacity(words.len() * 32);
+    for w in words {
+        buf.extend_from_slice(w);
+    }
+    keccak256(&buf)
 }
 
 fn parse_signing_key(private_key_hex: &str) -> Result<SigningKey, ColonyCryptoError> {
@@ -237,25 +241,25 @@ pub fn address_from_private_key(private_key_hex: &str) -> Result<String, ColonyC
     Ok(lowercase_address(sk.verifying_key()))
 }
 
+fn personal_sign_bytes(private_key_hex: &str, payload: &[u8]) -> Result<String, ColonyCryptoError> {
+    let sk = parse_signing_key(private_key_hex)?;
+    let sig = sign_digest_rsv(&sk, &personal_message_digest(payload))?;
+    Ok(encode_hex_0x(&sig))
+}
+
 pub fn personal_sign_utf8(
     private_key_hex: &str,
     message: &str,
 ) -> Result<String, ColonyCryptoError> {
-    let sk = parse_signing_key(private_key_hex)?;
-    let digest = personal_message_digest(message.as_bytes());
-    let sig = sign_digest_rsv(&sk, &digest)?;
-    Ok(format!("0x{}", hex::encode(sig)))
+    personal_sign_bytes(private_key_hex, message.as_bytes())
 }
 
 pub fn personal_sign_digest_hex(
     private_key_hex: &str,
     digest_hex: &str,
 ) -> Result<String, ColonyCryptoError> {
-    let sk = parse_signing_key(private_key_hex)?;
     let raw_digest = decode_fixed::<32>(digest_hex, "digest")?;
-    let digest = personal_message_digest(&raw_digest);
-    let sig = sign_digest_rsv(&sk, &digest)?;
-    Ok(format!("0x{}", hex::encode(sig)))
+    personal_sign_bytes(private_key_hex, &raw_digest)
 }
 
 pub fn keccak256_hex(data: &[u8]) -> String {
@@ -364,32 +368,23 @@ pub fn spending_auth_digest(
     chain_id: u64,
     channels_address: &[u8; 20],
 ) -> [u8; 32] {
-    let domain_type = keccak256(
-        b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)",
-    );
-    let name_hash = keccak256(b"AntseedChannels");
-    let version_hash = keccak256(b"1");
-    let auth_type =
-        keccak256(b"SpendingAuth(bytes32 channelId,uint256 cumulativeAmount,bytes32 metadataHash)");
-
-    let mut domain_buf = Vec::with_capacity(5 * 32);
-    domain_buf.extend_from_slice(&domain_type);
-    domain_buf.extend_from_slice(&name_hash);
-    domain_buf.extend_from_slice(&version_hash);
-    domain_buf.extend_from_slice(&abi_word_u64(chain_id));
-    domain_buf.extend_from_slice(&abi_word_address(channels_address));
-    let domain_sep = keccak256(&domain_buf);
-
-    let mut auth_buf = Vec::with_capacity(4 * 32);
-    auth_buf.extend_from_slice(&auth_type);
-    auth_buf.extend_from_slice(channel);
-    auth_buf.extend_from_slice(cumulative_amount);
-    auth_buf.extend_from_slice(&keccak256(metadata));
-    let struct_hash = keccak256(&auth_buf);
-
+    let domain_sep = keccak_words(&[
+        keccak256(
+            b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)",
+        ),
+        keccak256(b"AntseedChannels"),
+        keccak256(b"1"),
+        abi_word_u64(chain_id),
+        abi_word_address(channels_address),
+    ]);
+    let struct_hash = keccak_words(&[
+        keccak256(b"SpendingAuth(bytes32 channelId,uint256 cumulativeAmount,bytes32 metadataHash)"),
+        *channel,
+        *cumulative_amount,
+        keccak256(metadata),
+    ]);
     let mut preimage = [0u8; 66];
-    preimage[0] = 0x19;
-    preimage[1] = 0x01;
+    preimage[..2].copy_from_slice(&[0x19, 0x01]);
     preimage[2..34].copy_from_slice(&domain_sep);
     preimage[34..66].copy_from_slice(&struct_hash);
     keccak256(&preimage)
@@ -409,7 +404,8 @@ pub fn verify_spending_auth(
     let worker_addr = decode_fixed::<20>(&req.worker, "worker")?;
     let cumulative_word = parse_uint256_decimal(&req.cumulative_amount)
         .ok_or_else(|| ColonyCryptoError::InvalidInput("invalid cumulativeAmount".into()))?;
-    let metadata = decode_hex_vec(&req.metadata_hex, "metadata")?;
+    let metadata = decode_hex_bytes(&req.metadata_hex)
+        .map_err(|_| ColonyCryptoError::InvalidInput("invalid metadata hex".into()))?;
 
     let digest = spending_auth_digest(
         &channel,
@@ -464,16 +460,15 @@ pub fn payout_authorization_digest(
     nonce: u64,
     deadline: u64,
 ) -> [u8; 32] {
-    let type_hash = keccak256(b"antseed-worker-payout/v1");
-    let mut buf = Vec::with_capacity(7 * 32);
-    buf.extend_from_slice(&type_hash);
-    buf.extend_from_slice(&abi_word_u64(chain_id));
-    buf.extend_from_slice(&abi_word_address(pool));
-    buf.extend_from_slice(&abi_word_address(worker));
-    buf.extend_from_slice(&abi_word_address(payout));
-    buf.extend_from_slice(&abi_word_u64(nonce));
-    buf.extend_from_slice(&abi_word_u64(deadline));
-    keccak256(&buf)
+    keccak_words(&[
+        keccak256(b"antseed-worker-payout/v1"),
+        abi_word_u64(chain_id),
+        abi_word_address(pool),
+        abi_word_address(worker),
+        abi_word_address(payout),
+        abi_word_u64(nonce),
+        abi_word_u64(deadline),
+    ])
 }
 
 /// Signs an `antseed-worker-payout/v1` authorization and returns its `antseed-link:` code.
