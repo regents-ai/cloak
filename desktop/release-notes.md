@@ -1,5 +1,5 @@
-Cloak 0.12.0-beta.8 for Mac · Build 2729
+Cloak 0.12.0-beta.9 for Mac · Build 2779
 
-- Download TinyASR for offline dictation in four languages. Keep typing after your last word in Quill.
-- New app connections keep tool results local by default. Choose Text replies only in Agent Firewall to block tool calls.
-- Updates started on beta 8 reopen your selected profile.
+- Say “Wait” to interrupt a local Quill reply, then ask a follow-up.
+- Ask Quill which tools it can use or give Nanocode a task in your open project.
+- In Quill → Agents, use Live Screen to press named buttons in one window on macOS 26 or later.

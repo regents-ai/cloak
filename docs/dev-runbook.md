@@ -2,10 +2,14 @@
 
 ## Mac desktop beta
 
-For `0.12.0-beta.8`, run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.8` at the repository root.
+For `0.12.0-beta.9`, run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.9` at the repository root.
 The desktop build reads [its own release notes](../desktop/release-notes.md). The older Mac build reads `app/release-notes.md`.
 
 **Mac update walkthrough**
+
+For beta 8 (2729) to beta 9 (2779), use the signed beta 8 app and its own restart path.
+Pass an explicit disposable profile. Verify that the new process opens it and that its data and settings match.
+Do not substitute a launcher or start the new binary by hand to claim an automatic restart.
 
 The **starting build** controls the restart. Mac beta 6 (2705) and beta 7 (2718) use Launch Services,
 which can start the replacement outside the test sandbox and drop the temporary home and profile arguments.
