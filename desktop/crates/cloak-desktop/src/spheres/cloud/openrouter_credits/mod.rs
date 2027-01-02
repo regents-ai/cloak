@@ -138,8 +138,8 @@ fn quote_remaining_label(quote: &OpenRouterCreditQuote) -> String {
     }
 }
 
-fn phase_pill(phase: OpenRouterPurchasePhase, cx: &App) -> AnyElement {
-    let tone = match phase {
+fn phase_tone(phase: OpenRouterPurchasePhase) -> NoticeTone {
+    match phase {
         OpenRouterPurchasePhase::Credited => NoticeTone::LiveGreen,
         OpenRouterPurchasePhase::Failed => NoticeTone::ErrorRed,
         OpenRouterPurchasePhase::PossiblySent | OpenRouterPurchasePhase::NeedsSupport => {
@@ -148,8 +148,11 @@ fn phase_pill(phase: OpenRouterPurchasePhase, cx: &App) -> AnyElement {
         OpenRouterPurchasePhase::Reserved
         | OpenRouterPurchasePhase::AwaitingPayment
         | OpenRouterPurchasePhase::Processing => NoticeTone::InfoBlue,
-    };
-    StatusPill::label(phase.label(), tone, cx).into_any_element()
+    }
+}
+
+fn phase_pill(phase: OpenRouterPurchasePhase, cx: &App) -> AnyElement {
+    StatusPill::label(phase.label(), phase_tone(phase), cx).into_any_element()
 }
 
 fn support_summary_text(rec: &OpenRouterPurchaseRecord) -> String {
@@ -240,6 +243,33 @@ impl WorkspaceWindow {
         }
     }
 
+    fn spawn_openrouter_rx<T: Send + 'static>(
+        &self,
+        rx: smol::channel::Receiver<Result<T, String>>,
+        (op_gen, stamp_guard, cancel): (u64, Option<CloudPostureStamp>, &'static str),
+        clear_busy: impl FnOnce(&mut OpenRouterCreditsUi) + 'static,
+        apply: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = rx.recv().await.unwrap_or_else(|_| Err(cancel.into()));
+            let _ = this.update(cx, |w, cx| {
+                clear_busy(&mut w.openrouter_credits_ui);
+                let stale = w.openrouter_credits_ui.op_gen != op_gen
+                    || match stamp_guard {
+                        Some(stamp) => w.live_cloud_stamp(cx) != Some(stamp),
+                        None => w.session.read(cx).locked,
+                    };
+                if !stale {
+                    apply(w, res, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn save_openrouter_management_key(&mut self, raw: Option<SecretBuf>, cx: &mut Context<Self>) {
         if self.openrouter_credits_ui.mgmt_key_busy || self.session.read(cx).locked {
             return;
@@ -251,166 +281,168 @@ impl WorkspaceWindow {
         self.openrouter_credits_ui.mgmt_key_busy = true;
         self.openrouter_credits_ui.status_note = None;
         let rx = self.service.openrouter_set_management_key_async(raw);
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let res = rx
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Management key update cancelled.".into()));
-            let _ = this.update(cx, |w, cx| {
-                w.openrouter_credits_ui.mgmt_key_busy = false;
-                if w.openrouter_credits_ui.op_gen != op_gen || w.session.read(cx).locked {
-                    cx.notify();
-                    return;
+        self.spawn_openrouter_rx(
+            rx,
+            (op_gen, None, "Management key update cancelled."),
+            |ui| ui.mgmt_key_busy = false,
+            move |w, res, cx| match res {
+                Ok(Some(hint)) => {
+                    w.openrouter_credits_ui.mgmt_key_input = None;
+                    w.openrouter_credits_ui.status_note = Some((
+                        NoticeTone::LiveGreen,
+                        format!(
+                            "Saved OpenRouter Management Key ({hint}) to encrypted SecretStore."
+                        ),
+                        stamp,
+                    ));
+                    w.trigger_cloud_vault_scan(false, cx);
                 }
-                match res {
-                    Ok(Some(hint)) => {
-                        w.openrouter_credits_ui.mgmt_key_input = None;
-                        w.openrouter_credits_ui.status_note = Some((
-                            NoticeTone::LiveGreen,
-                            format!(
-                                "Saved OpenRouter Management Key ({hint}) to encrypted SecretStore."
-                            ),
-                            stamp,
-                        ));
-                        w.trigger_cloud_vault_scan(false, cx);
+                Ok(None) => {
+                    w.openrouter_credits_ui.mgmt_key_input = None;
+                    w.openrouter_credits_ui.active_quote = None;
+                    w.openrouter_credits_ui.status_note = Some((
+                        NoticeTone::Neutral,
+                        "Removed OpenRouter Management Key from SecretStore.".into(),
+                        stamp,
+                    ));
+                    w.trigger_cloud_vault_scan(false, cx);
+                }
+                Err(err) => {
+                    w.openrouter_credits_ui.status_note = Some((NoticeTone::ErrorRed, err, stamp));
+                }
+            },
+            cx,
+        );
+    }
+
+    fn openrouter_net_ready(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(CloudPostureStamp, bool, u64)> {
+        let stamp = self.live_cloud_stamp(cx)?;
+        if let Some(blocked) = self.openrouter_net_blocked(stamp, cx) {
+            self.openrouter_credits_ui.status_note =
+                Some((NoticeTone::SecurityOrange, blocked.into(), stamp));
+            cx.notify();
+            return None;
+        }
+        Some((
+            stamp,
+            self.openrouter_via_tor(stamp, cx),
+            self.openrouter_credits_ui.op_gen,
+        ))
+    }
+
+    fn apply_openrouter_purchase_result(
+        &mut self,
+        res: Result<OpenRouterPurchaseRecord, String>,
+        stamp: CloudPostureStamp,
+        clear_quote: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match res {
+            Ok(rec) => {
+                if clear_quote {
+                    self.openrouter_credits_ui.active_quote = None;
+                }
+                self.openrouter_credits_ui.status_note =
+                    Some((phase_tone(rec.phase), rec.status_message, stamp));
+                if rec.phase.is_pollable() {
+                    self.schedule_openrouter_auto_poll(rec.id, stamp, cx);
+                } else {
+                    if !clear_quote {
+                        self.openrouter_credits_ui.auto_poll_task = None;
                     }
-                    Ok(None) => {
-                        w.openrouter_credits_ui.mgmt_key_input = None;
-                        w.openrouter_credits_ui.active_quote = None;
-                        w.openrouter_credits_ui.status_note = Some((
-                            NoticeTone::Neutral,
-                            "Removed OpenRouter Management Key from SecretStore.".into(),
-                            stamp,
-                        ));
-                        w.trigger_cloud_vault_scan(false, cx);
-                    }
-                    Err(err) => {
-                        w.openrouter_credits_ui.status_note =
-                            Some((NoticeTone::ErrorRed, err, stamp));
+                    if rec.phase == OpenRouterPurchasePhase::Credited {
+                        self.refresh_openrouter_credits_balances(cx);
                     }
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            }
+            Err(err) => {
+                self.openrouter_credits_ui.status_note = Some((NoticeTone::ErrorRed, err, stamp));
+            }
+        }
     }
 
     fn refresh_openrouter_credits_balances(&mut self, cx: &mut Context<Self>) {
         if self.openrouter_credits_ui.balances_busy {
             return;
         }
-        let Some(stamp) = self.live_cloud_stamp(cx) else {
+        let Some((stamp, via_tor, op_gen)) = self.openrouter_net_ready(cx) else {
             return;
         };
-        if let Some(blocked) = self.openrouter_net_blocked(stamp, cx) {
-            self.openrouter_credits_ui.status_note =
-                Some((NoticeTone::SecurityOrange, blocked.into(), stamp));
-            return cx.notify();
-        }
-        let via_tor = self.openrouter_via_tor(stamp, cx);
-        let op_gen = self.openrouter_credits_ui.op_gen;
         self.openrouter_credits_ui.balances_busy = true;
         let rx = self.service.openrouter_refresh_balances_async(via_tor);
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let res = rx
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Balance check cancelled.".into()));
-            let _ = this.update(cx, |w, cx| {
-                w.openrouter_credits_ui.balances_busy = false;
-                if w.openrouter_credits_ui.op_gen != op_gen || w.live_cloud_stamp(cx) != Some(stamp)
-                {
-                    cx.notify();
-                    return;
-                }
-                match res {
-                    Ok(live) => {
-                        let note_err = live
-                            .tempo
-                            .as_ref()
-                            .and_then(|t| t.rpc_error.clone())
-                            .or_else(|| live.account_credits_error.clone());
-                        w.openrouter_credits_ui.balances = Some((live, stamp));
-                        if let Some(err) = note_err {
-                            w.openrouter_credits_ui.status_note =
-                                Some((NoticeTone::SecurityOrange, err, stamp));
-                        }
-                    }
-                    Err(err) => {
+        self.spawn_openrouter_rx(
+            rx,
+            (op_gen, Some(stamp), "Balance check cancelled."),
+            |ui| ui.balances_busy = false,
+            move |w, res, _| match res {
+                Ok(live) => {
+                    let note_err = live
+                        .tempo
+                        .as_ref()
+                        .and_then(|t| t.rpc_error.clone())
+                        .or_else(|| live.account_credits_error.clone());
+                    w.openrouter_credits_ui.balances = Some((live, stamp));
+                    if let Some(err) = note_err {
                         w.openrouter_credits_ui.status_note =
-                            Some((NoticeTone::ErrorRed, err, stamp));
+                            Some((NoticeTone::SecurityOrange, err, stamp));
                     }
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(err) => {
+                    w.openrouter_credits_ui.status_note = Some((NoticeTone::ErrorRed, err, stamp));
+                }
+            },
+            cx,
+        );
     }
 
     fn request_openrouter_quote(&mut self, cx: &mut Context<Self>) {
         if self.openrouter_credits_ui.quote_busy || self.openrouter_credits_ui.pay_busy {
             return;
         }
-        let Some(stamp) = self.live_cloud_stamp(cx) else {
+        let Some((stamp, via_tor, op_gen)) = self.openrouter_net_ready(cx) else {
             return;
         };
-        if let Some(blocked) = self.openrouter_net_blocked(stamp, cx) {
-            self.openrouter_credits_ui.status_note =
-                Some((NoticeTone::SecurityOrange, blocked.into(), stamp));
-            return cx.notify();
-        }
         let amount_raw = self.selected_openrouter_amount_raw(cx);
         if let Err(err) = parse_openrouter_credit_amount(&amount_raw) {
             self.openrouter_credits_ui.status_note = Some((NoticeTone::SecurityOrange, err, stamp));
             return cx.notify();
         }
-        let via_tor = self.openrouter_via_tor(stamp, cx);
-        let op_gen = self.openrouter_credits_ui.op_gen;
         self.openrouter_credits_ui.quote_busy = true;
         self.openrouter_credits_ui.status_note = None;
         let rx = self
             .service
             .openrouter_request_quote_async(amount_raw, via_tor);
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let res = rx
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Quote request cancelled.".into()));
-            let _ = this.update(cx, |w, cx| {
-                w.openrouter_credits_ui.quote_busy = false;
-                if w.openrouter_credits_ui.op_gen != op_gen || w.live_cloud_stamp(cx) != Some(stamp) {
-                    cx.notify();
-                    return;
-                }
-                match res {
-                    Ok(quote) => {
-                        if quote
-                            .offer_for(w.openrouter_credits_ui.selected_token)
-                            .is_none()
-                            && let Some(first) = quote.tempo_offers.first()
-                        {
-                            w.openrouter_credits_ui.selected_token = first.token;
-                        }
-                        w.openrouter_credits_ui.active_quote = Some((quote, stamp));
-                        w.openrouter_credits_ui.status_note = Some((
-                            NoticeTone::InfoBlue,
-                            "Quote ready — no charge has been made. Review the exact total before paying."
-                                .into(),
-                            stamp,
-                        ));
+        self.spawn_openrouter_rx(
+            rx,
+            (op_gen, Some(stamp), "Quote request cancelled."),
+            |ui| ui.quote_busy = false,
+            move |w, res, _| match res {
+                Ok(quote) => {
+                    if quote
+                        .offer_for(w.openrouter_credits_ui.selected_token)
+                        .is_none()
+                        && let Some(first) = quote.tempo_offers.first()
+                    {
+                        w.openrouter_credits_ui.selected_token = first.token;
                     }
-                    Err(err) => {
-                        w.openrouter_credits_ui.status_note =
-                            Some((NoticeTone::ErrorRed, err, stamp));
-                    }
+                    w.openrouter_credits_ui.active_quote = Some((quote, stamp));
+                    w.openrouter_credits_ui.status_note = Some((
+                        NoticeTone::InfoBlue,
+                        "Quote ready — no charge has been made. Review the exact total before paying."
+                            .into(),
+                        stamp,
+                    ));
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(err) => {
+                    w.openrouter_credits_ui.status_note =
+                        Some((NoticeTone::ErrorRed, err, stamp));
+                }
+            },
+            cx,
+        );
     }
 
     fn open_openrouter_pay_confirm_dialog(
@@ -560,109 +592,37 @@ impl WorkspaceWindow {
         let rx =
             self.service
                 .openrouter_execute_purchase_async(quote, token, via_tor, expected_payer);
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let res = rx
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Purchase cancelled.".into()));
-            let _ = this.update(cx, |w, cx| {
-                w.openrouter_credits_ui.pay_busy = false;
-                if w.openrouter_credits_ui.op_gen != op_gen || w.session.read(cx).locked {
-                    cx.notify();
-                    return;
-                }
-                match res {
-                    Ok(rec) => {
-                        w.openrouter_credits_ui.active_quote = None;
-                        let tone = match rec.phase {
-                            OpenRouterPurchasePhase::Credited => NoticeTone::LiveGreen,
-                            OpenRouterPurchasePhase::Failed => NoticeTone::ErrorRed,
-                            OpenRouterPurchasePhase::PossiblySent
-                            | OpenRouterPurchasePhase::NeedsSupport => NoticeTone::SecurityOrange,
-                            _ => NoticeTone::InfoBlue,
-                        };
-                        w.openrouter_credits_ui.status_note =
-                            Some((tone, rec.status_message.clone(), stamp));
-                        if rec.phase.is_pollable() {
-                            w.schedule_openrouter_auto_poll(rec.id, stamp, cx);
-                        } else if rec.phase == OpenRouterPurchasePhase::Credited {
-                            w.refresh_openrouter_credits_balances(cx);
-                        }
-                    }
-                    Err(err) => {
-                        w.openrouter_credits_ui.status_note =
-                            Some((NoticeTone::ErrorRed, err, stamp));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.spawn_openrouter_rx(
+            rx,
+            (op_gen, None, "Purchase cancelled."),
+            |ui| ui.pay_busy = false,
+            move |w, res, cx| w.apply_openrouter_purchase_result(res, stamp, true, cx),
+            cx,
+        );
     }
 
     fn poll_or_recover_openrouter_purchase(&mut self, record_id: Uuid, cx: &mut Context<Self>) {
         if self.openrouter_credits_ui.polling_record_id.is_some() {
             return;
         }
-        let Some(stamp) = self.live_cloud_stamp(cx) else {
+        let Some((stamp, via_tor, op_gen)) = self.openrouter_net_ready(cx) else {
             return;
         };
-        if let Some(blocked) = self.openrouter_net_blocked(stamp, cx) {
-            self.openrouter_credits_ui.status_note =
-                Some((NoticeTone::SecurityOrange, blocked.into(), stamp));
-            return cx.notify();
-        }
-        let via_tor = self.openrouter_via_tor(stamp, cx);
-        let op_gen = self.openrouter_credits_ui.op_gen;
         self.openrouter_credits_ui.polling_record_id = Some(record_id);
         let rx = self
             .service
             .openrouter_poll_or_recover_async(record_id, via_tor);
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let res = rx
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Status check cancelled.".into()));
-            let _ = this.update(cx, |w, cx| {
-                if w.openrouter_credits_ui.polling_record_id == Some(record_id) {
-                    w.openrouter_credits_ui.polling_record_id = None;
+        self.spawn_openrouter_rx(
+            rx,
+            (op_gen, Some(stamp), "Status check cancelled."),
+            move |ui| {
+                if ui.polling_record_id == Some(record_id) {
+                    ui.polling_record_id = None;
                 }
-                if w.openrouter_credits_ui.op_gen != op_gen || w.live_cloud_stamp(cx) != Some(stamp)
-                {
-                    cx.notify();
-                    return;
-                }
-                match res {
-                    Ok(rec) => {
-                        let tone = match rec.phase {
-                            OpenRouterPurchasePhase::Credited => NoticeTone::LiveGreen,
-                            OpenRouterPurchasePhase::Failed => NoticeTone::ErrorRed,
-                            OpenRouterPurchasePhase::PossiblySent
-                            | OpenRouterPurchasePhase::NeedsSupport => NoticeTone::SecurityOrange,
-                            _ => NoticeTone::InfoBlue,
-                        };
-                        w.openrouter_credits_ui.status_note =
-                            Some((tone, rec.status_message.clone(), stamp));
-                        if rec.phase.is_pollable() {
-                            w.schedule_openrouter_auto_poll(rec.id, stamp, cx);
-                        } else {
-                            w.openrouter_credits_ui.auto_poll_task = None;
-                            if rec.phase == OpenRouterPurchasePhase::Credited {
-                                w.refresh_openrouter_credits_balances(cx);
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        w.openrouter_credits_ui.status_note =
-                            Some((NoticeTone::ErrorRed, err, stamp));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+            },
+            move |w, res, cx| w.apply_openrouter_purchase_result(res, stamp, false, cx),
+            cx,
+        );
     }
 
     fn schedule_openrouter_auto_poll(

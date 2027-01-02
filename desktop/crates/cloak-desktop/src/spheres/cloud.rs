@@ -30,6 +30,7 @@ use crate::spheres::settings::cloud_settings_anchor;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::provider_registry::ProviderRegistry;
 use cloak_core::security_profile::SecurityProfile;
+use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
 use cloak_ui_kit::{
     BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, Format, LucideIcon, NoticeTone,
@@ -317,7 +318,7 @@ impl WorkspaceWindow {
 
     pub(crate) fn render_cloud_sphere(
         &self,
-        tor_ready: bool,
+        door: &DoorGatewaySnapshot,
         pane_width: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -383,7 +384,7 @@ impl WorkspaceWindow {
         };
 
         let tabs = visible_cloud_tabs(profile, offline);
-        let privacy_ctx = ui.privacy_context(tor && tor_ready);
+        let privacy_ctx = ui.privacy_context(tor && door.cover_traffic.tor_available);
         let taxonomy = ProviderRegistry::bundled().evaluate_taxonomy(&privacy_ctx);
         let schemas = build_provider_schemas(&privacy_ctx, &taxonomy, &ui);
         let active_notice = ui
@@ -486,7 +487,13 @@ impl WorkspaceWindow {
                 } else if let CloudTab::Provider(key) = ui.active_tab
                     && let Some(schema) = schemas.iter().find(|schema| schema.key == key)
                 {
-                    pane.child(self.render_provider_detail(schema, &taxonomy, stamp, cx))
+                    pane.child(self.render_provider_detail(
+                        schema,
+                        &taxonomy,
+                        stamp,
+                        door.paranoid.zkapi_ready,
+                        cx,
+                    ))
                 } else {
                     pane.child(self.render_cloud_overview(&ui, &schemas, &taxonomy, stamp, cx))
                 })

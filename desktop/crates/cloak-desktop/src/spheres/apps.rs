@@ -24,6 +24,7 @@ use crate::integration_shell::{
 use crate::state::{CloakSphere, ReviewSession};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::storage;
+use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_desktop_service::{DesktopService, DispatchFaultInjector, PresenceEvidence};
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
@@ -674,6 +675,7 @@ impl WorkspaceWindow {
         &self,
         window: &mut Window,
         pane_width: Pixels,
+        door: &DoorGatewaySnapshot,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sess = self.session.read(cx).clone();
@@ -790,7 +792,13 @@ impl WorkspaceWindow {
             } else {
                 match ui.active_tab {
                     AppsSubTab::AppsAndRules => self
-                        .render_apps_rules_tab(&ui, stamp, sess.apps_paused, door_port, window, cx)
+                        .render_apps_rules_tab(
+                            &ui,
+                            door,
+                            (stamp, sess.apps_paused, door_port),
+                            window,
+                            cx,
+                        )
                         .into_any_element(),
                     AppsSubTab::McpHub => self
                         .render_mcp_hub_tab(&ui, stamp, sess.apps_paused, window, cx)

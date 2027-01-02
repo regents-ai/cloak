@@ -52,6 +52,7 @@ use crate::spheres::local::registry::{
 use crate::spheres::local::state::StudioToolTab;
 use crate::state::LocalSubTab;
 use crate::workspace::WorkspaceWindow;
+use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_platform::chrome::{CloakDestination, LocalSubRoute};
 use cloak_preferences::PreferenceStatus;
 use cloak_ui_kit::{
@@ -196,6 +197,7 @@ impl WorkspaceWindow {
         &mut self,
         window: &mut Window,
         pane_width: Pixels,
+        door: &DoorGatewaySnapshot,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.ensure_local_session_policy_observer(cx);
@@ -372,12 +374,9 @@ impl WorkspaceWindow {
                 )
             })
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(self.render_local_active_page(active_page, narrow_320, window, cx)),
+                div().flex_1().min_h_0().min_w_0().overflow_hidden().child(
+                    self.render_local_active_page(active_page, narrow_320, door, window, cx),
+                ),
             )
     }
 
@@ -385,6 +384,7 @@ impl WorkspaceWindow {
         &self,
         page: LocalPage,
         narrow_320: bool,
+        door: &DoorGatewaySnapshot,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -434,7 +434,9 @@ impl WorkspaceWindow {
             LocalPage::Archive => self
                 .render_local_archive_page(window, cx)
                 .into_any_element(),
-            LocalPage::LocalAccess => self.render_local_access_page(cx).into_any_element(),
+            LocalPage::LocalAccess => self
+                .render_local_access_page_impl(door, cx)
+                .into_any_element(),
             LocalPage::Overview => self.render_local_overview_page(cx).into_any_element(),
         }
     }

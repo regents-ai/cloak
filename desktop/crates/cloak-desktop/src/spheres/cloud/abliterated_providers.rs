@@ -12,128 +12,89 @@ const MORPH_API_BASE: &str = "https://api.morphllm.com/v1";
 const MORPH_PUBLIC_MODELS_URL: &str = "https://www.morphllm.com/api/models/json";
 const MAX_PROVIDER_PROBE_BYTES: usize = 2 * 1024 * 1024;
 
-pub(super) async fn probe_lutheos_live(
-    via_tor: bool,
-    tor_proxy: Option<String>,
-    api_key: Option<&str>,
-    via: &str,
-) -> Result<(String, Option<String>), (String, Option<String>)> {
-    let (_tor_resolver, client) = tor_http_client!(
-        via_tor,
-        tor_proxy,
-        "Tor routing is required, but no live managed Tor proxy is available."
-    )
-    .map_err(|e| ("Lutheos HTTP client unavailable".to_owned(), Some(e)))?;
-
-    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
-        let models_url = format!("{LUTHEOS_API_BASE}/models");
-        let req = client
-            .get(&models_url)
-            .header("Accept", "application/json")
-            .header("Authorization", format!("Bearer {key}"));
-        let (code, bytes) = send_bounded_http!(req, MAX_PROVIDER_PROBE_BYTES, "Lutheos models")
-            .map_err(|e| ("Lutheos endpoint unreachable".to_owned(), Some(e)))?;
-        if code == 401 {
-            return Err((
-                "Lutheos rejected your API key (HTTP 401). Check your lrsk-... key at lutheos.com."
-                    .to_owned(),
-                Some(models_url),
-            ));
-        }
-        if !(200..300).contains(&code) {
-            return Err((format!("Lutheos returned HTTP {code}"), Some(models_url)));
-        }
-        let count = count_data_array(&bytes).map_or_else(
-            || format!("HTTP {code}"),
-            |n| Format::plural(n, "model", "models"),
-        );
-        return Ok((
-            format!("Lutheos accepted your key · {count} ({via})"),
-            Some(models_url),
-        ));
-    }
-
-    let req = client
-        .get(LUTHEOS_PUBLIC_MODELS_URL)
-        .header("Accept", "application/json");
-    let (code, bytes) = send_bounded_http!(req, MAX_PROVIDER_PROBE_BYTES, "Lutheos public catalog")
-        .map_err(|e| ("Lutheos catalog unreachable".to_owned(), Some(e)))?;
-    if !(200..300).contains(&code) {
-        return Err((
-            format!("Lutheos catalog returned HTTP {code}"),
-            Some(LUTHEOS_PUBLIC_MODELS_URL.to_owned()),
-        ));
-    }
-    let summary = summarize_lutheos_catalog(&bytes).unwrap_or_else(|| format!("HTTP {code}"));
-    Ok((
-        format!("Lutheos catalog reachable · {summary} ({via})"),
-        Some(format!(
-            "{LUTHEOS_PUBLIC_MODELS_URL} · Add your lrsk-... API key from lutheos.com/sign-in to chat."
-        )),
-    ))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CatalogProbeTarget {
+    Lutheos,
+    Morph,
 }
 
-pub(super) async fn probe_morph_live(
+pub(super) async fn probe_catalog_provider(
+    target: CatalogProbeTarget,
     via_tor: bool,
     tor_proxy: Option<String>,
     api_key: Option<&str>,
     via: &str,
 ) -> Result<(String, Option<String>), (String, Option<String>)> {
+    let (name, base, public_url, auth_err, key_hint, models_lbl, cat_lbl) = match target {
+        CatalogProbeTarget::Lutheos => (
+            "Lutheos",
+            LUTHEOS_API_BASE,
+            LUTHEOS_PUBLIC_MODELS_URL,
+            "Lutheos rejected your API key (HTTP 401). Check your lrsk-... key at lutheos.com.",
+            "Add your lrsk-... API key from lutheos.com/sign-in to chat.",
+            "Lutheos models",
+            "Lutheos public catalog",
+        ),
+        CatalogProbeTarget::Morph => (
+            "Morph",
+            MORPH_API_BASE,
+            MORPH_PUBLIC_MODELS_URL,
+            "Morph rejected your API key (HTTP 401). Check your key at morphllm.com/dashboard.",
+            "Add your Morph API key from morphllm.com/dashboard/api-keys to chat.",
+            "Morph models",
+            "Morph public catalog",
+        ),
+    };
     let (_tor_resolver, client) = tor_http_client!(
         via_tor,
         tor_proxy,
         "Tor routing is required, but no live managed Tor proxy is available."
     )
-    .map_err(|e| ("Morph HTTP client unavailable".to_owned(), Some(e)))?;
+    .map_err(|e| (format!("{name} HTTP client unavailable"), Some(e)))?;
 
     if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
-        let models_url = format!("{MORPH_API_BASE}/models");
+        let models_url = format!("{base}/models");
         let req = client
             .get(&models_url)
             .header("Accept", "application/json")
             .header("Authorization", format!("Bearer {key}"));
-        let (code, bytes) = send_bounded_http!(req, MAX_PROVIDER_PROBE_BYTES, "Morph models")
-            .map_err(|e| ("Morph endpoint unreachable".to_owned(), Some(e)))?;
+        let (code, bytes) = send_bounded_http!(req, MAX_PROVIDER_PROBE_BYTES, models_lbl)
+            .map_err(|e| (format!("{name} endpoint unreachable"), Some(e)))?;
         if code == 401 {
-            return Err((
-                "Morph rejected your API key (HTTP 401). Check your key at morphllm.com/dashboard."
-                    .to_owned(),
-                Some(models_url),
-            ));
+            return Err((auth_err.to_owned(), Some(models_url)));
         }
         if !(200..300).contains(&code) {
-            return Err((format!("Morph returned HTTP {code}"), Some(models_url)));
+            return Err((format!("{name} returned HTTP {code}"), Some(models_url)));
         }
         let count = count_data_array(&bytes).map_or_else(
             || format!("HTTP {code}"),
             |n| Format::plural(n, "model", "models"),
         );
         return Ok((
-            format!("Morph accepted your key · {count} ({via})"),
+            format!("{name} accepted your key · {count} ({via})"),
             Some(models_url),
         ));
     }
 
-    let req = client
-        .get(MORPH_PUBLIC_MODELS_URL)
-        .header("Accept", "application/json");
-    let (code, bytes) = send_bounded_http!(req, MAX_PROVIDER_PROBE_BYTES, "Morph public catalog")
-        .map_err(|e| ("Morph catalog unreachable".to_owned(), Some(e)))?;
+    let req = client.get(public_url).header("Accept", "application/json");
+    let (code, bytes) = send_bounded_http!(req, MAX_PROVIDER_PROBE_BYTES, cat_lbl)
+        .map_err(|e| (format!("{name} catalog unreachable"), Some(e)))?;
     if !(200..300).contains(&code) {
         return Err((
-            format!("Morph catalog returned HTTP {code}"),
-            Some(MORPH_PUBLIC_MODELS_URL.to_owned()),
+            format!("{name} catalog returned HTTP {code}"),
+            Some(public_url.to_owned()),
         ));
     }
-    let count = count_data_array(&bytes).map_or_else(
-        || format!("HTTP {code}"),
-        |n| format!("{n} catalog entries"),
-    );
+    let summary = match target {
+        CatalogProbeTarget::Lutheos => summarize_lutheos_catalog(&bytes),
+        CatalogProbeTarget::Morph => {
+            count_data_array(&bytes).map(|n| format!("{n} catalog entries"))
+        }
+    }
+    .unwrap_or_else(|| format!("HTTP {code}"));
     Ok((
-        format!("Morph catalog reachable · {count} ({via})"),
-        Some(format!(
-            "{MORPH_PUBLIC_MODELS_URL} · Add your Morph API key from morphllm.com/dashboard/api-keys to chat."
-        )),
+        format!("{name} catalog reachable · {summary} ({via})"),
+        Some(format!("{public_url} · {key_hint}")),
     ))
 }
 

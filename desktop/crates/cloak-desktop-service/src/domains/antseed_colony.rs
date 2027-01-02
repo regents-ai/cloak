@@ -110,7 +110,17 @@ mod enabled {
         }
 
         pub fn snapshot(&self, probe_host: bool) -> ColonyRuntimeSnapshot {
-            self.lock().proto.snapshot(probe_host)
+            let mut snap = self.lock().proto.snapshot(false);
+            if probe_host {
+                std::thread::scope(|s| {
+                    let ext = s.spawn(cloak_core::colony_runtime::detect_external_colony_running);
+                    let batt = s.spawn(cloak_core::colony_runtime::detect_host_on_battery);
+                    snap.host_high_thermal = cloak_core::colony_runtime::detect_host_high_thermal();
+                    snap.external_colony_running = ext.join().unwrap_or(false);
+                    snap.host_on_battery = batt.join().unwrap_or(false);
+                });
+            }
+            snap
         }
 
         pub fn save_plan(&self, plan: ColonyPlan) -> Result<ColonyPlan, String> {
@@ -161,30 +171,29 @@ mod enabled {
                 g.proto.snap.last_message = Some("Checking local model server…".into());
                 (g.proto.snap.plan.clone(), g.proto.connection_gen)
             };
-            rt.block_on(probe_local_model_ready(&plan))
-                .map_err(|e| self.fail_pending_start(start_gen, e))?;
-            if self.lock().proto.connection_gen != start_gen {
-                return Err("Colony start was interrupted before connecting.".into());
-            }
+            let fail = |e: String| self.fail_pending_start(start_gen, e);
+            let ensure_gen = || {
+                (self.lock().proto.connection_gen == start_gen)
+                    .then_some(())
+                    .ok_or_else(|| "Colony start was interrupted before connecting.".to_owned())
+            };
+            rt.block_on(probe_local_model_ready(&plan)).map_err(fail)?;
+            ensure_gen()?;
             let keys = Arc::new(
                 ColonyWorkerKeys::load_existing(&self.data_dir)
-                    .map_err(|e| self.fail_pending_start(start_gen, e.to_string()))?
+                    .map_err(|e| fail(e.to_string()))?
                     .ok_or_else(|| {
-                        self.fail_pending_start(
-                            start_gen,
+                        fail(
                             "Create and back up the Colony worker key before starting Colony."
                                 .into(),
                         )
                     })?,
             );
-            if self.lock().proto.connection_gen != start_gen {
-                return Err("Colony start was interrupted before connecting.".into());
-            }
+            ensure_gen()?;
             let lease_bytes = estimated_bytes
                 .filter(|&b| b > 0)
                 .unwrap_or(DEFAULT_COLONY_LEASE_BYTES);
-            let lease_id =
-                acquire_lease(lease_bytes).map_err(|e| self.fail_pending_start(start_gen, e))?;
+            let lease_id = acquire_lease(lease_bytes).map_err(fail)?;
             let mut g = self.lock();
             if g.proto.connection_gen != start_gen
                 || g.proto.snap.phase != "starting"
@@ -437,12 +446,9 @@ mod enabled {
         text: &str,
     ) -> bool {
         match process_colony_frame(ctrl, plan, keys, &ColonyWsSink(sender), gen_id, text) {
-            ColonyFrameAction::Continue => true,
-            ColonyFrameAction::StopConnection => false,
-            ColonyFrameAction::PersistLedger => {
-                persist_ledger_snapshot(ctrl, 0, 0);
-                true
-            }
+            ColonyFrameAction::Continue => {}
+            ColonyFrameAction::StopConnection => return false,
+            ColonyFrameAction::PersistLedger => persist_ledger_snapshot(ctrl, 0, 0),
             ColonyFrameAction::SpawnPoolVerdictCheck {
                 rpcs,
                 seller,
@@ -459,7 +465,6 @@ mod enabled {
                         }
                     });
                 });
-                true
             }
             ColonyFrameAction::SpawnEncryptedRequest { id, frame } => {
                 let (c, p, k, s, rid) = (
@@ -499,7 +504,6 @@ mod enabled {
                         cancel: Some(cancel),
                     },
                 );
-                true
             }
             ColonyFrameAction::CancelRequest(id) => {
                 ctrl.with_gen(gen_id, |g| {
@@ -511,16 +515,15 @@ mod enabled {
                         g.proto.ledger.cancelled(&id, ce::unix_now_secs());
                     }
                 });
-                true
             }
             ColonyFrameAction::Delivered(id) => {
                 ctrl.with_gen(gen_id, |g| {
                     let running = g.active_requests.contains_key(&id);
                     g.proto.ledger.delivered(&id, running);
                 });
-                true
             }
         }
+        true
     }
 }
 

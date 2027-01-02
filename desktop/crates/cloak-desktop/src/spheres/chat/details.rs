@@ -299,38 +299,8 @@ fn near_proof_rows(r: &TurnReceipt, cx: &App) -> Vec<AnyElement> {
         summary_parts.push("PQ-TLS".into());
     }
     summary_parts.push(sig);
-    let fields = [
-        (
-            "tls",
-            "gatewayTlsSha256",
-            (!p.gateway_tls_key_sha256.trim().is_empty())
-                .then_some(p.gateway_tls_key_sha256.as_str()),
-        ),
-        (
-            "key",
-            "modelKey",
-            (!p.model_key.trim().is_empty()).then_some(p.model_key.as_str()),
-        ),
-        (
-            "signer",
-            "signingAddress",
-            p.signing_address
-                .as_deref()
-                .filter(|s| !s.trim().is_empty()),
-        ),
-        (
-            "req",
-            "requestHash",
-            p.request_hash.as_deref().filter(|s| !s.trim().is_empty()),
-        ),
-        (
-            "resp",
-            "responseHash",
-            p.response_hash.as_deref().filter(|s| !s.trim().is_empty()),
-        ),
-    ];
     let mut out = vec![UiSurface::quiet(summary_parts.join(" · "), cx).into_any_element()];
-    for (k, l, val) in fields {
+    for (k, l, val) in super::receipt_evidence::near_ai_crypto_fields(p, "key") {
         if let Some(v) = val {
             out.push(
                 UiSurface::selectable_mono(

@@ -223,6 +223,27 @@ impl WorkWorkbenchView {
         }
     }
 
+    fn tm_op_blocked(&self, cx: &App) -> bool {
+        self.session.read(cx).locked
+            || self.break_ui_mode(cx) != BreakUiMode::Normal
+            || self.tm.wb.presence_busy
+    }
+
+    fn apply_tap_summary(&mut self, tap: Option<TapStatusSummary>, clear_if_none: bool) {
+        if let Some(tap_sum) = tap {
+            self.tm.tap_ready = tap_sum.ready_to_sign;
+            self.tm.tap_pending = tap_sum.pending_session.is_some() && !tap_sum.ready_to_sign;
+            if let Some(h) = &mut self.tm.active_handoff {
+                h.tap_ready = tap_sum.ready_to_sign;
+            }
+            self.tm.wb.tap_status = Some(tap_sum);
+        } else if clear_if_none {
+            self.tm.wb.tap_status = None;
+            self.tm.tap_ready = false;
+            self.tm.tap_pending = false;
+        }
+    }
+
     fn spawn_tm_service_op<T: Send + 'static>(
         &mut self,
         via_tor: bool,
@@ -230,10 +251,7 @@ impl WorkWorkbenchView {
         apply: impl FnOnce(&mut Self, T, &mut Cx) + 'static,
         cx: &mut Cx,
     ) {
-        if self.session.read(cx).locked
-            || self.break_ui_mode(cx) != BreakUiMode::Normal
-            || self.tm.wb.presence_busy
-        {
+        if self.tm_op_blocked(cx) {
             return;
         }
         let op_gen = self.tm.wb.op_slot.cancel();
@@ -288,11 +306,9 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn refresh_taskmarket_workbench(&mut self, force: bool, cx: &mut Cx) {
-        if self.session.read(cx).locked
-            || self.break_ui_mode(cx) != BreakUiMode::Normal
+        if self.tm_op_blocked(cx)
             || (self.tm.wb.snapshot_loaded && !force)
             || self.tm.wb.op_slot.busy
-            || self.tm.wb.presence_busy
         {
             return;
         }
@@ -321,15 +337,7 @@ impl WorkWorkbenchView {
                 view.tm.wb.snapshot = Some(snap);
                 view.tm.wb.snapshot_loaded = true;
                 view.tm.wb.cloak_wallets = wallets;
-                if let Some(tap_sum) = tap {
-                    view.tm.tap_ready = tap_sum.ready_to_sign;
-                    view.tm.tap_pending =
-                        tap_sum.pending_session.is_some() && !tap_sum.ready_to_sign;
-                    if let Some(h) = &mut view.tm.active_handoff {
-                        h.tap_ready = tap_sum.ready_to_sign;
-                    }
-                    view.tm.wb.tap_status = Some(tap_sum);
-                }
+                view.apply_tap_summary(tap, false);
                 if let Some(tid) = scanned_id {
                     view.tm.wb.workspace_task_id = Some(tid);
                     view.tm.wb.workspace_files = ws_files;
@@ -403,19 +411,7 @@ impl WorkWorkbenchView {
                 view.tm.wb.snapshot = Some(snap);
                 view.tm.wb.snapshot_loaded = true;
                 view.tm.wb.balance = None;
-                if let Some(tap_sum) = tap {
-                    view.tm.tap_ready = tap_sum.ready_to_sign;
-                    view.tm.tap_pending =
-                        tap_sum.pending_session.is_some() && !tap_sum.ready_to_sign;
-                    if let Some(h) = &mut view.tm.active_handoff {
-                        h.tap_ready = tap_sum.ready_to_sign;
-                    }
-                    view.tm.wb.tap_status = Some(tap_sum);
-                } else {
-                    view.tm.wb.tap_status = None;
-                    view.tm.tap_ready = false;
-                    view.tm.tap_pending = false;
-                }
+                view.apply_tap_summary(tap, true);
                 let keep_selected_id = chain_changed
                     .then(|| {
                         view.selected_row(cx)
@@ -708,10 +704,7 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_pick_and_stage_file(&mut self, task_id: String, cx: &mut Cx) {
-        if self.session.read(cx).locked
-            || self.break_ui_mode(cx) != BreakUiMode::Normal
-            || self.tm.wb.presence_busy
-        {
+        if self.tm_op_blocked(cx) {
             return;
         }
         let op_gen = self.tm.wb.op_slot.cancel();

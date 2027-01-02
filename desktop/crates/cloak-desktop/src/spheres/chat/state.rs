@@ -24,13 +24,16 @@ use gpui_kit::component::{
     input::InputState,
     live_region::LiveRegion,
     message_scroller::{MessageScroller, MessageScrollerState},
-    text::{SelectionFormat, TextView},
+    text::{SelectionFormat, TextView, TextViewState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, hash_map::DefaultHasher};
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +82,11 @@ fn read_pref(wid: &str, cx: &App) -> Option<ChatPref> {
     cx.try_global::<ChatPrefGlobal>().map(|g| g.0.read_for(wid))
 }
 
+fn with_existing_pref<R>(wid: &str, cx: &mut App, f: impl FnOnce(&mut ChatPref) -> R) -> Option<R> {
+    cx.has_global::<ChatPrefGlobal>()
+        .then(|| cx.update_global::<ChatPrefGlobal, _>(|g, _| g.0.windows.get_mut(wid).map(f)))?
+}
+
 pub(crate) fn save_picker_state(wid: &str, saved: SavedPickerState, w: &mut Window, cx: &mut App) {
     pref_mut(wid, w, cx).saved_picker = Some(saved);
 }
@@ -89,24 +97,15 @@ pub(crate) fn take_saved_picker_state(
     svc_gen: u64,
     cx: &mut App,
 ) -> Option<SavedPickerState> {
-    if !cx.has_global::<ChatPrefGlobal>() {
-        return None;
-    }
-    cx.update_global::<ChatPrefGlobal, _>(|g, _| {
-        let entry = g.0.windows.get_mut(wid)?;
+    with_existing_pref(wid, cx, |entry| {
         let saved = entry.saved_picker.take()?;
         (saved.thread_id == thread_id && saved.svc_gen == svc_gen).then_some(saved)
     })
+    .flatten()
 }
 
 pub(crate) fn clear_saved_picker_state(wid: &str, cx: &mut App) {
-    if cx.has_global::<ChatPrefGlobal>() {
-        cx.update_global::<ChatPrefGlobal, _>(|g, _| {
-            if let Some(entry) = g.0.windows.get_mut(wid) {
-                entry.saved_picker = None;
-            }
-        });
-    }
+    let _ = with_existing_pref(wid, cx, |entry| entry.saved_picker = None);
 }
 
 pub(crate) fn load_pane_prefs(wid: &str, w: &mut Window, cx: &mut App) -> (bool, bool) {
@@ -149,15 +148,11 @@ pub(crate) fn begin_chat_model_import(
     Some(e.import_gen)
 }
 pub(crate) fn finish_chat_model_import(wid: &str, import_gen: u64, cx: &mut App) {
-    if cx.has_global::<ChatPrefGlobal>() {
-        cx.update_global::<ChatPrefGlobal, _>(|g, _| {
-            if let Some(e) = g.0.windows.get_mut(wid)
-                && e.import_gen == import_gen
-            {
-                e.importing = false;
-            }
-        });
-    }
+    let _ = with_existing_pref(wid, cx, |e| {
+        if e.import_gen == import_gen {
+            e.importing = false;
+        }
+    });
 }
 
 pub(crate) fn inset_box(cx: &App) -> Div {
@@ -291,22 +286,70 @@ pub(crate) fn render_running_activity_bar(
 
 type LinkHoverCallback = Arc<dyn Fn(Option<&SharedString>, &mut Window, &mut App) + Send + Sync>;
 
+const MAX_MARKDOWN_CACHE: usize = 128;
+
+type MdCacheKey = (u64, u64, usize, bool);
+
+#[derive(Default)]
+pub(crate) struct MarkdownCache(Vec<(MdCacheKey, Entity<TextViewState>)>);
+
+impl MarkdownCache {
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn touch(&mut self, key: MdCacheKey) -> Option<Entity<TextViewState>> {
+        if self.0.first().is_some_and(|(k, _)| k.3 != key.3) {
+            self.0.clear();
+        }
+        let ix = self.0.iter().position(|(k, _)| *k == key)?;
+        let entry = self.0.remove(ix);
+        let state = entry.1.clone();
+        self.0.push(entry);
+        Some(state)
+    }
+
+    fn get_or_insert(
+        cache: &RefCell<Self>,
+        msg_id: u64,
+        content: &str,
+        cx: &mut App,
+    ) -> Entity<TextViewState> {
+        let dark = cx.theme().is_dark();
+        let mut h = DefaultHasher::new();
+        content.hash(&mut h);
+        let key = (msg_id, h.finish(), content.len(), dark);
+        if let Some(state) = cache.borrow_mut().touch(key) {
+            return state;
+        }
+        let state = cx.new(|cx| TextViewState::markdown(content, cx));
+        let mut c = cache.borrow_mut();
+        c.0.retain(|(k, _)| k.3 == dark && *k != key);
+        if c.0.len() >= MAX_MARKDOWN_CACHE {
+            c.0.remove(0);
+        }
+        c.0.push((key, state.clone()));
+        state
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct MessageLinks {
     pub service: DesktopService,
     pub window_id: String,
     pub hover: LinkHoverCallback,
+    pub markdown_cache: Rc<RefCell<MarkdownCache>>,
 }
 
 fn render_message_text(
     prefix: &str,
     msg: &WorkspaceMessage,
     links: MessageLinks,
-    cx: &App,
+    cx: &mut App,
 ) -> AnyElement {
     let mid = msg.id;
-    let content = SharedString::from(&msg.content);
     if msg.streaming {
+        let content = SharedString::from(&msg.content);
         let sel = SelectableText::new(format!("{prefix}-msg-selectable-{mid}"), content)
             .document_order(mid);
         return div()
@@ -318,8 +361,10 @@ fn render_message_text(
             .into_any_element();
     }
 
+    let state = MarkdownCache::get_or_insert(&links.markdown_cache, mid, &msg.content, cx);
+    let (service, window_id, hover) = (links.service, links.window_id, links.hover);
     // Never fetch a URL or local file just because it appeared in the transcript.
-    TextView::markdown(format!("{prefix}-msg-md-{mid}"), content)
+    TextView::new(&state)
         .w_full()
         .min_w_0()
         .selectable(true)
@@ -333,11 +378,11 @@ fn render_message_text(
             link.url = url.to_string().into();
             Some(link)
         })
-        .on_link_hover(move |href, w, cx| (links.hover)(href, w, cx))
+        .on_link_hover(move |href, w, cx| hover(href, w, cx))
         .on_link_click(move |href, _, w, cx| {
             crate::spheres::shared_integration::open_external_url_confirm_dialog(
-                &links.service,
-                links.window_id.clone(),
+                &service,
+                window_id.clone(),
                 "chat-link",
                 href.to_string(),
                 w,
@@ -556,7 +601,7 @@ pub(crate) fn render_message_card(
     actions: Option<AnyElement>,
     details: Option<AnyElement>,
     links: MessageLinks,
-    cx: &App,
+    cx: &mut App,
 ) -> AnyElement {
     let (mid, is_user, t) = (msg.id, msg.role == "user", ThemeTokens::of(cx));
     let (who, bg, sfx) = if is_user {
@@ -978,6 +1023,7 @@ pub(crate) struct ChatSessionUi {
     pub status_toast: Option<String>,
     pub last_playback_error: Option<String>,
     pub hovered_link: Option<SharedString>,
+    pub(super) markdown_cache: Rc<RefCell<MarkdownCache>>,
 }
 
 impl ChatSessionUi {
@@ -1125,6 +1171,7 @@ impl ChatUiState {
         self.details_open = false;
         self.details_tab = DetailsTab::Summary;
         self.s.reset_picker_catalog();
+        self.s.markdown_cache.borrow_mut().clear();
         self.s = ChatSessionUi::default();
         self.diff_state
             .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));

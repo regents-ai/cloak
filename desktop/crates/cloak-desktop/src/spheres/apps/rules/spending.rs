@@ -283,7 +283,7 @@ impl WorkspaceWindow {
         mut b: FormPageBuilder,
         ui: &AppsUiState,
         registrations: (Vec<super::FileAppState>, Option<String>),
-        (stamp, can_mut): (AppsPostureStamp, bool),
+        (stamp, can_mut, door_paused): (AppsPostureStamp, bool, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> FormPageBuilder {
@@ -369,8 +369,7 @@ impl WorkspaceWindow {
                 });
             b = b.row(shared);
         }
-        let door_paused =
-            mode == BreakUiMode::Normal && self.service.door_gateway_snapshot().paused;
+        let door_paused = mode == BreakUiMode::Normal && door_paused;
         let readonly_host =
             mode == BreakUiMode::Normal && self.service.has_external_readonly_host();
         let (registered, live_err): (Vec<SpendAppItem>, Option<String>) =

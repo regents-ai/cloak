@@ -14,6 +14,36 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
+pub(super) fn near_ai_crypto_fields<'a>(
+    p: &'a TurnNearProof,
+    model_key_id: &'static str,
+) -> [(&'static str, &'static str, Option<&'a str>); 5] {
+    let non_empty = |s: &'a str| (!s.trim().is_empty()).then_some(s);
+    [
+        (
+            "tls",
+            "gatewayTlsSha256",
+            non_empty(&p.gateway_tls_key_sha256),
+        ),
+        (model_key_id, "modelKey", non_empty(&p.model_key)),
+        (
+            "signer",
+            "signingAddress",
+            p.signing_address.as_deref().and_then(non_empty),
+        ),
+        (
+            "req",
+            "requestHash",
+            p.request_hash.as_deref().and_then(non_empty),
+        ),
+        (
+            "resp",
+            "responseHash",
+            p.response_hash.as_deref().and_then(non_empty),
+        ),
+    ]
+}
+
 pub(crate) fn locked_dialog(d: Dialog, msg: &'static str, cx: &App) -> Dialog {
     ConfirmSheet::dialog(d, "Cloak is locked", 420.)
         .child(UiSurface::quiet(msg, cx))
@@ -262,37 +292,7 @@ pub(crate) fn open_receipt_evidence_dialog(
             } else if p.hybrid_pqc {
                 near_box = near_box.child(UiSurface::quiet("Transport: Hybrid PQ-TLS", cx));
             }
-            let crypto_fields = [
-                (
-                    "tls",
-                    "gatewayTlsSha256",
-                    (!p.gateway_tls_key_sha256.trim().is_empty())
-                        .then_some(p.gateway_tls_key_sha256.as_str()),
-                ),
-                (
-                    "model-key",
-                    "modelKey",
-                    (!p.model_key.trim().is_empty()).then_some(p.model_key.as_str()),
-                ),
-                (
-                    "signer",
-                    "signingAddress",
-                    p.signing_address
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty()),
-                ),
-                (
-                    "req",
-                    "requestHash",
-                    p.request_hash.as_deref().filter(|s| !s.trim().is_empty()),
-                ),
-                (
-                    "resp",
-                    "responseHash",
-                    p.response_hash.as_deref().filter(|s| !s.trim().is_empty()),
-                ),
-            ];
-            for (k, lbl, val) in crypto_fields {
+            for (k, lbl, val) in near_ai_crypto_fields(p, "model-key") {
                 if let Some(v) = val {
                     near_box = near_box.child(UiSurface::selectable_mono(
                         format!("chat-evidence-{k}-{}", r.turn_id),

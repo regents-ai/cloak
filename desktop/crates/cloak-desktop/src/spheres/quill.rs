@@ -135,7 +135,7 @@ impl WorkspaceWindow {
             None => self.render_chat_sphere(width, door, cx).into_any_element(),
             Some(Page::Today) => self.quill_today(cx),
             Some(Page::Agents) => self
-                .render_apps_and_review(window, width, cx)
+                .render_apps_and_review(window, width, door, cx)
                 .into_any_element(),
             Some(Page::Controls) if self.is_any_break_ui_active(cx) => {
                 UiSurface::quiet("Switch to Live to manage tasks.", cx).into_any_element()

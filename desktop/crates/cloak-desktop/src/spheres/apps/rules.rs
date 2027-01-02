@@ -33,6 +33,7 @@ use cloak_core::storage;
 use cloak_desktop_service::domains::boundless_sessions::{
     CloudAgentRoutingSnapshot, cloud_route_compatibility_for_app,
 };
+use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_desktop_service::domains::door_gateway::connected_apps::{AppRuleEdit, FileAppState};
 use cloak_desktop_service::{
     ALL_CLOUD_ROUTES, DesktopService, LifecycleEvent, TRAY_CYCLE_CLOUD_ROUTES,
@@ -586,13 +587,12 @@ impl WorkspaceWindow {
     pub(super) fn render_apps_rules_tab(
         &self,
         ui: &AppsUiState,
-        stamp: AppsPostureStamp,
-        apps_paused: bool,
-        port: u16,
+        door: &DoorGatewaySnapshot,
+        (stamp, apps_paused, port): (AppsPostureStamp, bool, u16),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (mode, door) = (self.break_ui_mode(cx), self.service.door_gateway_snapshot());
+        let mode = self.break_ui_mode(cx);
         let normal = mode == BreakUiMode::Normal;
         let paused = if normal { door.paused } else { apps_paused };
         let (on, can_mut) = (!paused, !stamp.locked && normal);
@@ -630,7 +630,7 @@ impl WorkspaceWindow {
         );
         let mut hero_sub = format!(
             "{} · localhost:{port}",
-            self.session.read(cx).door_status_label(paused, &door)
+            self.session.read(cx).door_status_label(paused, door)
         );
         if wired_n > 0 {
             hero_sub += &format!(
@@ -702,7 +702,7 @@ impl WorkspaceWindow {
             Vec::new()
         };
         let (unconn, agent_rows) =
-            self.coding_agent_rows(ui, tools, &cloud, (can_mut, paused, &door), window, cx);
+            self.coding_agent_rows(ui, tools, &cloud, (can_mut, paused, door), window, cx);
         let batch_route = cloud.selected_route;
         let batch_lbl = cloud.route_label.clone();
         let batch_dis = !can_mut || ui.slot(Slot::Wire).busy;
@@ -855,7 +855,14 @@ impl WorkspaceWindow {
             )
             .rows(agent_rows);
         page = self
-            .add_per_app_spending(page, ui, registrations, (stamp, can_mut), window, cx)
+            .add_per_app_spending(
+                page,
+                ui,
+                registrations,
+                (stamp, can_mut, door.paused),
+                window,
+                cx,
+            )
             .standalone(backup, cx)
             .standalone(share_card, cx)
             .section_sub(
@@ -883,7 +890,7 @@ impl WorkspaceWindow {
                 cx,
             );
         let scroll = window.use_keyed_state("apps-rules-viewport", cx, |_, _| ScrollHandle::new());
-        self.add_firewall(page, ui, stamp, can_mut, window, cx)
+        self.add_firewall(page, ui, door, (stamp, can_mut), window, cx)
             .finish_scroll(cx)
             .track_scroll(scroll.read(cx))
             .vertical_scrollbar(scroll.read(cx))
@@ -1360,8 +1367,8 @@ impl WorkspaceWindow {
         &self,
         b: FormPageBuilder,
         ui: &AppsUiState,
-        stamp: AppsPostureStamp,
-        can_mut: bool,
+        door: &DoorGatewaySnapshot,
+        (stamp, can_mut): (AppsPostureStamp, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> FormPageBuilder {
@@ -1446,7 +1453,7 @@ impl WorkspaceWindow {
                 cx,
             )
             .sub(n_title, ui.neural_pii_subtitle(stamp), Btn::pair(n_btn, n_sw), cx);
-        self.add_firewall_preview(b, ui, stamp, can_mut, window, cx)
+        self.add_firewall_preview(b, ui, door, (stamp, can_mut), window, cx)
     }
 }
 

@@ -284,11 +284,9 @@ fn zkapi_care_path(data_dir: &Path) -> PathBuf {
 }
 
 pub(super) fn load_zkapi_care_overlay(data_dir: &Path, cfg: &mut CloakConfig) {
-    let Some(care) = read_bounded_json_opt::<ZkApiCarePersisted>(
-        &zkapi_care_path(data_dir),
-        ZKAPI_CARE_MAX_BYTES,
-        ZKAPI_CARE_FILE,
-    ) else {
+    let Some(care) =
+        read_cfg_json::<ZkApiCarePersisted>(zkapi_care_path(data_dir), ZKAPI_CARE_MAX_BYTES)
+    else {
         return;
     };
     if let Some(auto) = care.auto_withdraw_before_expiry {
@@ -311,15 +309,11 @@ fn persist_zkapi_care_patch(
 ) -> Result<(), String> {
     let path = zkapi_care_path(data_dir);
     with_locked_gateway_file(&path, ZKAPI_CARE_FILE, || {
-        let mut current = read_bounded_json_opt::<ZkApiCarePersisted>(
-            &path,
-            ZKAPI_CARE_MAX_BYTES,
-            ZKAPI_CARE_FILE,
-        )
-        .unwrap_or_else(|| ZkApiCarePersisted {
-            version: ZKAPI_CARE_VERSION,
-            ..Default::default()
-        });
+        let mut current = read_cfg_json::<ZkApiCarePersisted>(path.clone(), ZKAPI_CARE_MAX_BYTES)
+            .unwrap_or_else(|| ZkApiCarePersisted {
+                version: ZKAPI_CARE_VERSION,
+                ..Default::default()
+            });
         current.version = ZKAPI_CARE_VERSION;
         if let Some(enabled) = auto_withdraw {
             current.auto_withdraw_before_expiry = Some(enabled);

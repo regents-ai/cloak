@@ -1,9 +1,10 @@
 //! Sanitized chat request validation, per-client rewording transcript cache, and SSE framing.
 
+use std::collections::VecDeque;
 use std::time::{SystemTime, UNIX_EPOCH};
 use axum::http::StatusCode;
-use cloak_core::sha256;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use crate::cloud::cloak_stopped;
 use crate::error::DoorFailure;
@@ -19,6 +20,7 @@ pub(crate) struct Asked {
     pub model: String,
     pub streaming: bool,
     messages: Vec<Message>,
+    rest: Map<String, Value>,
 }
 
 struct Message { value: Value, user: bool, has_draft: bool }
@@ -48,12 +50,16 @@ impl Asked {
             let has_draft = user && parse_user_draft(&value, false)?.is_some();
             Ok(Message { value, user, has_draft })
         }).collect::<Result<_, _>>()?;
-        Ok(Self { model, streaming, messages })
+        Ok(Self { model, streaming, messages, rest: values })
     }
     pub fn has_tool_results(&self) -> bool {
         self.messages.iter().any(|m| matches!(m.value["role"].as_str(), Some("tool" | "function")))
     }
     pub fn drafts(&self) -> usize { self.messages.iter().filter(|m| m.has_draft).count() }
+    pub fn into_body_with_messages(mut self, messages: Vec<Value>) -> Vec<u8> {
+        self.rest.insert("messages".into(), Value::Array(messages));
+        serde_json::to_vec(&self.rest).unwrap_or_default()
+    }
 }
 
 fn parse_user_draft(message: &Value, collect_texts: bool) -> Result<Option<Draft>, DoorFailure> {
@@ -110,19 +116,64 @@ fn parse_user_draft(message: &Value, collect_texts: bool) -> Result<Option<Draft
     Ok(Some(draft))
 }
 
-impl Draft {
-    fn message(&self, message: &Value, reworded: Vec<String>) -> Option<Value> {
-        if reworded.len() != self.texts.len() { return None; }
-        let mut msg = message.clone();
-        let content = msg.get_mut("content")?;
-        match &self.indices {
-            None => *content = Value::String(reworded.into_iter().next()?),
-            Some(indices) => for (&i, text) in indices.iter().zip(reworded) {
+fn apply_reworded(message: &Value, indices: Option<&[usize]>, reworded: Vec<String>) -> Option<Value> {
+    let mut msg = message.clone();
+    let content = msg.get_mut("content")?;
+    match indices {
+        None if reworded.len() == 1 => *content = Value::String(reworded.into_iter().next()?),
+        Some(indices) if reworded.len() == indices.len() => {
+            for (&i, text) in indices.iter().zip(reworded) {
                 *content.get_mut(i)?.get_mut("text")? = Value::String(text);
-            },
+            }
         }
-        Some(msg)
+        _ => return None,
     }
+    Some(msg)
+}
+
+fn json_sha256(value: &Value) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    if serde_json::to_writer(&mut hasher, value).is_err() { return Sha256::digest([]).into(); }
+    hasher.finalize().into()
+}
+
+fn json_byte_len(value: &Value) -> usize {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0 += buf.len(); Ok(buf.len()) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut c = Counter(0);
+    if serde_json::to_writer(&mut c, value).is_ok() { c.0 } else { 0 }
+}
+
+type PendingDraft = (usize, Option<Vec<usize>>, Vec<String>);
+
+async fn rewrite_pending(pending: Vec<PendingDraft>, reword: &Reworder) -> Result<VecDeque<PendingDraft>, DoorFailure> {
+    const MAX_PARALLEL_REWRITES: usize = 4;
+    if pending.is_empty() { return Ok(VecDeque::new()); }
+    if pending.len() == 1 {
+        let (idx, indices, texts) = pending.into_iter().next().ok_or(RewriteStop::Refused)?;
+        let expected = texts.len();
+        let out = reword(texts).await?;
+        if out.len() != expected { return Err(RewriteStop::Refused.into()); }
+        return Ok(VecDeque::from([(idx, indices, out)]));
+    }
+    let (mut iter, mut in_flight, mut done) = (pending.into_iter(), tokio::task::JoinSet::new(), Vec::new());
+    let spawn_one = |set: &mut tokio::task::JoinSet<_>, (idx, indices, texts): PendingDraft| {
+        let (expected, fut) = (texts.len(), reword(texts));
+        set.spawn(async move { (idx, indices, expected, fut.await) });
+    };
+    for item in iter.by_ref().take(MAX_PARALLEL_REWRITES) { spawn_one(&mut in_flight, item); }
+    while let Some(joined) = in_flight.join_next().await {
+        let (idx, indices, expected, res) = joined.map_err(|_| DoorFailure::from(RewriteStop::Stopped))?;
+        let out = res?;
+        if out.len() != expected { return Err(RewriteStop::Refused.into()); }
+        done.push((idx, indices, out));
+        if let Some(next) = iter.next() { spawn_one(&mut in_flight, next); }
+    }
+    done.sort_unstable_by_key(|(idx, _, _)| *idx);
+    Ok(VecDeque::from(done))
 }
 
 #[derive(Default)]
@@ -131,33 +182,37 @@ struct Entry { digest: [u8; 32], user: Option<Value> }
 
 impl Memory {
     pub async fn rewrite(&mut self, asked: &Asked, reword: &Reworder) -> Result<(String, Vec<Value>), DoorFailure> {
-        let digests: Vec<[u8; 32]> = asked
-            .messages
-            .iter()
-            .map(|m| sha256(&serde_json::to_vec(&m.value).unwrap_or_default()))
-            .collect();
+        let digests: Vec<[u8; 32]> = asked.messages.iter().map(|m| json_sha256(&m.value)).collect();
         let continues = self.transcript.len() <= asked.messages.len()
             && self.transcript.iter().zip(&digests).all(|(e, &d)| e.digest == d);
         let identity = self.identity.as_ref().filter(|_| continues).cloned().unwrap_or_else(fresh_64_hex_identity);
-        let (mut messages, mut transcript, mut size) = (Vec::new(), Vec::new(), 0);
+        let mut pending = Vec::new();
+        for (index, message) in asked.messages.iter().enumerate() {
+            let has_replay = continues && self.transcript.get(index).is_some_and(|e| e.user.is_some());
+            if message.user && !has_replay && message.has_draft {
+                let draft = parse_user_draft(&message.value, true)?.ok_or(RewriteStop::Refused)?;
+                let count = characters(&draft.texts);
+                if count > MAX_CHARACTERS { return Err(too_long(count)); }
+                pending.push((index, draft.indices, draft.texts));
+            }
+        }
+        let mut rewritten = rewrite_pending(pending, reword).await?;
+        let (mut messages, mut transcript, mut size) =
+            (Vec::with_capacity(asked.messages.len()), Vec::with_capacity(asked.messages.len()), 0usize);
         for (index, (message, digest)) in asked.messages.iter().zip(digests).enumerate() {
             if !message.user {
                 messages.push(message.value.clone());
                 transcript.push(Entry { digest, user: None });
                 continue;
             }
-            let replay = continues.then(|| self.transcript.get(index)).flatten().and_then(|e| e.user.clone());
-            let user = match (replay, message.has_draft) {
-                (Some(r), _) => r,
-                (None, true) => {
-                    let draft = parse_user_draft(&message.value, true)?.ok_or(RewriteStop::Refused)?;
-                    let count = characters(&draft.texts);
-                    if count > MAX_CHARACTERS { return Err(too_long(count)); }
-                    draft.message(&message.value, reword(draft.texts.clone()).await?).ok_or(RewriteStop::Refused)?
-                }
-                (None, false) => message.value.clone(),
+            let user = if rewritten.front().is_some_and(|(i, _, _)| *i == index) {
+                let (_, indices, texts) = rewritten.pop_front().ok_or(RewriteStop::Refused)?;
+                apply_reworded(&message.value, indices.as_deref(), texts).ok_or(RewriteStop::Refused)?
+            } else {
+                continues.then(|| self.transcript.get(index)).flatten().and_then(|e| e.user.clone())
+                    .unwrap_or_else(|| message.value.clone())
             };
-            size += serde_json::to_vec(&user).unwrap_or_default().len();
+            size += json_byte_len(&user);
             if size > MAX_TRANSCRIPT { return Err(DoorFailure::invalid("The conversation is over 8 MiB as reworded.")); }
             messages.push(user.clone());
             transcript.push(Entry { digest, user: Some(user) });
@@ -205,27 +260,17 @@ impl From<RewriteStop> for DoorFailure {
     }
 }
 
-fn patch_json_obj(body: &[u8], f: impl FnOnce(&mut Map<String, Value>)) -> Result<Vec<u8>, DoorFailure> {
+pub(crate) fn outbound(body: &[u8], model: &str, text_only: bool) -> Result<Vec<u8>, DoorFailure> {
     let Ok(Value::Object(mut m)) = serde_json::from_slice::<Value>(body) else {
         return Err(DoorFailure::invalid("The body must be a JSON object."));
     };
-    f(&mut m);
+    m.insert("model".into(), Value::String(model.into()));
+    m.insert("stream".into(), Value::Bool(false));
+    m.remove("stream_options");
+    if text_only {
+        for key in ["tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"] { m.remove(key); }
+    }
     Ok(serde_json::to_vec(&m).unwrap_or_default())
-}
-
-pub(crate) fn with_messages(body: &[u8], messages: Vec<Value>) -> Result<Vec<u8>, DoorFailure> {
-    patch_json_obj(body, |m| { m.insert("messages".into(), Value::Array(messages)); })
-}
-
-pub(crate) fn outbound(body: &[u8], model: &str, text_only: bool) -> Result<Vec<u8>, DoorFailure> {
-    patch_json_obj(body, |m| {
-        m.insert("model".into(), Value::String(model.into()));
-        m.insert("stream".into(), Value::Bool(false));
-        m.remove("stream_options");
-        if text_only {
-            for key in ["tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"] { m.remove(key); }
-        }
-    })
 }
 
 pub fn answer(completion: Vec<u8>, streaming: bool) -> Result<(&'static str, Vec<u8>), DoorFailure> {

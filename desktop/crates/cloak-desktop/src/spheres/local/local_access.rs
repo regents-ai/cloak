@@ -6,6 +6,7 @@
 use crate::spheres::local::profile_security::page_form;
 use crate::spheres::settings::SettingsAnchor;
 use crate::workspace::WorkspaceWindow;
+use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_desktop_service::{LifecycleEvent, LocalAccessSnapshot};
 use cloak_platform::{
     APPLE_INTELLIGENCE_SETTINGS_URL, AppleFoundationStatus, PersonalDataAccessStatus,
@@ -189,9 +190,9 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    fn toggle_personal_data_source(
+    fn toggle_local_access(
         &mut self,
-        source: PersonalDataSource,
+        source: Option<PersonalDataSource>,
         next_enabled: bool,
         cx: &mut Context<Self>,
     ) {
@@ -199,80 +200,27 @@ impl WorkspaceWindow {
             return;
         };
         let ui = local_access_ui_entity(&self.window_id, cx);
-        if ui.read(cx).busy_sources.contains(&source) {
-            return;
-        }
-        let idx = source_idx(source);
         let req_gen = ui.update(cx, |st, _| {
-            st.busy_sources.insert(source);
-            st.last_error = None;
-            st.last_notice = None;
-            st.source_gens[idx] = st.source_gens[idx].saturating_add(1);
-            st.source_gens[idx]
+            let (busy, op_gen) = match source {
+                Some(src) => (
+                    !st.busy_sources.insert(src),
+                    &mut st.source_gens[source_idx(src)],
+                ),
+                None => (
+                    std::mem::replace(&mut st.busy_apple_fm, true),
+                    &mut st.apple_fm_gen,
+                ),
+            };
+            if busy {
+                return None;
+            }
+            (st.last_error, st.last_notice) = (None, None);
+            *op_gen = op_gen.saturating_add(1);
+            Some(*op_gen)
         });
-        cx.notify();
-
-        let service = self.service.clone();
-        let window_id = self.window_id.clone();
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    let result = service.set_local_access_source_enabled(source, next_enabled);
-                    let (seq, latest) = service.local_access_snapshot_versioned();
-                    (result, seq, latest)
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                let ent = local_access_ui_entity(&window_id, cx);
-                let live_gen = this.local_action_generation(cx);
-                ent.update(cx, |st, _| {
-                    if st.source_gens[idx] != req_gen {
-                        return;
-                    }
-                    st.busy_sources.remove(&source);
-                    if live_gen != Some(action_gen) {
-                        return;
-                    }
-                    if res.1 > 0 {
-                        st.apply_versioned_snapshot(action_gen, res.1, res.2);
-                    }
-                    match res.0 {
-                        Ok(_) => {
-                            let state = Fmt::pick(next_enabled, "enabled", "turned off");
-                            st.last_notice = Some(format!(
-                                "{} {state} for on-device local chats.",
-                                source.title()
-                            ));
-                            st.last_error = None;
-                        }
-                        Err(err) => {
-                            st.last_error = Some(err.to_string());
-                            st.last_notice = None;
-                        }
-                    }
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn toggle_apple_foundation_models(&mut self, next_enabled: bool, cx: &mut Context<Self>) {
-        let Some(action_gen) = self.local_action_generation(cx) else {
+        let Some(req_gen) = req_gen else {
             return;
         };
-        let ui = local_access_ui_entity(&self.window_id, cx);
-        if ui.read(cx).busy_apple_fm {
-            return;
-        }
-        let req_gen = ui.update(cx, |st, _| {
-            st.busy_apple_fm = true;
-            st.last_error = None;
-            st.last_notice = None;
-            st.apple_fm_gen = st.apple_fm_gen.saturating_add(1);
-            st.apple_fm_gen
-        });
         cx.notify();
 
         let service = self.service.clone();
@@ -281,7 +229,14 @@ impl WorkspaceWindow {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = service.set_local_use_apple_foundation_models(next_enabled);
+                    let result = match source {
+                        Some(src) => service
+                            .set_local_access_source_enabled(src, next_enabled)
+                            .map(|_| ()),
+                        None => service
+                            .set_local_use_apple_foundation_models(next_enabled)
+                            .map(|_| ()),
+                    };
                     let (seq, latest) = service.local_access_snapshot_versioned();
                     (result, seq, latest)
                 })
@@ -289,25 +244,37 @@ impl WorkspaceWindow {
             let _ = weak.update(cx, |this, cx| {
                 let ent = local_access_ui_entity(&window_id, cx);
                 let live_gen = this.local_action_generation(cx);
-                let mut applied = false;
+                let mut sync_tray = false;
                 ent.update(cx, |st, _| {
-                    if st.apple_fm_gen != req_gen {
+                    let matched = match source {
+                        Some(src) => st.source_gens[source_idx(src)] == req_gen,
+                        None => st.apple_fm_gen == req_gen,
+                    };
+                    if !matched {
                         return;
                     }
-                    st.busy_apple_fm = false;
+                    match source {
+                        Some(src) => _ = st.busy_sources.remove(&src),
+                        None => st.busy_apple_fm = false,
+                    }
                     if live_gen != Some(action_gen) {
                         return;
                     }
                     if res.1 > 0 {
                         st.apply_versioned_snapshot(action_gen, res.1, res.2);
-                        applied = true;
+                        sync_tray = source.is_none();
                     }
                     match res.0 {
-                        Ok(_) => {
+                        Ok(()) => {
                             let state = Fmt::pick(next_enabled, "enabled", "turned off");
-                            st.last_notice = Some(format!(
-                                "Apple Foundation Models {state} for local answers."
-                            ));
+                            st.last_notice = Some(match source {
+                                Some(src) => {
+                                    format!("{} {state} for on-device local chats.", src.title())
+                                }
+                                None => {
+                                    format!("Apple Foundation Models {state} for local answers.")
+                                }
+                            });
                             st.last_error = None;
                         }
                         Err(err) => {
@@ -316,7 +283,7 @@ impl WorkspaceWindow {
                         }
                     }
                 });
-                if applied {
+                if sync_tray {
                     this.sync_native_tray_state(cx);
                 }
                 cx.notify();
@@ -325,13 +292,16 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    pub(super) fn render_local_access_page_impl(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_local_access_page_impl(
+        &self,
+        door: &DoorGatewaySnapshot,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let caps = PlatformCapabilities::current();
         let sess = self.session.read(cx).clone();
         let ro = sess.locked || self.service.has_external_readonly_host();
-        let door = self.service.door_gateway_snapshot();
         let port = door.bound_port.unwrap_or(door.configured_port);
-        let status = sess.door_status_label(door.paused, &door);
+        let status = sess.door_status_label(door.paused, door);
         let ui = local_access_ui_entity(&self.window_id, cx);
         let (snap_opt, snap_service_gen, loading, busy_sources, busy_fm, err_msg, notice_msg) = {
             let st = ui.read(cx);
@@ -497,7 +467,7 @@ impl WorkspaceWindow {
                     },
                     if fm_enabled { Btn::Ghost } else { Btn::Primary },
                     fm_toggle_disabled,
-                    move |this, cx| this.toggle_apple_foundation_models(!fm_enabled, cx),
+                    move |this, cx| this.toggle_local_access(None, !fm_enabled, cx),
                     cx,
                 ))
                 .child(Btn::view(
@@ -602,7 +572,7 @@ impl WorkspaceWindow {
                         Btn::Primary
                     },
                     btn_disabled,
-                    move |this, cx| this.toggle_personal_data_source(source, next_enabled, cx),
+                    move |this, cx| this.toggle_local_access(Some(source), next_enabled, cx),
                     cx,
                 ));
                 // An older preference can be on before macOS has granted this app access.
@@ -612,7 +582,7 @@ impl WorkspaceWindow {
                         "Allow…",
                         Btn::Primary,
                         btn_disabled,
-                        move |this, cx| this.toggle_personal_data_source(source, true, cx),
+                        move |this, cx| this.toggle_local_access(Some(source), true, cx),
                         cx,
                     ));
                 }

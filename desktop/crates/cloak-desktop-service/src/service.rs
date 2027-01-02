@@ -90,6 +90,15 @@ pub(crate) struct ServiceInner {
     pub(crate) local_ipc: Option<crate::ipc::LocalIpcServer>,
 }
 
+impl ServiceInner {
+    pub(crate) fn data_dir(&self) -> PathBuf {
+        self.db_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.workspace_agent.workspace_root.clone())
+    }
+}
+
 /// Shared UI-agnostic desktop application service.
 #[derive(Clone)]
 pub struct DesktopService {
@@ -149,22 +158,18 @@ fn default_platform_owner_presence_auth() -> Arc<dyn OwnerPresenceAuth> {
 
 fn derive_owner_identity(dir: &Path) -> (Uuid, String) {
     use std::env::consts::{ARCH, OS};
-
-    let mut hasher = Sha256::new();
-    hasher.update(b"cloak-desktop-owner:v1:");
-    hasher.update(OS.as_bytes());
-    hasher.update(b":");
-    hasher.update(ARCH.as_bytes());
-    hasher.update(b":");
-    hasher.update(dir.to_string_lossy().as_bytes());
-    let digest = hasher.finalize();
+    let digest = Sha256::digest(format!(
+        "cloak-desktop-owner:v1:{OS}:{ARCH}:{}",
+        dir.to_string_lossy()
+    ));
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let principal = Uuid::from_bytes(bytes);
-    let device_id = format!("cloak-desktop-{OS}-{ARCH}");
-    (principal, device_id)
+    (
+        Uuid::from_bytes(bytes),
+        format!("cloak-desktop-{OS}-{ARCH}"),
+    )
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -207,12 +212,43 @@ impl DesktopService {
         readonly_host_dir: Option<&Path>,
         fixture_mode: bool,
     ) -> Result<Self, ServiceError> {
-        let runtime_bridge =
-            RuntimeBridge::new().map_err(|err| ServiceError::Runtime(err.to_string()))?;
         let db_path = dir.join("host_ledger.sqlite");
-        let ledger = HostLedger::open(&db_path)?;
+        let (
+            (ledger, saved_meta, preferences),
+            (runtime_bridge, governor, platform_caps, (owner_principal_id, device_id)),
+            (readonly_host_snapshot, mac_archive_available),
+        ) = std::thread::scope(|s| -> Result<_, ServiceError> {
+            let sys_t = s.spawn(|| {
+                (
+                    RuntimeBridge::new(),
+                    init_memory_governor(),
+                    PlatformCapabilities::current(),
+                    derive_owner_identity(dir),
+                )
+            });
+            let ro_t = s.spawn(|| {
+                #[cfg(target_os = "macos")]
+                let arch = !fixture_mode && crate::mac_upgrade::has_archive(dir);
+                #[cfg(not(target_os = "macos"))]
+                let arch = false;
+                // `attach_readonly_host_dir` populates the snapshot when `readonly_host_dir` is Some.
+                (inspect_readonly_host_dir(None), arch)
+            });
+            let ledger = HostLedger::open(&db_path)?;
+            let saved_meta = ledger.load_saved_meta()?;
+            let preferences = ledger.load_preferences()?;
+            let err = || ServiceError::Runtime("Startup initialization failed.".into());
+            Ok((
+                (ledger, saved_meta, preferences),
+                sys_t.join().map_err(|_| err())?,
+                ro_t.join().map_err(|_| err())?,
+            ))
+        })?;
+        #[cfg(not(target_os = "macos"))]
+        let _ = mac_archive_available;
+        let runtime_bridge =
+            runtime_bridge.map_err(|err| ServiceError::Runtime(err.to_string()))?;
         // An interrupted first launch can leave a database without any saved settings.
-        let saved_meta = ledger.load_saved_meta()?;
         let is_fresh = saved_meta.is_none();
         let mut meta = saved_meta.unwrap_or_default();
         if !fixture_mode && is_fresh {
@@ -224,7 +260,10 @@ impl DesktopService {
             && readonly_host_dir.is_none_or(|host| host == dir)
         {
             let imported = crate::mac_upgrade::initialize(dir, &meta, is_fresh).map_err(|_| {
-                ServiceError::Runtime("Couldn’t read your previous Mac privacy settings. Check access and reopen Cloak.".into())
+                ServiceError::Runtime(
+                    "Couldn’t read your previous Mac privacy settings. Check access and reopen Cloak."
+                        .into(),
+                )
             })?;
             if let Some(imported) = &imported {
                 let cfg = &imported.config;
@@ -248,27 +287,24 @@ impl DesktopService {
             .transpose()
             .map_err(|err| ServiceError::Worker(err.to_string()))?;
         let now_unix = Utc::now().timestamp();
-        let private_unlock_monotonic = if fixture_mode {
-            None
-        } else if let Some(until) = meta.private_unlocked_until_unix {
-            let rem = until.saturating_sub(now_unix);
-            if rem > 0 {
+        let private_unlock_monotonic = (!fixture_mode)
+            .then_some(meta.private_unlocked_until_unix)
+            .flatten()
+            .and_then(|until| {
+                let rem = until.saturating_sub(now_unix);
+                if rem <= 0 {
+                    meta.private_unlocked_until_unix = None;
+                    return None;
+                }
                 let capped = rem.min(crate::domains::types::PRIVATE_UNLOCK_TTL_SECS);
                 if capped != rem {
                     meta.private_unlocked_until_unix = Some(now_unix.saturating_add(capped));
                 }
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(capped as u64))
-            } else {
-                meta.private_unlocked_until_unix = None;
-                None
-            }
-        } else {
-            None
-        };
+            });
         if !fixture_mode && !is_fresh {
             meta.service_generation = meta.service_generation.saturating_add(1);
         }
-        let preferences = ledger.load_preferences()?;
         #[cfg(any(test, feature = "fixture-pilot"))]
         let preferences = match preferences {
             None if fixture_mode => {
@@ -298,14 +334,11 @@ impl DesktopService {
         if is_fresh || !fixture_mode {
             ledger.save_meta(&meta)?;
         }
-        let disposable_apps_home = dir.join(if fixture_mode {
-            "disposable_apps_home"
-        } else {
-            "apps_home"
-        });
-        let cloak_onefold_data_dir = dir.join("cloak_onefold_data");
-        let readonly_host_snapshot = inspect_readonly_host_dir(readonly_host_dir);
-        let governor = init_memory_governor();
+        let workspace_agent = WorkspaceAgentState::new(
+            dir.to_path_buf(),
+            readonly_host_dir.map(Path::to_path_buf),
+            fixture_mode,
+        );
         #[cfg(any(test, feature = "fixture-pilot"))]
         let messages = if fixture_mode {
             Self::fixture_chat_messages()
@@ -314,7 +347,6 @@ impl DesktopService {
         };
         #[cfg(not(any(test, feature = "fixture-pilot")))]
         let messages = Vec::new();
-
         let inner = ServiceInner {
             ledger,
             #[cfg(any(test, feature = "fixture-pilot"))]
@@ -323,7 +355,7 @@ impl DesktopService {
             private_unlock_monotonic,
             ledger_was_fresh: is_fresh,
             #[cfg(target_os = "macos")]
-            mac_archive_available: !fixture_mode && crate::mac_upgrade::has_archive(dir),
+            mac_archive_available,
             fixture_mode,
             os_auth_in_progress: false,
             presence_lock_epoch: 0,
@@ -343,8 +375,12 @@ impl DesktopService {
             preferences,
             ephemeral_chat_notes: BTreeMap::new(),
             pending_share_plan: None,
-            disposable_apps_home,
-            cloak_onefold_data_dir,
+            disposable_apps_home: dir.join(if fixture_mode {
+                "disposable_apps_home"
+            } else {
+                "apps_home"
+            }),
+            cloak_onefold_data_dir: dir.join("cloak_onefold_data"),
             readonly_host_dir: readonly_host_dir.map(Path::to_path_buf),
             readonly_host_snapshot,
             pending_oauth_callbacks: BTreeMap::new(),
@@ -354,11 +390,7 @@ impl DesktopService {
             monerium_loopback_error: None,
             #[cfg(test)]
             monerium_loopback_override: None,
-            workspace_agent: WorkspaceAgentState::new(
-                dir.to_path_buf(),
-                readonly_host_dir.map(Path::to_path_buf),
-                fixture_mode,
-            ),
+            workspace_agent,
             skycloak: SkycloakDomainState::default(),
             door_gateway: DoorGatewaySlot::new_unattached(),
             #[cfg(feature = "pack-private-crypto")]
@@ -372,25 +404,29 @@ impl DesktopService {
             boundless: Default::default(),
             local_ipc: None,
         };
-        let (owner_principal_id, device_id) = derive_owner_identity(dir);
         let svc = Self {
             inner: Arc::new(Mutex::new(inner)),
             dispatch_invalidation_gate: Arc::new(Mutex::new(())),
             agent_home_gate: Arc::new(Mutex::new(())),
             runtime_bridge,
-            platform_caps: PlatformCapabilities::current(),
+            platform_caps,
             owner_presence_auth: default_platform_owner_presence_auth(),
             owner_principal_id,
             device_id,
             aztec_runtime: crate::domains::aztec::AztecRuntimeSlot::new(),
             zama_runtime: crate::domains::zama::ZamaRuntimeSlot::new(),
         };
-        svc.init_door_gateway();
-        if !is_fresh && cloak_core::starfish_journal::default_starfish_journal_path(dir).exists() {
-            let _ = cloak_core::starfish_journal::reconcile_interrupted_operations(dir, Utc::now());
-        }
-        svc.reconcile_monerium_on_startup();
-        svc.reconcile_zama_on_startup();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                use cloak_core::starfish_journal as sj;
+                if !is_fresh && sj::default_starfish_journal_path(dir).exists() {
+                    let _ = sj::reconcile_interrupted_operations(dir, Utc::now());
+                }
+                svc.reconcile_monerium_on_startup();
+                svc.reconcile_zama_on_startup();
+            });
+            svc.init_door_gateway();
+        });
         svc.reconcile_skycloak_on_startup();
         #[cfg(any(test, feature = "fixture-pilot"))]
         if !is_fresh {
@@ -403,9 +439,8 @@ impl DesktopService {
             svc.sync_door_gateway_from_meta();
         }
         let external_readonly = readonly_host_dir.is_some_and(|ro| {
-            let canon_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-            let canon_ro = std::fs::canonicalize(ro).unwrap_or_else(|_| ro.to_path_buf());
-            canon_dir != canon_ro
+            let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            ro != dir && canon(dir) != canon(ro)
         });
         if !fixture_mode && !external_readonly {
             svc.resume_payments_on_startup();
@@ -590,11 +625,7 @@ impl DesktopService {
     }
 
     pub fn data_dir(&self) -> PathBuf {
-        let g = self.inner.lock().expect("service lock");
-        g.db_path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| g.workspace_agent.workspace_root.clone())
+        self.inner.lock().expect("service lock").data_dir()
     }
 
     pub fn subscribe(&self, capacity: usize) -> Arc<Mutex<EventSubscriber>> {
@@ -635,7 +666,7 @@ impl DesktopService {
                 let snap = build_snapshot_locked(&g)?;
                 let seq = snap.cursor_seq;
                 let sgen = snap.service_generation;
-                let mut sub = subscriber.lock().unwrap_or_else(|e| e.into_inner());
+                let mut sub = lock_unpoisoned(subscriber);
                 sub.apply_snapshot_resync(seq);
                 drop(g);
                 Ok(vec![ServiceEvent {
@@ -778,9 +809,13 @@ pub(crate) fn broadcast_save_ack(g: &mut ServiceInner, ack: ThreadSaveAck) {
     broadcast_event(g, event);
 }
 
-type ServiceSlotEntries<T> = Vec<(std::sync::Weak<std::sync::Mutex<ServiceInner>>, T)>;
+pub(crate) fn lock_unpoisoned<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
-pub(crate) struct ServiceSlotMap<T>(std::sync::OnceLock<std::sync::Mutex<ServiceSlotEntries<T>>>);
+type ServiceSlotEntries<T> = Vec<(std::sync::Weak<Mutex<ServiceInner>>, T)>;
+
+pub(crate) struct ServiceSlotMap<T>(std::sync::OnceLock<Mutex<ServiceSlotEntries<T>>>);
 
 impl<T: Clone> ServiceSlotMap<T> {
     pub(crate) const fn new() -> Self {
@@ -789,25 +824,21 @@ impl<T: Clone> ServiceSlotMap<T> {
 
     pub(crate) fn prune(&self) {
         if let Some(reg) = self.0.get() {
-            let mut g = reg.lock().unwrap_or_else(|e| e.into_inner());
-            g.retain(|(weak, _)| weak.strong_count() > 0);
+            lock_unpoisoned(reg).retain(|(weak, _)| weak.strong_count() > 0);
         }
     }
 
     pub(crate) fn get(&self, svc: &DesktopService) -> Option<T> {
-        let reg = self.0.get()?;
         let target = Arc::downgrade(&svc.inner);
-        let g = reg.lock().unwrap_or_else(|e| e.into_inner());
-        g.iter()
+        lock_unpoisoned(self.0.get()?)
+            .iter()
             .find(|(weak, _)| std::sync::Weak::ptr_eq(weak, &target))
             .map(|(_, s)| s.clone())
     }
 
     pub(crate) fn get_or_init(&self, svc: &DesktopService, init: impl FnOnce(&Path) -> T) -> T {
-        let target = Arc::downgrade(&svc.inner);
-        let data_dir = svc.data_dir();
-        let reg = self.0.get_or_init(|| std::sync::Mutex::new(Vec::new()));
-        let mut g = reg.lock().unwrap_or_else(|e| e.into_inner());
+        let (target, data_dir) = (Arc::downgrade(&svc.inner), svc.data_dir());
+        let mut g = lock_unpoisoned(self.0.get_or_init(|| Mutex::new(Vec::new())));
         g.retain(|(weak, _)| weak.strong_count() > 0);
         if let Some((_, slot)) = g
             .iter()
@@ -818,6 +849,31 @@ impl<T: Clone> ServiceSlotMap<T> {
         let slot = init(&data_dir);
         g.push((target, slot.clone()));
         slot
+    }
+}
+
+pub(crate) struct BoundedPathCache<V>(
+    std::sync::OnceLock<Mutex<std::collections::HashMap<PathBuf, V>>>,
+);
+
+impl<V: Clone> BoundedPathCache<V> {
+    pub(crate) const fn new() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+
+    pub(crate) fn get(&self, key: &Path) -> Option<V> {
+        lock_unpoisoned(self.0.get()?).get(key).cloned()
+    }
+
+    pub(crate) fn insert(&self, key: PathBuf, value: V) {
+        let mut g = lock_unpoisoned(
+            self.0
+                .get_or_init(|| Mutex::new(std::collections::HashMap::new())),
+        );
+        if g.len() >= 16 && !g.contains_key(&key) {
+            g.clear();
+        }
+        g.insert(key, value);
     }
 }
 

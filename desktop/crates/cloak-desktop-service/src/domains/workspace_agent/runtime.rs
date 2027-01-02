@@ -14,10 +14,13 @@
 
 use crate::domains::boundless_sessions::{BoundlessRailKind, BoundlessReceiptEntry};
 use crate::domains::door_gateway::{
-    load_readonly_cloak_config as load_readonly_config, resolve_tor_socket_addr,
+    LocalHeavyLeaseGuard, load_readonly_cloak_config as load_readonly_config,
+    resolve_tor_socket_addr,
 };
 use crate::domains::external_mcp::{ExternalMcpAgentTool, LocalAskMcp};
-use crate::domains::local_runtime::engines::{MAX_CUSTOM_ENDPOINTS, nanocode, read_engines_config};
+use crate::domains::local_runtime::engines::{
+    ErrCtx, MAX_CUSTOM_ENDPOINTS, nanocode, read_engines_config,
+};
 use cloak_agent_client::{
     AgentService, AgentServiceConfig, AgentSessionSnapshot, DoorHttpTransport, HostModelTransport,
     SessionPhase, StagedProposal, locate_agent_worker_binary,
@@ -60,7 +63,7 @@ use cloak_core::{
     is_strict_loopback_endpoint, jcs::parse_strict_tool_arguments_json,
 };
 use cloak_door::local_server::{
-    LocalLoopbackClient, LocalServerError, TargetEvidence, discover_loopback_servers_with_custom,
+    LocalLoopbackClient, LocalServerError, discover_loopback_servers_with_custom,
     format_local_request_error, is_discovered_server_ready, is_omlx_native_video_model_type,
     omlx_supports_v088, parse_target_evidence_from_models_list,
 };
@@ -210,8 +213,12 @@ pub(crate) fn map_route_to_door(route_id: &str) -> Option<DoorRoute> {
 /// Resolves a catalog display name, stable model ID, or raw model string to the exact upstream
 /// wire model ID WITHOUT corrupting colon-tagged models like `qwen3:8b`, `claude-sonnet-4.5:zdr`,
 /// or `:free`.
+fn clean_opt(s: Option<&str>) -> Option<&str> {
+    s.map(str::trim).filter(|s| !s.is_empty())
+}
+
 fn wire_model_id(route_id: &str, selected_model_id: Option<&str>, selected_model: &str) -> String {
-    let trimmed_id = selected_model_id.map(str::trim).filter(|s| !s.is_empty());
+    let trimmed_id = clean_opt(selected_model_id);
     let trimmed = selected_model.trim();
     if route_id == "local"
         && let Some(id) = trimmed_id
@@ -269,19 +276,8 @@ pub(crate) fn is_gguf_engine(engine: &str) -> bool {
     engine.eq_ignore_ascii_case("llama.cpp") || engine.eq_ignore_ascii_case("gguf")
 }
 
-fn is_mlx_engine(engine: &str) -> bool {
-    engine.eq_ignore_ascii_case("mlx") || engine.eq_ignore_ascii_case("vmlx")
-}
-
 fn host_supports_mlx() -> bool {
     cfg!(all(target_os = "macos", target_arch = "aarch64"))
-}
-
-fn spec_runnable_on_host(spec: &CatalogModelSpec) -> bool {
-    !spec.is_external_decision_runtime()
-        && (spec.is_gguf
-            || is_gguf_engine(&spec.engine)
-            || (is_mlx_engine(&spec.engine) && host_supports_mlx()))
 }
 
 /// Live local engine, valid only for the lifetime of the process started in Local Servers.
@@ -520,12 +516,14 @@ pub(crate) fn collect_live_local_models(
     let st = managed_llama.status();
     let running_id = st
         .running
-        .then(|| st.model_id.as_deref().unwrap_or("").trim())
-        .filter(|s| !s.is_empty());
+        .then_some(st.model_id.as_deref())
+        .flatten()
+        .and_then(|s| clean_opt(Some(s)));
     let running_name = st
         .running
-        .then(|| st.model_name.as_deref().unwrap_or("").trim())
-        .filter(|s| !s.is_empty());
+        .then_some(st.model_name.as_deref())
+        .flatten()
+        .and_then(|s| clean_opt(Some(s)));
 
     let mut entries: Vec<ResolvedLocalModel> = Vec::new();
     let mut key_to_idx: BTreeMap<String, usize> = BTreeMap::new();
@@ -545,6 +543,12 @@ pub(crate) fn collect_live_local_models(
             &spec.manifest_name,
             &spec.display_name,
         ) || managed.is_some();
+        let runnable = !spec.is_external_decision_runtime()
+            && (spec.is_gguf
+                || is_gguf_engine(&spec.engine)
+                || ((spec.engine.eq_ignore_ascii_case("mlx")
+                    || spec.engine.eq_ignore_ascii_case("vmlx"))
+                    && host_supports_mlx()));
         entries.push(ResolvedLocalModel {
             picker: LocalPickerModel {
                 model_id: spec.id.clone(),
@@ -553,7 +557,7 @@ pub(crate) fn collect_live_local_models(
                 engine: managed.map_or_else(|| spec.engine.clone(), |m| m.kind_label.clone()),
                 total_bytes: spec.total_bytes,
                 context_tokens: spec.context_tokens,
-                runnable_on_host: spec_runnable_on_host(spec),
+                runnable_on_host: runnable,
                 running,
                 ..Default::default()
             },
@@ -623,6 +627,23 @@ pub(crate) fn collect_live_local_models(
         });
     }
 
+    let push_fallback =
+        |entries: &mut Vec<ResolvedLocalModel>, id: &str, disp: &str, eng: String| {
+            entries.push(ResolvedLocalModel {
+                picker: LocalPickerModel {
+                    model_id: id.to_owned(),
+                    manifest_name: id.to_owned(),
+                    display_name: disp.to_owned(),
+                    engine: eng,
+                    installed: true,
+                    runnable_on_host: true,
+                    running: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        };
+
     // If `managed_llama` is running a model not present in catalog/imports, expose it honestly.
     if st.running
         && !entries
@@ -630,19 +651,12 @@ pub(crate) fn collect_live_local_models(
             .any(|e| e.picker.running && is_gguf_engine(&e.picker.engine))
         && let Some(rid) = running_id.or(running_name)
     {
-        entries.push(ResolvedLocalModel {
-            picker: LocalPickerModel {
-                model_id: rid.to_owned(),
-                manifest_name: rid.to_owned(),
-                display_name: running_name.unwrap_or(rid).to_owned(),
-                engine: "llama.cpp".into(),
-                installed: true,
-                runnable_on_host: true,
-                running: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        push_fallback(
+            &mut entries,
+            rid,
+            running_name.unwrap_or(rid),
+            "llama.cpp".into(),
+        );
     }
 
     if let Some(mlx) = managed_mlx
@@ -656,19 +670,7 @@ pub(crate) fn collect_live_local_models(
                 )
         })
     {
-        entries.push(ResolvedLocalModel {
-            picker: LocalPickerModel {
-                model_id: served.to_owned(),
-                manifest_name: served.to_owned(),
-                display_name: disp.to_owned(),
-                engine: mlx.kind_label.clone(),
-                installed: true,
-                runnable_on_host: true,
-                running: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        push_fallback(&mut entries, served, disp, mlx.kind_label.clone());
     }
 
     // Stable rank sort: Running -> Installed curated runnable -> Imported runnable ->
@@ -721,7 +723,7 @@ pub(crate) fn local_model_matches(
     candidate_manifest: &str,
     candidate_display: &str,
 ) -> bool {
-    if let Some(req_id) = requested_id.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(req_id) = clean_opt(requested_id) {
         if req_id.starts_with("imported:") && candidate_id.starts_with("imported:") {
             return req_id.eq_ignore_ascii_case(candidate_id);
         }
@@ -853,22 +855,21 @@ const SURPLUS_PAYMENT_UNCERTAIN: &str = concat!(
     "Your draft was preserved."
 );
 
+fn read_json_opt<T: serde::de::DeserializeOwned>(path: &Path, max: u64, label: &str) -> Option<T> {
+    let bytes = read_bounded_regular_file_if_present(path, max, label).ok()??;
+    serde_json::from_slice(&bytes).ok()
+}
+
 pub(crate) fn read_surplus_payment_guard(data_dir: &Path) -> Option<SurplusPaymentGuard> {
-    let sidecar = data_dir.join(SURPLUS_GUARD_SIDECAR);
-    if let Ok(Some(bytes)) =
-        read_bounded_regular_file_if_present(&sidecar, 64 * 1024, SURPLUS_GUARD_SIDECAR)
-        && let Ok(g) = serde_json::from_slice::<SurplusPaymentGuard>(&bytes)
-    {
-        return Some(g);
-    }
-    let cfg_path = data_dir.join("config.json");
-    if let Ok(Some(bytes)) =
-        read_bounded_regular_file_if_present(&cfg_path, 2 * 1024 * 1024, "config.json")
-        && let Ok(cfg) = serde_json::from_slice::<CloakConfig>(&bytes)
-    {
-        return cfg.surplus_uncertain_payment;
-    }
-    None
+    read_json_opt(
+        &data_dir.join(SURPLUS_GUARD_SIDECAR),
+        64 * 1024,
+        SURPLUS_GUARD_SIDECAR,
+    )
+    .or_else(|| {
+        read_json_opt::<CloakConfig>(&data_dir.join("config.json"), 2 << 20, "config.json")
+            .and_then(|cfg| cfg.surplus_uncertain_payment)
+    })
 }
 
 pub(crate) fn persist_surplus_payment_guard(
@@ -888,6 +889,16 @@ pub(crate) fn persist_surplus_payment_guard(
     fn io_err(e: impl std::fmt::Display) -> std::io::Error {
         std::io::Error::other(e.to_string())
     }
+    fn write_json(path: &Path, val: &impl serde::Serialize, label: &str) -> std::io::Result<()> {
+        let out =
+            serde_json::to_vec_pretty(val).map_err(|e| io_err(format!("encode {label}: {e}")))?;
+        write_owner_only_atomically(path, &out).map_err(io_err)
+    }
+    let remove_if_present = |p: &Path| match fs::remove_file(p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_err(format!("remove surplus guard: {e}"))),
+    };
     with_file_lock::<(), std::io::Error>(lock_target, || {
         if cfg_path.exists() {
             let bytes = read_bounded_regular_file_if_present(&cfg_path, 2 << 20, "config.json")
@@ -902,47 +913,27 @@ pub(crate) fn persist_surplus_payment_guard(
                 return Ok(());
             }
             cfg.surplus_uncertain_payment = guard.clone();
-            let out = serde_json::to_vec_pretty(&cfg)
-                .map_err(|e| io_err(format!("encode config.json: {e}")))?;
-            write_owner_only_atomically(&cfg_path, &out).map_err(io_err)?;
+            write_json(&cfg_path, &cfg, "config.json")?;
             if guard.is_none() {
-                remove_file_if_present(&sidecar)
-                    .map_err(|e| io_err(format!("remove surplus guard: {e}")))?;
+                remove_if_present(&sidecar)?;
             }
             return Ok(());
         }
         match guard {
-            Some(g) => {
-                let out = serde_json::to_vec_pretty(&g)
-                    .map_err(|e| io_err(format!("encode guard: {e}")))?;
-                write_owner_only_atomically(&sidecar, &out).map_err(io_err)?;
+            Some(g) => write_json(&sidecar, &g, "guard")?,
+            None if expected_clear.is_none_or(|exp| {
+                read_json_opt::<SurplusPaymentGuard>(&sidecar, 64 * 1024, SURPLUS_GUARD_SIDECAR)
+                    .as_ref()
+                    == Some(exp)
+            }) =>
+            {
+                remove_if_present(&sidecar)?
             }
-            None => {
-                let matches = expected_clear.is_none_or(|exp| {
-                    read_bounded_regular_file_if_present(&sidecar, 64 * 1024, SURPLUS_GUARD_SIDECAR)
-                        .ok()
-                        .flatten()
-                        .and_then(|b| serde_json::from_slice::<SurplusPaymentGuard>(&b).ok())
-                        .as_ref()
-                        == Some(exp)
-                });
-                if matches {
-                    remove_file_if_present(&sidecar)
-                        .map_err(|e| io_err(format!("remove surplus guard: {e}")))?;
-                }
-            }
+            None => {}
         }
         Ok(())
     })
-    .map_err(|e| format!("Could not persist Surplus payment guard: {e}"))
-}
-
-fn remove_file_if_present(path: &Path) -> std::io::Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
+    .ctx("Could not persist Surplus payment guard")
 }
 
 fn record_payment_persist_audit(service: &DesktopService, event_kind: &str, message: &str) {
@@ -986,26 +977,19 @@ pub(super) fn with_readonly_credential_stores<T>(
             Ok(s) => s,
             Err(e) => {
                 if !is_ro {
-                    primary_err = Some(format!(
-                        concat!(
-                            "Could not read Cloak credentials vault ({}). ",
-                            "Check your vault unlock or credentials.enc — your draft was preserved."
-                        ),
-                        e
-                    ));
+                    primary_err = Some(preserved_dash(format!(
+                        "Could not read Cloak credentials vault ({e}). \
+                         Check your vault unlock or credentials.enc"
+                    )));
                 }
                 continue;
             }
         };
         if store.is_locked() {
             if !is_ro {
-                primary_err = Some(
-                    concat!(
-                        "Cloak credentials vault is locked. Unlock Cloak first before sending ",
-                        "— your draft was preserved."
-                    )
-                    .into(),
-                );
+                primary_err = Some(preserved_dash(
+                    "Cloak credentials vault is locked. Unlock Cloak first before sending",
+                ));
             }
             continue;
         }
@@ -1279,6 +1263,13 @@ pub(crate) struct LocalEndpointSpec {
     custom_endpoints: Vec<String>,
 }
 
+type OpenedLocalEndpoint = (
+    String,
+    String,
+    LoopbackUpstreamAdapter,
+    Option<LocalHeavyLeaseGuard>,
+);
+
 impl LocalEndpointSpec {
     fn from_plan(
         plan: LocalEndpointPlan,
@@ -1336,7 +1327,7 @@ impl LocalEndpointSpec {
         target: &StreamTarget,
         managed_llama: &ManagedLlamaRuntime,
         cancel: &ActiveRunCancel,
-    ) -> Result<(String, String, LoopbackUpstreamAdapter), Result<&'static str, String>> {
+    ) -> Result<OpenedLocalEndpoint, Result<&'static str, String>> {
         if let LocalEndpointPlan::ApprovedExternal(approved) = &self.plan
             && approved.kind.as_deref() == Some(nanocode::KIND)
         {
@@ -1357,7 +1348,7 @@ impl LocalEndpointSpec {
                     .map_err(|_| Err(preserved("Couldn’t check Nanocode Offline.")))?
                     .map_err(|e| Err(preserved(e)))?,
             };
-            return Ok((approved.url.clone(), nanocode::MODEL.into(), upstream));
+            return Ok((approved.url.clone(), nanocode::MODEL.into(), upstream, None));
         }
         if self.model_id == nanocode::PICKER_ID && self.is_external() {
             return Err(Err(preserved(
@@ -1367,6 +1358,10 @@ impl LocalEndpointSpec {
         let (url, model) = self
             .resolve_async(service, target, managed_llama, cancel)
             .await?;
+        let lease = self
+            .is_private_managed_local()
+            .then(|| service.touch_local_chat_governor_lease(Some(&self.model_id)))
+            .flatten();
         let upstream = if let Some(client) = self.managed.as_ref().and_then(|ep| ep.client.as_ref())
         {
             LoopbackUpstreamAdapter::for_managed(client.0.clone())
@@ -1377,7 +1372,7 @@ impl LocalEndpointSpec {
         } else {
             LoopbackUpstreamAdapter::new(Some(url.clone())).map_err(|e| Err(preserved(e)))?
         };
-        Ok((url, model, upstream))
+        Ok((url, model, upstream, lease))
     }
 
     fn is_external(&self) -> bool {
@@ -1502,7 +1497,7 @@ pub(crate) fn resolve_builtin_local_endpoint(
     managed_llama: &ManagedLlamaRuntime,
     managed_mlx: Option<&ManagedLoopbackEndpoint>,
 ) -> Result<LocalEndpointPlan, String> {
-    let req_id_clean = selected_model_id.map(str::trim).filter(|s| !s.is_empty());
+    let req_id_clean = clean_opt(selected_model_id);
     let req_disp_clean = selected_model.trim();
     let req_label = if !req_disp_clean.is_empty() {
         req_disp_clean
@@ -1532,23 +1527,25 @@ pub(crate) fn resolve_builtin_local_endpoint(
             model_id: concrete_external_model().unwrap_or_else(|| "local".into()),
         });
     }
+    let running_plan = |url: String, model: &str| LocalEndpointPlan::Running {
+        url,
+        observed_model: model.to_owned(),
+    };
+    let approved_plan = |url, kind, explicit_model| {
+        LocalEndpointPlan::ApprovedExternal(ApprovedExternalTarget {
+            url,
+            kind,
+            explicit_model,
+        })
+    };
     if no_concrete_local {
         if let Some((url, kind)) = approved_external() {
-            return Ok(LocalEndpointPlan::ApprovedExternal(
-                ApprovedExternalTarget {
-                    url,
-                    kind,
-                    explicit_model: None,
-                },
-            ));
+            return Ok(approved_plan(url, kind, None));
         }
         if let Some(mlx) = managed_mlx
             && let Some((served, _)) = mlx.live_identity()
         {
-            return Ok(LocalEndpointPlan::Running {
-                url: mlx.base_url.clone(),
-                observed_model: served.to_owned(),
-            });
+            return Ok(running_plan(mlx.base_url.clone(), served));
         }
         return Err(preserved_dash(
             "No local model is installed or selected yet. \
@@ -1592,10 +1589,7 @@ pub(crate) fn resolve_builtin_local_endpoint(
                 )
             }))
     {
-        return Ok(LocalEndpointPlan::Running {
-            url: mlx.base_url.clone(),
-            observed_model: served.to_owned(),
-        });
+        return Ok(running_plan(mlx.base_url.clone(), served));
     }
     if let Some(entry) = matched_entry
         && entry.picker.installed
@@ -1648,26 +1642,19 @@ pub(crate) fn resolve_builtin_local_endpoint(
         let running_id = st.model_id.as_deref().unwrap_or("");
         let running_name = st.model_name.as_deref().unwrap_or(running_id);
         if matches_model(running_id, running_id, running_name) {
-            return Ok(LocalEndpointPlan::Running {
+            return Ok(running_plan(
                 url,
-                observed_model: if running_name.is_empty() {
+                if running_name.is_empty() {
                     wire_model
                 } else {
                     running_name
-                }
-                .to_owned(),
-            });
+                },
+            ));
         }
     }
 
     if let Some((url, kind)) = approved_external() {
-        return Ok(LocalEndpointPlan::ApprovedExternal(
-            ApprovedExternalTarget {
-                url,
-                kind,
-                explicit_model: concrete_external_model(),
-            },
-        ));
+        return Ok(approved_plan(url, kind, concrete_external_model()));
     }
 
     let avail: Vec<&str> = live_models
@@ -1772,14 +1759,8 @@ fn compose_private_local_prompt<'a>(
     if !endpoint.is_private_managed_local() {
         return std::borrow::Cow::Borrowed(input.prompt);
     }
-    let personal = input
-        .local_personal_context
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let folder = input
-        .local_folder_context
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let personal = clean_opt(input.local_personal_context);
+    let folder = clean_opt(input.local_folder_context);
     match (personal, folder) {
         (None, None) => std::borrow::Cow::Borrowed(input.prompt),
         (Some(p), None) => {
@@ -1833,70 +1814,62 @@ fn build_local_openai_messages(
         ));
     }
     let is_mlx_exl3 = approved_kind.is_some_and(|k| k.eq_ignore_ascii_case("mlx-exl3"));
-    if is_mlx_exl3 {
-        return Err(preserved_dash(
-            "mlx-exl3 preview supports text-only inputs; remove image/video attachments or switch to a vision-capable local runtime",
-        ));
-    }
     let is_omlx = approved_kind.is_some_and(|k| k.eq_ignore_ascii_case("oMLX"));
-    if has_video && !endpoint.is_external() {
-        return Err(preserved_dash(
+    let is_muse = approved_kind.is_some_and(|k| k.eq_ignore_ascii_case("muse-inference"));
+    let builtin_vision =
+        matches!(&endpoint.plan, LocalEndpointPlan::AutoStart(m) if m.mmproj_path.is_some());
+    let total_media_bytes: u64 = input.local_media.iter().map(|m| m.bytes.len() as u64).sum();
+    if let Some(msg) = if is_mlx_exl3 {
+        Some(
+            "mlx-exl3 preview supports text-only inputs; remove image/video attachments or switch to a vision-capable local runtime",
+        )
+    } else if has_video && !endpoint.is_external() {
+        Some(
             "Local MP4 video decoding requires muse-inference (ExecuTorch) or oMLX 0.8.8+ on \
              127.0.0.1. Start or approve one in Local -> Local Servers, or remove the MP4 attachment",
-        ));
-    }
-    if has_video && has_image && is_omlx {
-        return Err(preserved_dash(
+        )
+    } else if has_video && has_image && is_omlx {
+        Some(
             "oMLX 0.8.8 does not support mixing MP4 video and images in the same request. \
              Remove the image or send them in separate turns",
-        ));
-    }
-    let is_muse = approved_kind.is_some_and(|k| k.eq_ignore_ascii_case("muse-inference"));
-    let builtin_supports_vision =
-        matches!(&endpoint.plan, LocalEndpointPlan::AutoStart(m) if m.mmproj_path.is_some());
-    let attach_multimodal = has_video || endpoint.is_external() || builtin_supports_vision;
-    if !attach_multimodal {
-        return Err(preserved_dash(
-            "Choose a local model that can read images or remove the image before sending",
-        ));
-    }
-    if (has_video && !is_omlx) || is_muse {
-        let total_media_bytes: u64 = input.local_media.iter().map(|m| m.bytes.len() as u64).sum();
-        if total_media_bytes > MUSE_INFERENCE_MAX_MEDIA_BYTES {
-            return Err(preserved_dash(
-                "Combined media attachments exceed muse-inference's 20 MiB local decoding cap. Trim or remove clips",
-            ));
-        }
+        )
+    } else if !(has_video || endpoint.is_external() || builtin_vision) {
+        Some("Choose a local model that can read images or remove the image before sending")
+    } else if ((has_video && !is_omlx) || is_muse)
+        && total_media_bytes > MUSE_INFERENCE_MAX_MEDIA_BYTES
+    {
+        Some(
+            "Combined media attachments exceed muse-inference's 20 MiB local decoding cap. Trim or remove clips",
+        )
+    } else {
+        None
+    } {
+        return Err(preserved_dash(msg));
     }
 
     let mut content_parts: Vec<Value> = Vec::with_capacity(input.local_media.len() + 1);
     for media in input.local_media {
-        match &media.kind {
-            LocalMediaKind::VideoMp4 => {
-                let data_uri = encode_mp4_data_uri(&media.bytes).map_err(preserved)?;
-                content_parts.push(json!({
-                    "type": "video_url",
-                    "video_url": { "url": data_uri },
-                }));
-            }
+        let (ty, key, url) = match &media.kind {
+            LocalMediaKind::VideoMp4 => (
+                "video_url",
+                "video_url",
+                encode_mp4_data_uri(&media.bytes).map_err(preserved)?,
+            ),
             LocalMediaKind::Image { ext } => {
                 let (mime, data_uri) =
                     encode_image_data_uri(ext, &media.bytes).map_err(preserved)?;
                 if ((has_video && !is_omlx) || is_muse)
-                    && mime != "image/png"
-                    && mime != "image/jpeg"
+                    && !matches!(mime.as_str(), "image/png" | "image/jpeg")
                 {
                     return Err(preserved_dash(format!(
                         "'{}' is {mime}; muse-inference accepts PNG and JPEG images (not WebP) plus MP4 videos",
                         media.filename
                     )));
                 }
-                content_parts.push(json!({
-                    "type": "image_url",
-                    "image_url": { "url": data_uri },
-                }));
+                ("image_url", "image_url", data_uri)
             }
-        }
+        };
+        content_parts.push(json!({ "type": ty, key: { "url": url } }));
     }
 
     let user_text = format_user_prompt_with_attachments(&prompt_with_personal, input.attachments);
@@ -2134,6 +2107,26 @@ impl PreparedAskDispatch {
     }
 }
 
+fn resolve_sender_bin(
+    name: &str,
+    wants_tor: bool,
+    has_vm_sender: bool,
+) -> Result<Option<PathBuf>, String> {
+    if wants_tor && has_vm_sender {
+        return Ok(None);
+    }
+    locate_sender_sidecar().map(Some).ok_or_else(|| {
+        let extra = if wants_tor {
+            " over Tor (or a running Sealed VM sender)"
+        } else {
+            ""
+        };
+        preserved(format!(
+            "{name} requires the `cloak-sender` helper{extra}, which is not installed here."
+        ))
+    })
+}
+
 fn prepare_cloud_provider(
     input: &AskPrepareInput<'_>,
     door_route: DoorRoute,
@@ -2158,108 +2151,90 @@ fn prepare_cloud_provider(
             ))
         })
     };
+    let has_orbio_oauth = input.workspace_root.join("orbio-oauth.sealed").is_file();
     let ro_has_orbio_oauth = input
         .readonly_host_dir
         .filter(|ro| *ro != input.workspace_root)
         .is_some_and(|ro| ro.join("orbio-oauth.sealed").is_file());
-    let resolve_sender_bin = |name: &str| -> Result<Option<PathBuf>, String> {
-        if wants_tor && input.has_vm_sender {
-            return Ok(None);
-        }
-        locate_sender_sidecar().map(Some).ok_or_else(|| {
-            let extra = if wants_tor {
-                " over Tor (or a running Sealed VM sender)"
-            } else {
-                ""
-            };
-            preserved(format!(
-                "{name} requires the `cloak-sender` helper{extra}, which is not installed here."
-            ))
-        })
-    };
-
-    if matches!(
-        door_route,
-        DoorRoute::PrimeInference
-            | DoorRoute::BoundlessKey
-            | DoorRoute::OpenRouter
-            | DoorRoute::Engy
-            | DoorRoute::DeepInfra
-            | DoorRoute::AkashMl
-            | DoorRoute::Dolphin
-            | DoorRoute::Fireworks
-            | DoorRoute::Fluence
-            | DoorRoute::OffRouter
-            | DoorRoute::Lutheos
-            | DoorRoute::Morph
-            | DoorRoute::Malibu
-            | DoorRoute::Antseed
-            | DoorRoute::Chutes
-            | DoorRoute::OrbioGateway
-            | DoorRoute::Pearl
-            | DoorRoute::Blackthorn
-            | DoorRoute::Gray
-    ) {
-        let auth = if provider_def.auth_type == ProviderAuthType::None {
-            CloudCompatAuth::None
-        } else if door_route == DoorRoute::Blackthorn {
-            cloak_core::validate_blackthorn_port(cloud.settings.blackthorn_port)
-                .map_err(preserved)?;
-            api_key(canonical_id)?.map_or(CloudCompatAuth::None, CloudCompatAuth::ApiKey)
-        } else if door_route == DoorRoute::OrbioGateway {
-            const CONNECT_ORBIO: &str = "Connect your Orbio account or add an Orbio Gateway API \
-                 key in Cloud & Credits before sending. Your draft was preserved.";
-            let fallback_api_key = api_key("orbio_gateway")?;
-            if input.workspace_root.join("orbio-oauth.sealed").is_file() {
-                let status = OrbioOAuthManager::new(input.workspace_root.to_path_buf())
-                    .status(input.profile);
-                match status.state {
-                    OrbioConnectionState::Connected => CloudCompatAuth::OrbioOAuth {
-                        profile: input.profile,
-                        fallback_api_key,
-                    },
-                    OrbioConnectionState::RefreshUncertain | OrbioConnectionState::Revoked
-                        if fallback_api_key.is_none() =>
-                    {
-                        let why = status
-                            .uncertain_reason
-                            .unwrap_or_else(|| "session revoked or refresh interrupted".into());
-                        return Err(preserved_dash(format!(
-                            "Orbio OAuth session needs reconnection ({why}). \
-                             Reconnect in Cloud & Credits or add an Orbio API key"
-                        )));
-                    }
-                    _ => CloudCompatAuth::ApiKey(fallback_api_key.ok_or(CONNECT_ORBIO)?),
-                }
-            } else if let Some(key) = fallback_api_key {
-                CloudCompatAuth::ApiKey(key)
-            } else if ro_has_orbio_oauth {
-                return Err(preserved_dash(
-                    "An Orbio OAuth session exists only in your read-only host profile and \
-                     cannot rotate tokens there. Reconnect Orbio in Cloud & Credits or add an \
-                     Orbio Gateway API key",
-                ));
-            } else {
-                return Err(CONNECT_ORBIO.into());
-            }
-        } else {
-            CloudCompatAuth::ApiKey(require_key(canonical_id, &provider_def.display_name)?)
-        };
-        return Ok(CloudAskProvider::Compat { door_route, auth });
-    }
+    let sender_for = |name: &str| resolve_sender_bin(name, wants_tor, input.has_vm_sender);
 
     match door_route {
+        DoorRoute::PrimeInference
+        | DoorRoute::BoundlessKey
+        | DoorRoute::OpenRouter
+        | DoorRoute::Engy
+        | DoorRoute::DeepInfra
+        | DoorRoute::AkashMl
+        | DoorRoute::Dolphin
+        | DoorRoute::Fireworks
+        | DoorRoute::Fluence
+        | DoorRoute::OffRouter
+        | DoorRoute::Lutheos
+        | DoorRoute::Morph
+        | DoorRoute::Malibu
+        | DoorRoute::Antseed
+        | DoorRoute::Chutes
+        | DoorRoute::OrbioGateway
+        | DoorRoute::Pearl
+        | DoorRoute::Blackthorn
+        | DoorRoute::Gray => {
+            let auth = if provider_def.auth_type == ProviderAuthType::None {
+                CloudCompatAuth::None
+            } else if door_route == DoorRoute::Blackthorn {
+                cloak_core::validate_blackthorn_port(cloud.settings.blackthorn_port)
+                    .map_err(preserved)?;
+                api_key(canonical_id)?.map_or(CloudCompatAuth::None, CloudCompatAuth::ApiKey)
+            } else if door_route == DoorRoute::OrbioGateway {
+                const CONNECT_ORBIO: &str = "Connect your Orbio account or add an Orbio Gateway \
+                     API key in Cloud & Credits before sending. Your draft was preserved.";
+                let fallback_api_key = api_key("orbio_gateway")?;
+                if has_orbio_oauth {
+                    let status = OrbioOAuthManager::new(input.workspace_root.to_path_buf())
+                        .status(input.profile);
+                    match status.state {
+                        OrbioConnectionState::Connected => CloudCompatAuth::OrbioOAuth {
+                            profile: input.profile,
+                            fallback_api_key,
+                        },
+                        OrbioConnectionState::RefreshUncertain | OrbioConnectionState::Revoked
+                            if fallback_api_key.is_none() =>
+                        {
+                            let why = status
+                                .uncertain_reason
+                                .unwrap_or_else(|| "session revoked or refresh interrupted".into());
+                            return Err(preserved_dash(format!(
+                                "Orbio OAuth session needs reconnection ({why}). \
+                                 Reconnect in Cloud & Credits or add an Orbio API key"
+                            )));
+                        }
+                        _ => CloudCompatAuth::ApiKey(fallback_api_key.ok_or(CONNECT_ORBIO)?),
+                    }
+                } else if let Some(key) = fallback_api_key {
+                    CloudCompatAuth::ApiKey(key)
+                } else if ro_has_orbio_oauth {
+                    return Err(preserved_dash(
+                        "An Orbio OAuth session exists only in your read-only host profile and \
+                         cannot rotate tokens there. Reconnect Orbio in Cloud & Credits or add an \
+                         Orbio Gateway API key",
+                    ));
+                } else {
+                    return Err(CONNECT_ORBIO.into());
+                }
+            } else {
+                CloudCompatAuth::ApiKey(require_key(canonical_id, &provider_def.display_name)?)
+            };
+            Ok(CloudAskProvider::Compat { door_route, auth })
+        }
         DoorRoute::OrbioIncognito => {
-            if !input.workspace_root.join("orbio-oauth.sealed").is_file() {
-                let msg = if ro_has_orbio_oauth {
+            if !has_orbio_oauth {
+                return Err(preserved_dash(if ro_has_orbio_oauth {
                     "Orbio Incognito found an OAuth session only in your read-only host profile \
                      (rotating tokens cannot write there). Reconnect Orbio in Cloud & Credits \
                      before sending"
                 } else {
                     "Orbio Incognito requires a connected Orbio OAuth account. \
                      Connect Orbio in Cloud & Credits before sending"
-                };
-                return Err(preserved_dash(msg));
+                }));
             }
             let suite = OrbioService::shared(input.workspace_root.to_path_buf())
                 .suite_status(input.profile);
@@ -2344,7 +2319,7 @@ fn prepare_cloud_provider(
             })
         }
         DoorRoute::Venice => {
-            let sender_bin = resolve_sender_bin("Venice")?;
+            let sender_bin = sender_for("Venice")?;
             let auth = match cloud.settings.venice_pays {
                 VenicePays::Key => VeniceAskAuth::Key(require_key("venice", "Venice")?),
                 VenicePays::Wallet => {
@@ -2360,22 +2335,25 @@ fn prepare_cloud_provider(
             Ok(CloudAskProvider::Venice { auth, sender_bin })
         }
         DoorRoute::Surplus => {
-            let sender_bin = resolve_sender_bin("Surplus")?;
+            let sender_bin = sender_for("Surplus")?;
             if read_surplus_payment_guard(input.workspace_root).is_some() {
                 return Err(SURPLUS_PAYMENT_UNCERTAIN.into());
             }
             let api_key = api_key("surplus")?;
             let wallet = if api_key.is_none() {
-                lookup_wallet(WalletKind::Surplus)?.map(|(addr, _)| addr)
+                Some(
+                    lookup_wallet(WalletKind::Surplus)?
+                        .map(|(addr, _)| addr)
+                        .ok_or_else(|| {
+                            preserved(
+                                "Add a Surplus API key or create/fund a Surplus Base wallet in \
+                                 Cloud & Credits before sending.",
+                            )
+                        })?,
+                )
             } else {
                 None
             };
-            if api_key.is_none() && wallet.is_none() {
-                return Err(preserved(
-                    "Add a Surplus API key or create/fund a Surplus Base wallet in Cloud & \
-                     Credits before sending.",
-                ));
-            }
             Ok(CloudAskProvider::Surplus {
                 api_key,
                 wallet,
@@ -2383,7 +2361,7 @@ fn prepare_cloud_provider(
             })
         }
         DoorRoute::Tempo => {
-            let sender_bin = resolve_sender_bin("Boundless (Tempo)")?;
+            let sender_bin = sender_for("Boundless (Tempo)")?;
             let (payer_address, _) = lookup_wallet(WalletKind::Tempo)?.ok_or_else(|| {
                 preserved_dash(
                     "Boundless (Tempo) requires a Tempo wallet with USDC.e. \
@@ -2534,14 +2512,8 @@ pub(crate) fn prepare_ask_dispatch(
         if prefers_apple_fm && let Some(helper_path) = input.apple_foundation_helper {
             let mut user_part =
                 format_user_prompt_with_attachments(input.prompt, input.attachments);
-            let personal = input
-                .local_personal_context
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let folder = input
-                .local_folder_context
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let personal = clean_opt(input.local_personal_context);
+            let folder = clean_opt(input.local_folder_context);
             let cap = cloak_platform::APPLE_FOUNDATION_MAX_PROMPT_CHARS;
             // Keep whole preferences only, with the original Mac profile limit.
             // The message and explicit attachments always take priority.
@@ -2692,8 +2664,7 @@ pub(crate) fn prepare_ask_dispatch(
             json!({ "include_venice_system_prompt": false, "enable_web_search": "off" }),
         );
     }
-    let raw_body =
-        serde_json::to_vec(&payload_val).map_err(|e| format!("Could not encode request: {e}"))?;
+    let raw_body = serde_json::to_vec(&payload_val).ctx("Could not encode request")?;
     let cloud = Box::new(PendingCloudPayload {
         raw_body,
         model_id,
@@ -2789,15 +2760,6 @@ struct CompletedTurnReply {
 }
 
 impl StreamTarget {
-    fn local_ask_mcp(&self, voice: bool) -> LocalAskMcp<'_> {
-        LocalAskMcp {
-            voice,
-            mode: super::ChatMode::Ask,
-            thread_id: &self.thread_id,
-            run: Some((self.run_gen, self.policy_epoch, self.asst_msg_id)),
-        }
-    }
-
     fn complete_turn(
         &self,
         g: &mut ServiceInner,
@@ -2821,7 +2783,21 @@ impl StreamTarget {
         let final_asst = t.finish_streaming_message(self.asst_msg_id, reply.text, reply.citations);
         t.run_state = next_state;
         t.updated_at = short_now();
-        self.persist_completed(g, user_msg, final_asst, receipt);
+        let ws = &mut g.workspace_agent;
+        ws.completed_assistant_replies = ws.completed_assistant_replies.saturating_add(1);
+        ws.last_completed_reply_thread_id = Some(self.thread_id.clone());
+        ws.persist_completed_turn(&self.thread_id, user_msg, final_asst, Some(receipt));
+        let transcript_persisted_ok = !ws.paranoid_mode
+            && ws.gate_store.loaded_session(&self.thread_id).is_some()
+            && ws
+                .thread_by_id(&self.thread_id)
+                .is_some_and(|t| t.saved && t.persistence_error.is_none());
+        self.finish(
+            g,
+            RunTerminalKind::Completed {
+                transcript_persisted_ok,
+            },
+        );
     }
 
     /// Upgrades `inner`, enforces matching `policy_epoch`, non-tombstoned thread, and matching
@@ -2908,32 +2884,9 @@ impl StreamTarget {
         saved_chat::on_run_terminal_locked(g, &self.thread_id, self.run_gen, message_id, kind);
         broadcast_workspace_update(g, Some(self.thread_id.clone()));
     }
-
-    fn persist_completed(
-        &self,
-        g: &mut ServiceInner,
-        user: WorkspaceMessage,
-        assistant: WorkspaceMessage,
-        receipt: TurnReceipt,
-    ) {
-        let ws = &mut g.workspace_agent;
-        ws.completed_assistant_replies = ws.completed_assistant_replies.saturating_add(1);
-        ws.last_completed_reply_thread_id = Some(self.thread_id.clone());
-        ws.persist_completed_turn(&self.thread_id, user, assistant, Some(receipt));
-        let transcript_persisted_ok = !ws.paranoid_mode
-            && ws.gate_store.loaded_session(&self.thread_id).is_some()
-            && ws
-                .thread_by_id(&self.thread_id)
-                .is_some_and(|t| t.saved && t.persistence_error.is_none());
-        self.finish(
-            g,
-            RunTerminalKind::Completed {
-                transcript_persisted_ok,
-            },
-        );
-    }
 }
 
+#[derive(Default)]
 struct AskCompletion {
     text: String,
     observed_model: Option<String>,
@@ -2959,13 +2912,9 @@ impl AskCompletion {
             text,
             observed_model,
             observed_usage,
-            observed_cost_micros: None,
             served_host: Some(served_host.into()),
             verification_override,
-            near_proof: None,
-            repetition_guard_note: None,
-            masked_count: 0,
-            is_local: false,
+            ..Default::default()
         }
     }
 }
@@ -3135,19 +3084,42 @@ pub(crate) fn spawn_ask_turn(
     }));
 }
 
-async fn spawn_sender_cancellable(
-    bin: PathBuf,
+async fn acquire_sender_cancellable(
+    service: &DesktopService,
+    bin: Option<PathBuf>,
     data_dir: PathBuf,
-    tor_socks: Option<std::net::SocketAddr>,
+    tor_proxy: Option<String>,
     cancel: &ActiveRunCancel,
-) -> Result<Arc<SenderSidecarClient>, AskFailure> {
+) -> Result<(Option<TorSocksResolver>, Arc<SenderSidecarClient>), AskFailure> {
+    let (resolver, tor_addr, missing) = if let Some(proxy) = tor_proxy {
+        if let Some(vm) = service.sync_and_get_vm_sender_client() {
+            if cancel.is_cancelled() {
+                return Err(AskFailure::NotSent("Stopped.".into()));
+            }
+            return Ok((None, vm));
+        }
+        let (r, addr) =
+            resolve_tor_socket_addr(&proxy, "Managed Tor").map_err(AskFailure::preserved)?;
+        (
+            Some(r),
+            Some(addr),
+            "Tor transport requires a running Sealed VM sender or the `cloak-sender` helper.",
+        )
+    } else {
+        (
+            None,
+            None,
+            "Direct transport requires the `cloak-sender` helper.",
+        )
+    };
+    let bin = bin.ok_or_else(|| AskFailure::preserved(missing))?;
     // Blocking startup cannot be aborted. Keep this run alive until the child is dropped and reaped.
     let cancelled = Arc::clone(&cancel.cancelled);
-    tokio::task::spawn_blocking(move || {
+    let client = tokio::task::spawn_blocking(move || {
         if cancelled.load(Ordering::Acquire) {
             return Err(AskFailure::NotSent("Stopped.".into()));
         }
-        let client = match tor_socks {
+        let client = match tor_addr {
             Some(addr) => SenderSidecarClient::spawn_with_tor(&bin, &data_dir, Some(addr)),
             None => SenderSidecarClient::spawn(&bin, &data_dir),
         }
@@ -3160,38 +3132,8 @@ async fn spawn_sender_cancellable(
     .await
     .map_err(|_| {
         AskFailure::StopUnconfirmed("Cloak could not confirm that the Sender helper exited.".into())
-    })?
-}
-
-async fn acquire_sender_cancellable(
-    service: &DesktopService,
-    bin: Option<PathBuf>,
-    data_dir: PathBuf,
-    tor_proxy: Option<String>,
-    cancel: &ActiveRunCancel,
-) -> Result<(Option<TorSocksResolver>, Arc<SenderSidecarClient>), AskFailure> {
-    if let Some(proxy) = tor_proxy {
-        if let Some(vm) = service.sync_and_get_vm_sender_client() {
-            if cancel.is_cancelled() {
-                return Err(AskFailure::NotSent("Stopped.".into()));
-            }
-            return Ok((None, vm));
-        }
-        let (resolver, tor_addr) =
-            resolve_tor_socket_addr(&proxy, "Managed Tor").map_err(AskFailure::preserved)?;
-        let bin = bin.ok_or_else(|| {
-            AskFailure::preserved(
-                "Tor transport requires a running Sealed VM sender or the `cloak-sender` helper.",
-            )
-        })?;
-        let client = spawn_sender_cancellable(bin, data_dir, Some(tor_addr), cancel).await?;
-        return Ok((Some(resolver), client));
-    }
-    let bin = bin.ok_or_else(|| {
-        AskFailure::preserved("Direct transport requires the `cloak-sender` helper.")
-    })?;
-    let client = spawn_sender_cancellable(bin, data_dir, None, cancel).await?;
-    Ok((None, client))
+    })??;
+    Ok((resolver, client))
 }
 
 pub(crate) async fn start_local_model(
@@ -3205,6 +3147,7 @@ pub(crate) async fn start_local_model(
     let gateway = service.door_rt();
     let starting = gateway.local_model_start.lock().await;
     let active = runtime.status();
+    let mut displaced_model_id = None;
     if active.running
         && let Some(url) = active.base_url
     {
@@ -3236,7 +3179,17 @@ pub(crate) async fn start_local_model(
         service
             .kv_cache_save_before_model_switch(runtime, &cancel.cancelled)
             .await;
+        displaced_model_id = active.model_id;
     }
+    let mut lease = service
+        .acquire_local_chat_governor_lease(
+            &auto.model_id,
+            &auto.weights_path,
+            auto.mmproj_path.as_deref(),
+            auto.engram_ssd_streaming,
+        )
+        .await
+        .map_err(preserved)?;
     let mut cfg = ManagedLlamaConfig::new(&auto.model_id, &auto.display_name, auto.weights_path);
     cfg.mmproj_path = auto.mmproj_path;
     if auto.context_tokens > 0 {
@@ -3278,10 +3231,14 @@ pub(crate) async fn start_local_model(
     })
     .await
     .map_err(|_| "Local model configuration stopped. Your draft was preserved.".to_owned())?;
-    let st = runtime
-        .start(cfg)
-        .await
-        .map_err(|e| format!("{e} Your draft was preserved."))?;
+    let start_res = runtime.start(cfg).await;
+    if let Some(prev_id) = displaced_model_id.as_deref()
+        && runtime.status().model_id.as_deref() != Some(prev_id)
+    {
+        service.clear_local_chat_governor_slot(prev_id);
+    }
+    let st = start_res.map_err(|e| format!("{e} Your draft was preserved."))?;
+    lease.mark_loaded();
     drop(starting);
     let _ = service.refresh_local_models_off_lock();
     let url = st
@@ -3341,16 +3298,6 @@ async fn discover_loopback_cancellable(
     }
 }
 
-fn is_non_chat_only_target(ev: &TargetEvidence) -> bool {
-    !ev.advertised_capabilities.is_empty()
-        && ev.advertised_capabilities.iter().all(|cap| {
-            matches!(
-                cap.to_ascii_lowercase().as_str(),
-                "embeddings" | "rerank" | "decision"
-            )
-        })
-}
-
 async fn resolve_approved_external_endpoint(
     target: &ApprovedExternalTarget,
     requested_label: &str,
@@ -3364,33 +3311,29 @@ async fn resolve_approved_external_endpoint(
     })?;
     let client = LocalLoopbackClient::new(&url)
         .map_err(|e| preserved(format!("Invalid approved local server '{url}': {e}")))?;
-    let raw = tokio::select! {
-        biased;
-        () = cancel.wait_cancelled() => return Err("Stopped.".into()),
-        res = tokio::time::timeout(Duration::from_secs(2), client.fetch_models()) => {
-            match res {
-                Ok(Ok(bytes)) => bytes,
-                Ok(Err(LocalServerError::InvalidStatus(503))) => {
-                    return Err(preserved_dash(format!(
-                        "Approved local server at {url} is still loading or unavailable \
-                         (HTTP 503). Wait until the model finishes loading and retry"
-                    )));
-                }
-                Ok(Err(e)) => {
-                    return Err(preserved_dash(format!(
-                        "Could not reach approved local server at {url} ({e}). \
-                         Start it or update Local -> Models -> Local Servers"
-                    )));
-                }
-                Err(_) => {
-                    return Err(preserved_dash(format!(
-                        "Timed out reading /v1/models from approved local server at {url}. \
-                         Check the server in Local -> Models -> Local Servers"
-                    )));
-                }
-            }
-        }
-    };
+    let raw = cancel
+        .until_stopped(tokio::time::timeout(
+            Duration::from_secs(2),
+            client.fetch_models(),
+        ))
+        .await
+        .map_err(|_| "Stopped.".to_owned())?
+        .map_err(|_| {
+            preserved_dash(format!(
+                "Timed out reading /v1/models from approved local server at {url}. \
+                 Check the server in Local -> Models -> Local Servers"
+            ))
+        })?
+        .map_err(|e| match e {
+            LocalServerError::InvalidStatus(503) => preserved_dash(format!(
+                "Approved local server at {url} is still loading or unavailable (HTTP 503). \
+                 Wait until the model finishes loading and retry"
+            )),
+            e => preserved_dash(format!(
+                "Could not reach approved local server at {url} ({e}). \
+                 Start it or update Local -> Models -> Local Servers"
+            )),
+        })?;
     if raw.len() > 2 * 1024 * 1024 {
         return Err(preserved_dash(format!(
             "Approved local server at {url} returned an oversized /v1/models response"
@@ -3411,12 +3354,7 @@ async fn resolve_approved_external_endpoint(
     }
     let models: Vec<String> = evidence.iter().map(|e| e.exact_model_id.clone()).collect();
     let format_listing = || {
-        let head = models
-            .iter()
-            .take(6)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
+        let head = models[..models.len().min(6)].join(", ");
         if models.len() > 6 {
             format!("{head} (+{} more)", models.len() - 6)
         } else {
@@ -3491,7 +3429,17 @@ async fn resolve_approved_external_endpoint(
                 .iter()
                 .any(|c| c.eq_ignore_ascii_case("chat"))
         })
-        .or_else(|| evidence.iter().find(|ev| !is_non_chat_only_target(ev)));
+        .or_else(|| {
+            evidence.iter().find(|ev| {
+                ev.advertised_capabilities.is_empty()
+                    || !ev.advertised_capabilities.iter().all(|cap| {
+                        matches!(
+                            cap.to_ascii_lowercase().as_str(),
+                            "embeddings" | "rerank" | "decision"
+                        )
+                    })
+            })
+        });
     if let Some(ev) = chat_model {
         return Ok((url, ev.exact_model_id.clone()));
     }
@@ -3628,6 +3576,15 @@ async fn drain_stream_events_detailed(
 ) -> Result<(AskCompletion, StreamDrainMeta), Box<StreamDrainError>> {
     let mut meta = StreamDrainMeta::default();
     let (mut full, mut cost, mut obs_model, mut saw_completed) = (String::new(), None, None, false);
+    let fail = |failure, error_code, cancelled, partial, meta| {
+        Err(Box::new(StreamDrainError {
+            failure,
+            error_code,
+            cancelled,
+            partial,
+            meta,
+        }))
+    };
     loop {
         let next = if cancel.is_cancelled() {
             Err(AskFailure::NotSent("Stopped.".into()))
@@ -3638,17 +3595,13 @@ async fn drain_stream_events_detailed(
             Ok(Some(ev)) => ev,
             Ok(None) => break,
             Err(failure) => {
-                return Err(Box::new(StreamDrainError {
-                    partial: !full.is_empty() || meta.had_reasoning,
-                    failure: if full.is_empty() {
-                        failure
-                    } else {
-                        AskFailure::stream(full, "Stopped.".into())
-                    },
-                    error_code: None,
-                    cancelled: true,
-                    meta,
-                }));
+                let partial = !full.is_empty() || meta.had_reasoning;
+                let f = if full.is_empty() {
+                    failure
+                } else {
+                    AskFailure::stream(full, "Stopped.".into())
+                };
+                return fail(f, None, true, partial, meta);
             }
         };
         match ev {
@@ -3667,9 +3620,7 @@ async fn drain_stream_events_detailed(
                 full.push_str(&text);
                 append_stream_delta(target, &text);
             }
-            StreamEvent::ReasoningDelta { text } => {
-                meta.had_reasoning |= !text.is_empty();
-            }
+            StreamEvent::ReasoningDelta { text } => meta.had_reasoning |= !text.is_empty(),
             StreamEvent::UsageUpdate { usage: u, cost: c } => {
                 meta.usage = Some(u);
                 cost = c.and_then(|v| v.total_compute_micro_usd());
@@ -3682,38 +3633,39 @@ async fn drain_stream_events_detailed(
                 cost = c.and_then(|v| v.total_compute_micro_usd()).or(cost);
             }
             StreamEvent::Failed { code, message } => {
-                return Err(Box::new(StreamDrainError {
-                    partial: !full.is_empty() || meta.had_reasoning,
-                    failure: AskFailure::stream(full, message),
-                    error_code: Some(code),
-                    cancelled: false,
+                let partial = !full.is_empty() || meta.had_reasoning;
+                return fail(
+                    AskFailure::stream(full, message),
+                    Some(code),
+                    false,
+                    partial,
                     meta,
-                }));
+                );
             }
             _ => {}
         }
     }
     if !saw_completed {
         let partial = !full.is_empty() || meta.had_reasoning;
-        return Err(Box::new(StreamDrainError {
-            failure: AskFailure::stream(
+        return fail(
+            AskFailure::stream(
                 full,
                 format!("{provider} ended the reply before finishing."),
             ),
-            error_code: Some("stream_unfinished".into()),
-            cancelled: false,
+            Some("stream_unfinished".into()),
+            false,
             partial,
             meta,
-        }));
+        );
     }
     if full.trim().is_empty() {
-        return Err(Box::new(StreamDrainError {
-            failure: AskFailure::interrupted(format!("{provider} returned an empty reply.")),
-            error_code: None,
-            cancelled: false,
-            partial: meta.had_reasoning,
+        return fail(
+            AskFailure::interrupted(format!("{provider} returned an empty reply.")),
+            None,
+            false,
+            meta.had_reasoning,
             meta,
-        }));
+        );
     }
     let done = AskCompletion {
         text: full,
@@ -3721,11 +3673,8 @@ async fn drain_stream_events_detailed(
         observed_usage: meta.usage.clone(),
         observed_cost_micros: if is_local { Some(0) } else { cost },
         served_host: meta.served_host.clone(),
-        verification_override: None,
-        near_proof: None,
-        repetition_guard_note: None,
-        masked_count: 0,
         is_local,
+        ..Default::default()
     };
     Ok((done, meta))
 }
@@ -3802,11 +3751,7 @@ impl PearlChatTurn {
                 u.completion_tokens.unwrap_or(0),
             )
         });
-        let host = meta
-            .served_host
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let host = clean_opt(meta.served_host.as_deref());
         let mut receipt = PearlUsageReceipt::new_redacted(
             &self.profile,
             PearlReceiptInput {
@@ -3830,37 +3775,38 @@ impl PearlChatTurn {
         }
         self.guard
             .settle_with_receipt(receipt)
-            .map_err(|e| format!("Could not persist Pearl spending receipt: {e}"))?;
+            .ctx("Could not persist Pearl spending receipt")?;
         Ok(estimated_micro_usd)
     }
 
     fn finish_error(
-        self,
+        mut self,
+        service: &DesktopService,
         meta: &StreamDrainMeta,
         code: Option<&str>,
         partial: bool,
         cancelled: bool,
         summary: &str,
-    ) -> Result<(), String> {
-        if !cancelled && !partial && code.is_some_and(is_pearl_pre_charge_code) {
-            return self.release_pre_charge();
-        }
-        let status = if cancelled {
-            "client_stopped"
-        } else if partial {
-            "partial_stream"
+    ) -> Option<String> {
+        let res = if !cancelled && !partial && code.is_some_and(is_pearl_pre_charge_code) {
+            self.guard
+                .release_pre_charge()
+                .map(|_| ())
+                .ctx("Could not release Pearl spending reservation")
         } else {
-            "failed"
+            let status = if cancelled {
+                "client_stopped"
+            } else if partial {
+                "partial_stream"
+            } else {
+                "failed"
+            };
+            self.settle(meta, status, partial, cancelled, summary)
+                .map(|_| ())
         };
-        self.settle(meta, status, partial, cancelled, summary)
-            .map(|_| ())
-    }
-
-    fn release_pre_charge(mut self) -> Result<(), String> {
-        self.guard
-            .release_pre_charge()
-            .map(|_| ())
-            .map_err(|e| format!("Could not release Pearl spending reservation: {e}"))
+        let err = res.err()?;
+        record_payment_persist_audit(service, "pearl_persist_failed", &err);
+        Some(err)
     }
 }
 
@@ -3974,15 +3920,9 @@ impl ProtectedCloudPayload {
         host: &str,
         bytes: &[u8],
         summary: String,
-        preserved_on_bad_json: bool,
     ) -> Result<AskCompletion, AskFailure> {
         let parsed: Value = serde_json::from_slice(bytes).map_err(|_| {
-            let msg = format!("{provider} returned unreadable JSON.");
-            if preserved_on_bad_json {
-                AskFailure::preserved(msg)
-            } else {
-                AskFailure::interrupted(msg)
-            }
+            AskFailure::interrupted(format!("{provider} returned unreadable JSON."))
         })?;
         let raw = parsed
             .pointer("/choices/0/message/content")
@@ -4062,7 +4002,7 @@ async fn execute_ask_async(
             has_mixed_video_and_image,
             approved_server_kind,
         } => {
-            let (resolved_url, model_id, upstream) = endpoint
+            let (resolved_url, model_id, upstream, _local_lease) = endpoint
                 .open_async(service, target, managed_llama, cancel)
                 .await
                 .map_err(|e| match e {
@@ -4083,13 +4023,14 @@ async fn execute_ask_async(
                             e.message
                         ))
                     })?;
-                let rows = serde_json::from_slice::<Value>(&models_raw)
-                    .ok()
-                    .and_then(|v| v["data"].as_array().cloned())
-                    .unwrap_or_default();
+                let parsed = serde_json::from_slice::<Value>(&models_raw).ok();
+                let rows = parsed
+                    .as_ref()
+                    .and_then(|v| v["data"].as_array())
+                    .map_or(&[][..], Vec::as_slice);
                 let has_owner = |owner: &str| {
-                    rows.iter().any(|row| {
-                        row["owned_by"]
+                    rows.iter().any(|r| {
+                        r["owned_by"]
                             .as_str()
                             .is_some_and(|o| o.eq_ignore_ascii_case(owner))
                     })
@@ -4101,9 +4042,9 @@ async fn execute_ask_async(
                              same request. Remove the image or send them in separate turns.",
                         ));
                     }
-                    if let Ok(loopback_client) = LocalLoopbackClient::new(&resolved_url)
+                    if let Ok(cli) = LocalLoopbackClient::new(&resolved_url)
                         && let Some(status) = cancel
-                            .until_stopped_before_send(loopback_client.fetch_omlx_status())
+                            .until_stopped_before_send(cli.fetch_omlx_status())
                             .await?
                         && let Some(ver) = status.get("version").and_then(Value::as_str)
                         && !omlx_supports_v088(Some(ver))
@@ -4113,13 +4054,12 @@ async fn execute_ask_async(
                              oMLX v0.8.8+ (or muse-inference). Upgrade oMLX before sending."
                         )));
                     }
-                    let base_model = model_id.split(':').next().unwrap_or(&model_id);
+                    let base = model_id.split(':').next().unwrap_or(&model_id);
                     if let Some(mt) = rows
                         .iter()
                         .find(|r| {
                             r["id"].as_str().is_some_and(|id| {
-                                id.eq_ignore_ascii_case(&model_id)
-                                    || id.eq_ignore_ascii_case(base_model)
+                                id.eq_ignore_ascii_case(&model_id) || id.eq_ignore_ascii_case(base)
                             })
                         })
                         .and_then(|r| r["model_type"].as_str())
@@ -4154,7 +4094,12 @@ async fn execute_ask_async(
                     .await;
             }
             // A menu reply can only name a visible control. It never starts a tool round.
-            let ask = target.local_ask_mcp(task.voice.is_some());
+            let ask = LocalAskMcp {
+                voice: task.voice.is_some(),
+                mode: super::ChatMode::Ask,
+                thread_id: &target.thread_id,
+                run: Some((target.run_gen, target.policy_epoch, target.asst_msg_id)),
+            };
             let mut mcp_tools = if choosing {
                 Vec::new()
             } else {
@@ -4175,6 +4120,17 @@ async fn execute_ask_async(
                 }
             }
             let msg_count = messages.len();
+            let save_kv_slot = |ctx_chars: usize| {
+                if !endpoint.is_external() {
+                    service.kv_cache_schedule_save_managed_llama_slot(
+                        managed_llama,
+                        &resolved_url,
+                        &target.thread_id,
+                        ctx_chars,
+                        msg_count,
+                    );
+                }
+            };
             if !mcp_tools.is_empty() {
                 let done = run_local_external_mcp_tool_loop(
                     service,
@@ -4193,19 +4149,11 @@ async fn execute_ask_async(
                     cancel,
                 )
                 .await?;
-                if !endpoint.is_external() {
-                    let ctx_chars = done
-                        .text
+                save_kv_slot(
+                    done.text
                         .len()
-                        .saturating_add(msg_count.saturating_mul(256));
-                    service.kv_cache_schedule_save_managed_llama_slot(
-                        managed_llama,
-                        &resolved_url,
-                        &target.thread_id,
-                        ctx_chars,
-                        msg_count,
-                    );
-                }
+                        .saturating_add(msg_count.saturating_mul(256)),
+                );
                 return Ok(done);
             }
             let mut request = json!({
@@ -4245,16 +4193,7 @@ async fn execute_ask_async(
             done.repetition_guard_note =
                 guard_and_log_local_reply(service, target, &mut done.text, false);
             done.served_host = Some(local_served_host(&resolved_url, !endpoint.is_external()));
-            if !endpoint.is_external() {
-                let ctx_chars = raw_body.len().saturating_add(done.text.len());
-                service.kv_cache_schedule_save_managed_llama_slot(
-                    managed_llama,
-                    &resolved_url,
-                    &target.thread_id,
-                    ctx_chars,
-                    msg_count,
-                );
-            }
+            save_kv_slot(raw_body.len().saturating_add(done.text.len()));
             return Ok(done);
         }
         PreparedAskDispatch::AppleFoundation {
@@ -4290,14 +4229,9 @@ async fn execute_ask_async(
             return Ok(AskCompletion {
                 text,
                 observed_model: Some(cloak_platform::APPLE_FOUNDATION_DISPLAY_LABEL.to_owned()),
-                observed_usage: None,
-                observed_cost_micros: None,
                 served_host: Some("This Mac (Apple Intelligence)".to_owned()),
-                verification_override: None,
-                near_proof: None,
-                repetition_guard_note: None,
-                masked_count: 0,
                 is_local: true,
+                ..Default::default()
             });
         }
         PreparedAskDispatch::Cloud {
@@ -4333,27 +4267,44 @@ async fn execute_ask_async(
     };
 
     let mask_label = match &provider {
-        CloudAskProvider::Compat { .. } => "cloud send",
-        CloudAskProvider::Venice { .. } => "Venice send",
-        CloudAskProvider::Attested { is_near: true, .. } => "NEAR TEE send",
-        CloudAskProvider::Attested { is_near: false, .. } => "Phala TEE send",
-        CloudAskProvider::Surplus { .. } => "Surplus send",
-        CloudAskProvider::OrbioIncognito { .. } => "Orbio Incognito send",
-        CloudAskProvider::OpenGradient {
-            auth: OpenGradientAskAuth::Private { .. },
-            ..
-        } => "OpenGradient Private send",
-        CloudAskProvider::OpenGradient {
-            auth: OpenGradientAskAuth::Verified { .. },
-            ..
-        } => "OpenGradient Verified send",
-        CloudAskProvider::Boundless => "Boundless send",
-        CloudAskProvider::BoundlessTempo { .. } => "Boundless Tempo send",
-        CloudAskProvider::Zkapi => "zkAPI Anon Inference send",
+        CloudAskProvider::Compat { .. } => "cloud",
+        CloudAskProvider::Venice { .. } => "Venice",
+        CloudAskProvider::Attested { is_near: true, .. } => "NEAR TEE",
+        CloudAskProvider::Attested { is_near: false, .. } => "Phala TEE",
+        CloudAskProvider::Surplus { .. } => "Surplus",
+        CloudAskProvider::OrbioIncognito { .. } => "Orbio Incognito",
+        CloudAskProvider::OpenGradient { auth, .. } => match auth {
+            OpenGradientAskAuth::Private { .. } => "OpenGradient Private",
+            OpenGradientAskAuth::Verified { .. } => "OpenGradient Verified",
+        },
+        CloudAskProvider::Boundless => "Boundless",
+        CloudAskProvider::BoundlessTempo { .. } => "Boundless Tempo",
+        CloudAskProvider::Zkapi => "zkAPI Anon Inference",
     };
-    log_mask_if_any(target, cloud.masked_count, mask_label);
+    if cloud.masked_count > 0 {
+        target.with_live_thread(|t| {
+            t.log_event(
+                "privacy_shield",
+                format!(
+                    "Privacy Shield masked {} sensitive item(s) before {mask_label} send.",
+                    cloud.masked_count
+                ),
+            );
+            false
+        });
+    }
     let via_tor = tor_proxy.is_some();
     let tor_tag = if via_tor { " · Tor" } else { "" };
+    let route_note = if via_tor { " via Tor" } else { "" };
+    let set_tor_note = |done: &mut AskCompletion, route: DoorRoute| {
+        if via_tor {
+            let host = done
+                .served_host
+                .as_deref()
+                .unwrap_or(route.destination_host());
+            done.verification_override = Some(format!("Routed via Tor to {host}"));
+        }
+    };
 
     let mut completion = match provider {
         CloudAskProvider::Compat { door_route, auth } => {
@@ -4389,13 +4340,10 @@ async fn execute_ask_async(
             // Keep `TorSocksResolver` (and any `UnixTorBridge`) alive until streaming completes.
             let (_tor_guard, transport) =
                 build_compat_transport(tor_proxy).map_err(|e| AskFailure::preserved(e.message))?;
-            let route_note = if via_tor { " via Tor" } else { "" };
             activity(format!("Streaming from {}{route_note}...", cloud.model_id));
-            let mut pearl_turn = if door_route == DoorRoute::Pearl {
-                Some(PearlChatTurn::reserve(data_dir, &cloud, via_tor)?)
-            } else {
-                None
-            };
+            let mut pearl_turn = (door_route == DoorRoute::Pearl)
+                .then(|| PearlChatTurn::reserve(data_dir, &cloud, via_tor))
+                .transpose()?;
             if let Some(p) = pearl_turn.as_mut() {
                 p.guard.mark_sent();
             }
@@ -4413,32 +4361,31 @@ async fn execute_ask_async(
             {
                 Ok(Ok(rx)) => rx,
                 Err(failure) => {
-                    if let Some(p) = pearl_turn.take()
-                        && let Err(persist_err) = p.finish_error(
+                    if let Some(p) = pearl_turn.take() {
+                        p.finish_error(
+                            service,
                             &StreamDrainMeta::default(),
                             None,
                             false,
                             true,
                             "Chat stopped before stream start",
-                        )
-                    {
-                        record_payment_persist_audit(service, "pearl_persist_failed", &persist_err);
+                        );
                     }
                     return Err(failure);
                 }
                 Ok(Err(e)) => {
                     let mut message = e.message;
-                    if let Some(p) = pearl_turn.take()
-                        && let Err(persist_err) = p.finish_error(
+                    if let Some(err) = pearl_turn.take().and_then(|p| {
+                        p.finish_error(
+                            service,
                             &StreamDrainMeta::default(),
                             Some(e.code),
                             false,
                             false,
                             &format!("Chat failed: {message}"),
                         )
-                    {
-                        record_payment_persist_audit(service, "pearl_persist_failed", &persist_err);
-                        message = format!("{message} ({persist_err})");
+                    }) {
+                        message = format!("{message} ({err})");
                     }
                     return Err(AskFailure::request(
                         message,
@@ -4452,26 +4399,19 @@ async fn execute_ask_async(
                 {
                     Ok(result) => result,
                     Err(err) => {
-                        if let Some(p) = pearl_turn.take()
-                            && let Err(persist_err) = {
-                                let summary = if err.cancelled {
-                                    "Chat stream stopped"
-                                } else {
-                                    "Chat stream failed"
-                                };
-                                p.finish_error(
-                                    &err.meta,
-                                    err.error_code.as_deref(),
-                                    err.partial,
-                                    err.cancelled,
-                                    summary,
-                                )
-                            }
-                        {
-                            record_payment_persist_audit(
+                        let summary = if err.cancelled {
+                            "Chat stream stopped"
+                        } else {
+                            "Chat stream failed"
+                        };
+                        if let Some(p) = pearl_turn.take() {
+                            p.finish_error(
                                 service,
-                                "pearl_persist_failed",
-                                &persist_err,
+                                &err.meta,
+                                err.error_code.as_deref(),
+                                err.partial,
+                                err.cancelled,
+                                summary,
                             );
                         }
                         return Err(err.failure);
@@ -4498,13 +4438,7 @@ async fn execute_ask_async(
                     done.observed_cost_micros = est;
                 }
             }
-            if via_tor {
-                let host = done
-                    .served_host
-                    .as_deref()
-                    .unwrap_or(door_route.destination_host());
-                done.verification_override = Some(format!("Routed via Tor to {host}"));
-            }
+            set_tor_note(&mut done, door_route);
             Ok(done)
         }
         CloudAskProvider::Venice { auth, sender_bin } => {
@@ -4538,7 +4472,6 @@ async fn execute_ask_async(
                 target.clone(),
                 Arc::clone(&cancel.cancelled),
             );
-            let route_note = if via_tor { " via Tor" } else { "" };
             activity(format!(
                 "Streaming from Venice ({}{route_note})...",
                 cloud.model_id
@@ -4573,13 +4506,19 @@ async fn execute_ask_async(
                         on_chunk,
                     ))
                     .await?
-                    .map_err(|e| match e.code {
-                        "venice_unavailable"
-                        | "venice_api_key_missing"
-                        | "venice_unauthorized"
-                        | "insufficient_funds"
-                        | "model_not_found" => AskFailure::preserved(e.message),
-                        _ => stream_error(e.message),
+                    .map_err(|e| {
+                        if matches!(
+                            e.code,
+                            "venice_unavailable"
+                                | "venice_api_key_missing"
+                                | "venice_unauthorized"
+                                | "insufficient_funds"
+                                | "model_not_found"
+                        ) {
+                            AskFailure::preserved(e.message)
+                        } else {
+                            stream_error(e.message)
+                        }
                     })?,
                 VeniceAskAuth::Wallet(address) => {
                     let wallet = || {
@@ -4624,19 +4563,20 @@ async fn execute_ask_async(
             }
             let mut text = streamed.lock().map(|s| s.clone()).unwrap_or(reply.text);
             text.push_str(&tail);
-            let mut completion = AskCompletion::cloud(
-                text,
-                None,
-                reply.normalized_usage.or_else(|| {
-                    reply
-                        .tokens
-                        .and_then(|t| observed_tokens(Some(t.input), Some(t.output)))
-                }),
-                "api.venice.ai",
-                via_tor.then(|| "Routed via Tor to api.venice.ai".into()),
-            );
-            completion.observed_cost_micros = reply.cost.and_then(|c| c.total_compute_micro_usd());
-            Ok(completion)
+            Ok(AskCompletion {
+                observed_cost_micros: reply.cost.and_then(|c| c.total_compute_micro_usd()),
+                ..AskCompletion::cloud(
+                    text,
+                    None,
+                    reply.normalized_usage.or_else(|| {
+                        reply
+                            .tokens
+                            .and_then(|t| observed_tokens(Some(t.input), Some(t.output)))
+                    }),
+                    "api.venice.ai",
+                    via_tor.then(|| "Routed via Tor to api.venice.ai".into()),
+                )
+            })
         }
         CloudAskProvider::Attested {
             is_near,
@@ -4700,19 +4640,11 @@ async fn execute_ask_async(
                 }
                 Ok(done)
             } else {
-                let wait_msg = if is_near {
-                    format!(
+                let (summary_raw, reply_bytes, near_proof) = if is_near {
+                    activity(format!(
                         "Verifying NEAR TEE & Ed25519 signature before display ({}{route_note})...",
                         cloud.model_id
-                    )
-                } else {
-                    format!(
-                        "Verifying {provider_name} TEE for {}{route_note}...",
-                        cloud.model_id
-                    )
-                };
-                activity(wait_msg);
-                let (summary_raw, reply_bytes, near_proof) = if is_near {
+                    ));
                     let res = cancel
                         .until_stopped(client.ask(
                             &cloud.model_id,
@@ -4728,6 +4660,10 @@ async fn execute_ask_async(
                     let tp = build_turn_near_proof(&res.proof, Some(&res.signature));
                     (res.proof.summary(), res.reply_bytes, Some(tp))
                 } else {
+                    activity(format!(
+                        "Verifying {provider_name} TEE for {}{route_note}...",
+                        cloud.model_id
+                    ));
                     let res = cancel
                         .until_stopped(client.phala_ask(
                             &api_key,
@@ -4739,12 +4675,11 @@ async fn execute_ask_async(
                         .map_err(|s| AskFailure::request(s.failure.message, s.sent))?;
                     (res.proof.summary(), res.reply_bytes, None)
                 };
-                let summary = with_tags(
-                    summary_raw,
-                    is_near.then(|| near_proof.as_ref().is_some_and(|p| p.signature_verified)),
-                );
+                let sig_ok =
+                    is_near.then(|| near_proof.as_ref().is_some_and(|p| p.signature_verified));
+                let summary = with_tags(summary_raw, sig_ok);
                 let mut completion =
-                    cloud.chat_json_reply(provider_name, host, &reply_bytes, summary, false)?;
+                    cloud.chat_json_reply(provider_name, host, &reply_bytes, summary)?;
                 if !is_near {
                     // Omitted/null `usage.cost` on Phala (#957) stays `None` (unknown), never `$0`.
                     completion.observed_cost_micros = serde_json::from_slice::<Value>(&reply_bytes)
@@ -4805,7 +4740,6 @@ async fn execute_ask_async(
                 cancel,
             )
             .await?;
-            let route_note = if via_tor { " via Tor" } else { "" };
             activity(format!(
                 "Streaming from Surplus ({}{route_note})...",
                 cloud.model_id
@@ -4840,19 +4774,20 @@ async fn execute_ask_async(
                     Some(cloud.redaction_map),
                     |guard| {
                         persist_surplus_payment_guard(&dir_sign, Some(guard.clone()), None)?;
-                        if let Ok(mut slot) = signed_guard.lock() {
-                            *slot = Some(guard);
-                        }
+                        *signed_guard.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard);
                         Ok(())
                     },
                     move |ok| {
                         if ok
-                            && let Some(exp) = signed_settle.lock().ok().and_then(|s| s.clone())
+                            && let Some(exp) = signed_settle
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone()
                             && let Err(err) =
                                 persist_surplus_payment_guard(&dir_settle, None, Some(&exp))
-                            && let Ok(mut slot) = clear_guard_err_cb.lock()
                         {
-                            *slot = Some(err);
+                            *clear_guard_err_cb.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(err);
                         }
                     },
                 ))
@@ -4860,7 +4795,10 @@ async fn execute_ask_async(
                 .map_err(|e| {
                     let mut msg = e.message;
                     if matches!(e.status.as_u16(), 400..=404 | 422)
-                        && let Some(exp) = signed_guard.lock().ok().and_then(|s| s.clone())
+                        && let Some(exp) = signed_guard
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone()
                         && let Err(persist_err) =
                             persist_surplus_payment_guard(data_dir, None, Some(&exp))
                     {
@@ -4881,13 +4819,7 @@ async fn execute_ask_async(
                     reason: persist_err,
                 });
             }
-            if via_tor {
-                let host = done
-                    .served_host
-                    .as_deref()
-                    .unwrap_or(DoorRoute::Surplus.destination_host());
-                done.verification_override = Some(format!("Routed via Tor to {host}"));
-            }
+            set_tor_note(&mut done, DoorRoute::Surplus);
             Ok(done)
         }
         CloudAskProvider::OrbioIncognito { profile } => {
@@ -4955,12 +4887,17 @@ async fn execute_ask_async(
             let body_val: Value = serde_json::from_slice(&cloud.masked_body)
                 .map_err(|e| AskFailure::NotSent(format!("Invalid request JSON: {e}")))?;
             let private = matches!(auth, OpenGradientAskAuth::Private { .. });
+            activity(format!(
+                "{} ({})...",
+                if private {
+                    "Sealing OpenGradient OHTTP request"
+                } else {
+                    "Verifying OpenGradient x402 TEE"
+                },
+                cloud.model_id
+            ));
             let res = match auth {
                 OpenGradientAskAuth::Private { fallback_api_key } => {
-                    activity(format!(
-                        "Sealing OpenGradient OHTTP request ({})...",
-                        cloud.model_id
-                    ));
                     cancel
                         .until_stopped(svc.run_private_ohttp_with_api_key(
                             profile,
@@ -4976,10 +4913,6 @@ async fn execute_ask_async(
                     wallet_address,
                     wallet_key,
                 } => {
-                    activity(format!(
-                        "Verifying OpenGradient x402 TEE ({})...",
-                        cloud.model_id
-                    ));
                     cancel
                         .until_stopped(svc.run_verified_x402(
                             profile,
@@ -5011,7 +4944,6 @@ async fn execute_ask_async(
                     false,
                 )
                 .map_err(AskFailure::preserved)?;
-            let route_note = if via_tor { " via Tor" } else { "" };
             activity(format!(
                 "Checking Boundless Tempo ({}{route_note})…",
                 cloud.model_id
@@ -5039,7 +4971,6 @@ async fn execute_ask_async(
                 "api.inference.boundless.network",
                 &raw_bytes,
                 format!("Tempo MPP channel (USDC.e){tor_tag}"),
-                false,
             )?;
             completion.observed_cost_micros = cost;
             Ok(completion)
@@ -5081,18 +5012,13 @@ async fn execute_ask_async(
                             | "pay_stream_closed"
                             | "zkapi_unreachable"
                     );
-                    if unsent {
-                        AskFailure::preserved(err.message)
-                    } else {
-                        AskFailure::interrupted(err.message)
-                    }
+                    AskFailure::request(err.message, !unsent)
                 })?;
             cloud.chat_json_reply(
                 "zkAPI Anon Inference",
                 "zkapi",
                 &reply_bytes,
                 "Unlinkable ZK ticket · Tor".into(),
-                false,
             )
         }
     }?;
@@ -5135,24 +5061,15 @@ async fn run_local_external_mcp_tool_loop(
     cancel: &ActiveRunCancel,
 ) -> Result<AskCompletion, AskFailure> {
     const MAX_ROUNDS: usize = 6;
-    let LocalMcpEndpoint {
-        ask,
-        direct_reply,
-        resolved_url,
-        model_id,
-        is_local_builtin,
-        reasoning_effort,
-    } = ep;
-    let mut observed_model: Option<String> = None;
-    let mut total_prompt: Option<u64> = None;
-    let mut total_completion: Option<u64> = None;
+    let (mut observed_model, mut total_prompt, mut total_completion) = (None, None, None);
+    let bad_args = || AskFailure::interrupted("The model returned invalid tool arguments.");
 
     for round in 0..MAX_ROUNDS {
         if round > 0 {
-            mcp_tools = service.workspace_mcp_tools(Some(ask)).tools;
+            mcp_tools = service.workspace_mcp_tools(Some(ep.ask)).tools;
         }
         let mut request = json!({
-            "model": model_id,
+            "model": ep.model_id,
             "messages": messages,
             "stream": false,
         });
@@ -5170,13 +5087,14 @@ async fn run_local_external_mcp_tool_loop(
         let body = local_ask_body(
             service,
             &raw_body,
-            direct_reply && is_local_builtin,
-            reasoning_effort,
+            ep.direct_reply && ep.is_local_builtin,
+            ep.reasoning_effort,
         );
         set_thread_activity(
             target,
             format!(
-                "Querying {model_id} with {} MCP tool(s)...",
+                "Querying {} with {} MCP tool(s)...",
+                ep.model_id,
                 mcp_tools.len()
             ),
             (round as u8).saturating_add(2),
@@ -5184,7 +5102,7 @@ async fn run_local_external_mcp_tool_loop(
         let resp_bytes = cancel
             .until_stopped(upstream.complete(DoorRoute::Local, body, ""))
             .await?
-            .map_err(|e| AskFailure::local_request(resolved_url, e))?;
+            .map_err(|e| AskFailure::local_request(ep.resolved_url, e))?;
         let resp: Value = serde_json::from_slice(&resp_bytes)
             .map_err(|e| AskFailure::interrupted(format!("Invalid local model reply JSON: {e}")))?;
         if let Some(m) = reply_model(&resp) {
@@ -5192,18 +5110,17 @@ async fn run_local_external_mcp_tool_loop(
         }
         if let Some(u) = resp.get("usage") {
             let nu = reply_usage(u);
-            if let Some(p) = nu.prompt_tokens {
-                total_prompt = Some(total_prompt.unwrap_or(0).saturating_add(p));
-            }
-            if let Some(c) = nu.completion_tokens {
-                total_completion = Some(total_completion.unwrap_or(0).saturating_add(c));
+            for (slot, n) in [
+                (&mut total_prompt, nu.prompt_tokens),
+                (&mut total_completion, nu.completion_tokens),
+            ] {
+                if let Some(v) = n {
+                    *slot = Some(slot.unwrap_or(0u64).saturating_add(v));
+                }
             }
         }
         let msg = resp
-            .get("choices")
-            .and_then(Value::as_array)
-            .and_then(|c| c.first())
-            .and_then(|c| c.get("message"))
+            .pointer("/choices/0/message")
             .cloned()
             .unwrap_or_else(|| json!({ "role": "assistant", "content": "" }));
         let tool_calls = msg
@@ -5222,18 +5139,14 @@ async fn run_local_external_mcp_tool_loop(
             if !text.is_empty() {
                 append_stream_delta(target, &text);
             }
-            let usage = observed_tokens(total_prompt, total_completion);
             return Ok(AskCompletion {
                 text,
                 observed_model,
-                observed_usage: usage,
-                observed_cost_micros: None,
-                served_host: Some(local_served_host(resolved_url, is_local_builtin)),
-                verification_override: None,
-                near_proof: None,
-                masked_count: 0,
-                is_local: is_local_builtin,
+                observed_usage: observed_tokens(total_prompt, total_completion),
+                served_host: Some(local_served_host(ep.resolved_url, ep.is_local_builtin)),
+                is_local: ep.is_local_builtin,
                 repetition_guard_note,
+                ..Default::default()
             });
         }
 
@@ -5257,15 +5170,11 @@ async fn run_local_external_mcp_tool_loop(
                 return Err(AskFailure::interrupted(LocalAskMcp::UNAVAILABLE));
             }
             let args: Value = match func.get("arguments") {
-                Some(Value::String(s)) => parse_strict_tool_arguments_json(s).map_err(|_| {
-                    AskFailure::interrupted("The model returned invalid tool arguments.")
-                })?,
-                Some(v) if v.is_object() => v.clone(),
-                _ => {
-                    return Err(AskFailure::interrupted(
-                        "The model returned invalid tool arguments.",
-                    ));
+                Some(Value::String(s)) => {
+                    parse_strict_tool_arguments_json(s).map_err(|_| bad_args())?
                 }
+                Some(v) if v.is_object() => v.clone(),
+                _ => return Err(bad_args()),
             };
             service
                 .checkpoint_chat_tool(&target.thread_id, target.run_gen, call_id, fn_name, None)
@@ -5278,22 +5187,22 @@ async fn run_local_external_mcp_tool_loop(
             // The shared MCP session rechecks the run immediately before sending. After send,
             // let this call finish so a cancelled request cannot leave a reply for the next caller.
             let tool_text = match service
-                .execute_workspace_mcp_tool(Some(ask), None, fn_name, args, false)
+                .execute_workspace_mcp_tool(Some(ep.ask), None, fn_name, args, false)
                 .await
             {
                 Ok(res) => res.content_text,
                 Err(crate::domains::types::ServiceError::ExecutionBlocked(reason)) => {
                     return Err(AskFailure::interrupted(reason));
                 }
-                Err(_) if cancel.is_cancelled() => {
-                    return Err(AskFailure::StopUnconfirmed(format!(
-                        "Cloak could not confirm whether {fn_name} finished."
-                    )));
-                }
                 Err(_) => {
-                    return Err(AskFailure::interrupted(format!(
-                        "Cloak could not confirm whether {fn_name} finished. Review the action before trying again."
-                    )));
+                    let base = format!("Cloak could not confirm whether {fn_name} finished.");
+                    return Err(if cancel.is_cancelled() {
+                        AskFailure::StopUnconfirmed(base)
+                    } else {
+                        AskFailure::interrupted(format!(
+                            "{base} Review the action before trying again."
+                        ))
+                    });
                 }
             };
             service
@@ -5378,19 +5287,6 @@ fn apply_guarded_repetition(
     } else {
         cleaned_text.to_owned()
     }
-}
-
-fn log_mask_if_any(target: &StreamTarget, masked_count: usize, label: &str) {
-    if masked_count == 0 {
-        return;
-    }
-    target.with_live_thread(|t| {
-        t.log_event(
-            "privacy_shield",
-            format!("Privacy Shield masked {masked_count} sensitive item(s) before {label}."),
-        );
-        false
-    });
 }
 
 struct ReceiptBuildInput<'a> {
@@ -5480,22 +5376,32 @@ fn trace_step(
     }
 }
 
+fn masked_trace_step(count: usize, summary: String) -> WorkTraceStep {
+    WorkTraceStep {
+        redaction_count: count,
+        ..trace_step(
+            WorkTraceStepKind::Route,
+            "privacy_shield",
+            summary,
+            WorkTraceVerdict::Masked,
+        )
+    }
+}
+
 fn commit_ask_result(
     target: &StreamTarget,
     task: AskTurnTask,
     elapsed_ms: u64,
     result: Result<AskCompletion, AskFailure>,
 ) -> Option<(OffRuntimeServiceHandle, String, u64)> {
-    let route_id = task.route_id.as_str();
-    let requested_model = task.selected_model.as_str();
-    let user_msg = task.user_msg;
-    let original_draft = task.original_draft.as_str();
     let mut dispatched_attachments = Some(task.dispatched_attachments);
-    let acquired_route_lock = task.acquired_route_lock;
-    let promote_comparison_save = task.promote_comparison_save;
-    let thread_id = task.thread_id;
-    let run_gen = task.run_gen;
-    let service = task.service;
+    let mut take_unsent = || UnsentTurnRestore {
+        user_msg_id: task.user_msg.id,
+        draft: task.original_draft.clone(),
+        attachments: dispatched_attachments.take().unwrap_or_default(),
+        pending_agent_notes: Vec::new(),
+        acquired_route_lock: task.acquired_route_lock,
+    };
     // Keep the original usage in the receipt. When answering a menu, the model picks
     // labels and Cloak supplies their names, without guessing where a control lives.
     let guidance = task
@@ -5507,20 +5413,11 @@ fn commit_ask_result(
     let mut g = arc.lock().expect("service lock");
     let (stop, unsent) = match &result {
         Err(AskFailure::StopUnconfirmed(reason)) => (Some(Err(reason.clone())), None),
-        Err(AskFailure::StoppedBeforeSend(msg)) => (
-            Some(Ok(*msg)),
-            Some(UnsentTurnRestore {
-                user_msg_id: user_msg.id,
-                draft: original_draft.to_owned(),
-                attachments: dispatched_attachments.take().unwrap_or_default(),
-                pending_agent_notes: Vec::new(),
-                acquired_route_lock,
-            }),
-        ),
+        Err(AskFailure::StoppedBeforeSend(msg)) => (Some(Ok(*msg)), Some(take_unsent())),
         _ => (None, None),
     };
     if target.begin_commit(&mut g, stop, unsent).is_err() {
-        let keep_promoted = promote_comparison_save
+        let keep_promoted = task.promote_comparison_save
             && !matches!(
                 result,
                 Err(AskFailure::NotSent(_) | AskFailure::StoppedBeforeSend(_))
@@ -5528,30 +5425,31 @@ fn commit_ask_result(
             && g.workspace_agent
                 .thread_by_id(&target.thread_id)
                 .is_some_and(|t| !t.messages.is_empty());
-        return keep_promoted.then_some((service, thread_id, run_gen));
+        return keep_promoted.then_some((task.service, task.thread_id, task.run_gen));
     }
     let t = target.current_thread(&mut g.workspace_agent)?;
     match result {
         Ok(done) => {
-            let masked_count = done.masked_count;
-            let mut steps = Vec::new();
-            for filename in t.sent_attachment_names(user_msg.id) {
-                steps.push(trace_step(
-                    WorkTraceStepKind::Nanocode,
-                    "read_attachment",
-                    filename,
-                    WorkTraceVerdict::Allowed,
+            let mut steps: Vec<WorkTraceStep> = t
+                .sent_attachment_names(task.user_msg.id)
+                .into_iter()
+                .map(|f| {
+                    trace_step(
+                        WorkTraceStepKind::Nanocode,
+                        "read_attachment",
+                        f,
+                        WorkTraceVerdict::Allowed,
+                    )
+                })
+                .collect();
+            if done.masked_count > 0 {
+                steps.push(masked_trace_step(
+                    done.masked_count,
+                    format!(
+                        "Scrubbed {} sensitive item(s) before send",
+                        done.masked_count
+                    ),
                 ));
-            }
-            if masked_count > 0 {
-                let mut s = trace_step(
-                    WorkTraceStepKind::Route,
-                    "privacy_shield",
-                    format!("Scrubbed {masked_count} sensitive item(s) before send"),
-                    WorkTraceVerdict::Masked,
-                );
-                s.redaction_count = masked_count;
-                steps.push(s);
             }
             if let Some(existing) = t.work_traces.get(&target.asst_msg_id) {
                 steps.extend(existing.steps.iter().cloned());
@@ -5565,7 +5463,7 @@ fn commit_ask_result(
                 ));
             }
             let work_trace = (!steps.is_empty()).then(|| {
-                let mut model_step = trace_step(
+                let mut s = trace_step(
                     WorkTraceStepKind::Decode,
                     if done.is_local {
                         "local_model"
@@ -5574,30 +5472,30 @@ fn commit_ask_result(
                     },
                     done.observed_model
                         .clone()
-                        .unwrap_or_else(|| requested_model.to_owned()),
+                        .unwrap_or_else(|| task.selected_model.clone()),
                     WorkTraceVerdict::Allowed,
                 );
-                model_step.elapsed_ms = elapsed_ms;
-                steps.push(model_step);
+                s.elapsed_ms = elapsed_ms;
+                steps.push(s);
                 WorkTraceSummary { elapsed_ms, steps }
             });
             let receipt = build_honest_receipt(ReceiptBuildInput {
                 turn_id: format!("turn-{}", target.asst_msg_id),
-                route_id,
-                requested_model,
+                route_id: &task.route_id,
+                requested_model: &task.selected_model,
                 observed_model: done.observed_model,
                 served_host: done.served_host,
                 obs_usage: done.observed_usage,
                 obs_cost: done.observed_cost_micros,
                 is_local: done.is_local,
-                text_lens: (user_msg.content.len(), done.text.len()),
+                text_lens: (task.user_msg.content.len(), done.text.len()),
                 verification_override: done.verification_override,
                 near_proof: done.near_proof,
             });
             target.complete_turn(
                 &mut g,
                 receipt,
-                user_msg,
+                task.user_msg,
                 CompletedTurnReply {
                     text: guidance.unwrap_or(done.text),
                     citations: Vec::new(),
@@ -5605,21 +5503,11 @@ fn commit_ask_result(
                 },
                 AgentRunState::Ready,
             );
-            promote_comparison_save.then_some((service, thread_id, run_gen))
+            task.promote_comparison_save
+                .then_some((task.service, task.thread_id, task.run_gen))
         }
         Err(AskFailure::NotSent(reason)) if !t.save.has_tool_attempt(target.run_gen) => {
-            restore_failed_turn(
-                t,
-                UnsentTurnRestore {
-                    user_msg_id: user_msg.id,
-                    draft: original_draft.to_owned(),
-                    attachments: dispatched_attachments.take().unwrap_or_default(),
-                    pending_agent_notes: Vec::new(),
-                    acquired_route_lock,
-                },
-                reason,
-                None,
-            );
+            restore_failed_turn(t, take_unsent(), reason, None);
             target.finish(&mut g, RunTerminalKind::NotSent);
             None
         }
@@ -5642,7 +5530,8 @@ fn commit_ask_result(
             );
             t.mark_needs_review(reason, Some("stream_error"));
             target.finish(&mut g, RunTerminalKind::PreservePartial);
-            promote_comparison_save.then_some((service, thread_id, run_gen))
+            task.promote_comparison_save
+                .then_some((task.service, task.thread_id, task.run_gen))
         }
     }
 }
@@ -5874,37 +5763,28 @@ pub(crate) struct AgentPrepareInput<'a> {
     pub live_local_models: &'a [ResolvedLocalModel],
 }
 
-macro_rules! tor_http_client {
-    ($proxy:expr) => {{
-        let resolver = TorSocksResolver::new(Some($proxy));
-        let client = resolver.build_http_client(
-            true,
-            Duration::from_secs(180),
-            None,
-            "Managed Tor SOCKS5 proxy is not active.",
-            DoorFailure::security_profile_blocked,
-            |m| DoorFailure::invalid(format!("Tor HTTP client error: {m}")),
-        )?;
-        (resolver, client)
-    }};
-}
-
 fn build_compat_transport(
     tor_proxy: Option<String>,
 ) -> Result<(Option<TorSocksResolver>, CompatTransport), DoorFailure> {
-    match tor_proxy {
-        Some(proxy) => {
-            let (resolver, client) = tor_http_client!(proxy);
-            Ok((
-                Some(resolver),
-                CompatTransport::Direct {
-                    client,
-                    allow_test_loopback: false,
-                },
-            ))
-        }
-        None => Ok((None, CompatTransport::direct()?)),
-    }
+    let Some(proxy) = tor_proxy else {
+        return Ok((None, CompatTransport::direct()?));
+    };
+    let resolver = TorSocksResolver::new(Some(proxy));
+    let client = resolver.build_http_client(
+        true,
+        Duration::from_secs(180),
+        None,
+        "Managed Tor SOCKS5 proxy is not active.",
+        DoorFailure::security_profile_blocked,
+        |m| DoorFailure::invalid(format!("Tor HTTP client error: {m}")),
+    )?;
+    Ok((
+        Some(resolver),
+        CompatTransport::Direct {
+            client,
+            allow_test_loopback: false,
+        },
+    ))
 }
 
 /// Use the gateway's normalized list, including protocol pricing and tool support.
@@ -6027,7 +5907,21 @@ async fn run_boundless_tempo_turn(
         .await
         .map_err(|_| DoorFailure::cancelled("Stopped before sending."))?;
     let deposit_path = data_dir.join("tempo-deposit.json");
-    let deposit = load_tempo_deposit_file(&deposit_path).map_err(DoorFailure::invalid)?;
+    let deposit =
+        match read_bounded_regular_file_if_present(&deposit_path, 256 * 1024, "tempo-deposit.json")
+        {
+            Ok(Some(bytes)) if !bytes.is_empty() => serde_json::from_slice::<Value>(&bytes)
+                .map(Some)
+                .map_err(|_| {
+                    DoorFailure::invalid("Saved Tempo channel deposit file is corrupted.")
+                })?,
+            Ok(_) => None,
+            Err(e) => {
+                return Err(DoorFailure::invalid(format!(
+                    "Could not read Tempo channel deposit: {e}"
+                )));
+            }
+        };
     let origin = if turn.agent_pass.is_some() {
         "Nanocode"
     } else {
@@ -6151,23 +6045,12 @@ async fn run_boundless_tempo_turn(
     Ok((bytes, cost))
 }
 
-fn load_tempo_deposit_file(path: &Path) -> Result<Option<Value>, String> {
-    match read_bounded_regular_file_if_present(path, 256 * 1024, "tempo-deposit.json") {
-        Ok(Some(bytes)) if !bytes.is_empty() => serde_json::from_slice::<Value>(&bytes)
-            .map(Some)
-            .map_err(|_| "Saved Tempo channel deposit file is corrupted.".into()),
-        Ok(_) => Ok(None),
-        Err(e) => Err(format!("Could not read Tempo channel deposit: {e}")),
-    }
-}
-
 fn force_non_stream_json(
     raw: &[u8],
     model: &str,
     fit_output_to_budget: bool,
 ) -> Result<Vec<u8>, String> {
-    let mut val: Value =
-        serde_json::from_slice(raw).map_err(|e| format!("Invalid request JSON: {e}"))?;
+    let mut val: Value = serde_json::from_slice(raw).ctx("Invalid request JSON")?;
     if let Some(obj) = val.as_object_mut() {
         obj.insert("model".into(), json!(model));
         if fit_output_to_budget {
@@ -6182,7 +6065,7 @@ fn force_non_stream_json(
         obj.insert("stream".into(), Value::Bool(false));
         obj.remove("stream_options");
     }
-    serde_json::to_vec(&val).map_err(|e| format!("Could not encode request JSON: {e}"))
+    serde_json::to_vec(&val).ctx("Could not encode request JSON")
 }
 
 struct PassRevokeGuard {
@@ -6226,22 +6109,6 @@ impl CloudAgentUpstream {
         }
     }
 
-    fn record_turn(
-        &self,
-        raw_reply: &[u8],
-        masked_count: usize,
-        net_cost_micros: Option<u64>,
-        verification: String,
-    ) {
-        let Ok(mut m) = self.meta.lock() else { return };
-        m.masked_total = m.masked_total.saturating_add(masked_count);
-        if let Some(c) = net_cost_micros {
-            m.cost_micros = Some(m.cost_micros.unwrap_or(0).saturating_add(c));
-        }
-        m.verification_override = Some(verification);
-        m.record_json(raw_reply);
-    }
-
     fn take_meta(&self) -> ObservedAgentMeta {
         self.meta.lock().map(|m| m.clone()).unwrap_or_default()
     }
@@ -6266,28 +6133,33 @@ impl UpstreamAdapter for CloudAgentUpstream {
         _identity: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         Box::pin(async move {
+            let stopped = || DoorFailure::cancelled("Nanocode run was stopped.");
+            let check_pass = || {
+                self.service
+                    .get()
+                    .revalidate_cloud_agent_pass(self.pass_id, false)
+                    .map_err(|msg| DoorFailure::payment_required("cloud_pass_revoked", msg))
+            };
+            let require_wallet = |code, msg| {
+                self.plan
+                    .wallet
+                    .as_ref()
+                    .ok_or_else(|| DoorFailure::payment_required(code, msg))
+            };
             if self.cancel.is_cancelled() {
-                return Err(DoorFailure::cancelled("Nanocode run was stopped."));
+                return Err(stopped());
             }
             let (protected, redaction_map) = tokio::select! {
                 biased;
-                () = self.cancel.wait_cancelled() => {
-                    return Err(DoorFailure::cancelled(
-                        "Nanocode run was stopped.",
-                    ));
-                }
+                () = self.cancel.wait_cancelled() => return Err(stopped()),
                 res = self.service.get().protect_cloud_body(openai_body) => res?,
             };
-
-            let live_cap = self
-                .service
-                .get()
-                .revalidate_cloud_agent_pass(self.pass_id, false)
-                .map_err(|msg| DoorFailure::payment_required("cloud_pass_revoked", msg))?
-                .min(self.plan.per_request_cap);
-
-            let via_tor = self.plan.tor_proxy.is_some();
-            let tor_tag = if via_tor { " · Tor" } else { "" };
+            let live_cap = check_pass()?.min(self.plan.per_request_cap);
+            let tor_tag = if self.plan.tor_proxy.is_some() {
+                " · Tor"
+            } else {
+                ""
+            };
 
             let (raw_reply, net_cost, verification) = match self.plan.route {
                 DoorRoute::BoundlessKey | DoorRoute::Fluence | DoorRoute::OffRouter => {
@@ -6304,9 +6176,7 @@ impl UpstreamAdapter for CloudAgentUpstream {
                         .map_err(DoorFailure::invalid)?;
                     let bytes = tokio::select! {
                         biased;
-                        () = self.cancel.wait_cancelled() => {
-                            return Err(DoorFailure::cancelled("Nanocode run was stopped."));
-                        }
+                        () = self.cancel.wait_cancelled() => return Err(stopped()),
                         result = compat_complete(route, &self.plan.settings, api_key, &body, transport) => result?,
                     };
                     if route == DoorRoute::BoundlessKey {
@@ -6319,10 +6189,7 @@ impl UpstreamAdapter for CloudAgentUpstream {
                             None,
                         );
                     }
-                    self.service
-                        .get()
-                        .revalidate_cloud_agent_pass(self.pass_id, false)
-                        .map_err(|msg| DoorFailure::payment_required("cloud_pass_revoked", msg))?;
+                    check_pass()?;
                     (
                         bytes,
                         None,
@@ -6330,12 +6197,10 @@ impl UpstreamAdapter for CloudAgentUpstream {
                     )
                 }
                 DoorRoute::BoundlessX402 => {
-                    let (payer, _) = self.plan.wallet.as_ref().ok_or_else(|| {
-                        DoorFailure::payment_required(
-                            "boundless_wallet_missing",
-                            "Boundless Base wallet is missing.",
-                        )
-                    })?;
+                    let (payer, _) = require_wallet(
+                        "boundless_wallet_missing",
+                        "Boundless Base wallet is missing.",
+                    )?;
                     let door = self.service.get().door_spend_sink().ok_or_else(|| {
                         DoorFailure::payment_required(
                             "boundless_unavailable",
@@ -6408,12 +6273,10 @@ impl UpstreamAdapter for CloudAgentUpstream {
                     )
                 }
                 DoorRoute::Tempo => {
-                    let (payer, _) = self.plan.wallet.as_ref().ok_or_else(|| {
-                        DoorFailure::payment_required(
-                            "tempo_wallet_missing",
-                            "Boundless Tempo wallet is missing.",
-                        )
-                    })?;
+                    let (payer, _) = require_wallet(
+                        "tempo_wallet_missing",
+                        "Boundless Tempo wallet is missing.",
+                    )?;
                     let (bytes, cost) = run_boundless_tempo_turn(
                         self.service.get(),
                         &self.plan.data_dir,
@@ -6444,7 +6307,14 @@ impl UpstreamAdapter for CloudAgentUpstream {
                 }
             };
 
-            self.record_turn(&raw_reply, protected.masked_count, net_cost, verification);
+            if let Ok(mut m) = self.meta.lock() {
+                m.masked_total = m.masked_total.saturating_add(protected.masked_count);
+                if let Some(c) = net_cost {
+                    m.cost_micros = Some(m.cost_micros.unwrap_or(0).saturating_add(c));
+                }
+                m.verification_override = Some(verification);
+                m.record_json(&raw_reply);
+            }
             if !redaction_map.is_empty() {
                 let (restored, _) =
                     PrivacyShield::restore_completion_json(&raw_reply, &redaction_map);
@@ -6476,6 +6346,12 @@ impl UpstreamAdapter for CloudAgentUpstream {
 /// Syncs finalized `SpendLedger` payment/refund/expiry proofs into matching SQLite `HostLedger`
 /// `paid_operations` rows before admitting a new Nanocode Base x402 turn, and rejects retries
 /// while an interrupted/unreconciled Nanocode operation remains open.
+const ALL_OPEN_OP_STAGES: &[OperationLifecycleStage] = &[
+    OperationLifecycleStage::Reserved,
+    OperationLifecycleStage::PossiblySent,
+    OperationLifecycleStage::NeedsReconciliation,
+];
+
 fn sync_host_boundless_operations(
     service: &DesktopService,
     door: &DoorState,
@@ -6485,10 +6361,13 @@ fn sync_host_boundless_operations(
     if let Some(error) = &g.boundless.startup_error {
         return Err(error.clone());
     }
+    let ledger_err = |code: &'static str| {
+        move |e: crate::ledger::LedgerError| DoorFailure::payment_required(code, e.to_string())
+    };
     let ops = g
         .ledger
         .list_operations()
-        .map_err(|e| DoorFailure::payment_required("host_ledger_read_failed", e.to_string()))?;
+        .map_err(ledger_err("host_ledger_read_failed"))?;
     for op in ops {
         if op.rail != "boundless_x402" || op.caller_id != "nanocode" || op.stage.is_terminal() {
             continue;
@@ -6499,96 +6378,74 @@ fn sync_host_boundless_operations(
         else {
             continue;
         };
-        if let Some(p) = &receipt.boundless {
-            if let Some(debit) = p.debit.as_ref().filter(|d| d.finalized) {
-                let refund_verified = p.refund.as_ref().is_some_and(|rf| rf.finalized);
-                let refund_micro = refund_verified
-                    .then(|| p.reported_refund.as_ref().map(|r| r.amount_micro_usd))
-                    .flatten();
-                let net = receipt
-                    .actual_charge_micro_usd
-                    .unwrap_or(receipt.authorized_max_micro_usd);
-                g.ledger
-                    .transition_operation_stage(
-                        &op.operation_id,
-                        &[
-                            OperationLifecycleStage::Reserved,
-                            OperationLifecycleStage::PossiblySent,
-                            OperationLifecycleStage::NeedsReconciliation,
-                        ],
-                        OperationLifecycleStage::Verified,
-                        DurableOperationPatch {
-                            settled_micro_usd: Some(net),
-                            refunded_micro_usd: refund_micro,
-                            inference_succeeded: Some(p.answered),
-                            payment_tx_hash: Some(debit.transaction.clone()),
-                            payment_verified: Some(true),
-                            refund_tx_hash: p.refund.as_ref().map(|rf| rf.transaction.clone()),
-                            refund_verified: Some(refund_verified),
-                            last_error: Some(None),
-                        },
-                        "paid_operation_verified",
-                        &format!("Synced finalized Base x402 debit for {}.", op.operation_id),
-                    )
-                    .map_err(|e| {
-                        DoorFailure::payment_required("host_ledger_persist_failed", e.to_string())
-                    })?;
-            } else if matches!(
-                receipt.status,
-                cloak_core::SpendReceiptStatus::Failed | cloak_core::SpendReceiptStatus::Released
-            ) {
-                g.ledger
-                    .transition_operation_stage(
-                        &op.operation_id,
-                        &[
-                            OperationLifecycleStage::Reserved,
-                            OperationLifecycleStage::PossiblySent,
-                            OperationLifecycleStage::NeedsReconciliation,
-                        ],
-                        OperationLifecycleStage::Cancelled,
-                        DurableOperationPatch {
-                            last_error: Some(Some("Unused after expiry or cancelled.".into())),
-                            ..Default::default()
-                        },
-                        "paid_operation_cancelled",
-                        &format!("Synced cancelled/expired Base x402 op {}.", op.operation_id),
-                    )
-                    .map_err(|e| {
-                        DoorFailure::payment_required("host_ledger_persist_failed", e.to_string())
-                    })?;
-            } else if p.lifecycle_stage == Some(OperationLifecycleStage::NeedsReconciliation)
-                && op.stage != OperationLifecycleStage::NeedsReconciliation
-            {
-                g.ledger
-                    .transition_operation_stage(
-                        &op.operation_id,
-                        &[
-                            OperationLifecycleStage::Reserved,
-                            OperationLifecycleStage::PossiblySent,
-                        ],
-                        OperationLifecycleStage::NeedsReconciliation,
-                        DurableOperationPatch {
-                            last_error: Some(Some(
-                                "Boundless payment requires reconciliation before retrying.".into(),
-                            )),
-                            ..Default::default()
-                        },
-                        "paid_operation_needs_reconciliation",
-                        &format!(
-                            "Synced NeedsReconciliation state for Base x402 op {}.",
-                            op.operation_id
-                        ),
-                    )
-                    .map_err(|e| {
-                        DoorFailure::payment_required("host_ledger_persist_failed", e.to_string())
-                    })?;
-            }
+        let Some(p) = &receipt.boundless else {
+            continue;
+        };
+        let err_patch = |msg: &str| DurableOperationPatch {
+            last_error: Some(Some(msg.into())),
+            ..Default::default()
+        };
+        let transition = if let Some(debit) = p.debit.as_ref().filter(|d| d.finalized) {
+            let refund_verified = p.refund.as_ref().is_some_and(|rf| rf.finalized);
+            let refund_micro = refund_verified
+                .then(|| p.reported_refund.as_ref().map(|r| r.amount_micro_usd))
+                .flatten();
+            let net = receipt
+                .actual_charge_micro_usd
+                .unwrap_or(receipt.authorized_max_micro_usd);
+            Some((
+                ALL_OPEN_OP_STAGES,
+                OperationLifecycleStage::Verified,
+                DurableOperationPatch {
+                    settled_micro_usd: Some(net),
+                    refunded_micro_usd: refund_micro,
+                    inference_succeeded: Some(p.answered),
+                    payment_tx_hash: Some(debit.transaction.clone()),
+                    payment_verified: Some(true),
+                    refund_tx_hash: p.refund.as_ref().map(|rf| rf.transaction.clone()),
+                    refund_verified: Some(refund_verified),
+                    last_error: Some(None),
+                },
+                "paid_operation_verified",
+                format!("Synced finalized Base x402 debit for {}.", op.operation_id),
+            ))
+        } else if matches!(
+            receipt.status,
+            cloak_core::SpendReceiptStatus::Failed | cloak_core::SpendReceiptStatus::Released
+        ) {
+            Some((
+                ALL_OPEN_OP_STAGES,
+                OperationLifecycleStage::Cancelled,
+                err_patch("Unused after expiry or cancelled."),
+                "paid_operation_cancelled",
+                format!("Synced cancelled/expired Base x402 op {}.", op.operation_id),
+            ))
+        } else if p.lifecycle_stage == Some(OperationLifecycleStage::NeedsReconciliation)
+            && op.stage != OperationLifecycleStage::NeedsReconciliation
+        {
+            Some((
+                &ALL_OPEN_OP_STAGES[..2],
+                OperationLifecycleStage::NeedsReconciliation,
+                err_patch("Boundless payment requires reconciliation before retrying."),
+                "paid_operation_needs_reconciliation",
+                format!(
+                    "Synced NeedsReconciliation state for Base x402 op {}.",
+                    op.operation_id
+                ),
+            ))
+        } else {
+            None
+        };
+        if let Some((from, to, patch, event, detail)) = transition {
+            g.ledger
+                .transition_operation_stage(&op.operation_id, from, to, patch, event, &detail)
+                .map_err(ledger_err("host_ledger_persist_failed"))?;
         }
     }
     let remaining = g
         .ledger
         .list_operations()
-        .map_err(|e| DoorFailure::payment_required("host_ledger_read_failed", e.to_string()))?;
+        .map_err(ledger_err("host_ledger_read_failed"))?;
     let blocked = remaining.iter().any(|op| {
         op.rail == "boundless_x402"
             && op.caller_id == "nanocode"
@@ -6616,6 +6473,27 @@ struct NanocodeBoundlessHooks {
 }
 
 impl NanocodeBoundlessHooks {
+    fn transition(
+        &self,
+        reservation_id: Uuid,
+        (from, to): (&[OperationLifecycleStage], OperationLifecycleStage),
+        patch: DurableOperationPatch,
+        (event, detail, err_ctx): (&str, String, &str),
+    ) -> Result<u64, String> {
+        let mut g = self.service.get().lock_inner();
+        g.ledger
+            .transition_operation_stage(
+                &reservation_id.to_string(),
+                from,
+                to,
+                patch,
+                event,
+                &detail,
+            )
+            .map(|rec| rec.reserved_micro_usd)
+            .map_err(|e| format!("Could not persist {err_ctx}: {e}"))
+    }
+
     fn revalidate_live(
         &self,
         binding: &ApprovalBindingV3,
@@ -6636,7 +6514,7 @@ impl NanocodeBoundlessHooks {
         }
         let live_policy = {
             let g = svc.lock_inner();
-            build_policy_snapshot(&g.meta).map_err(|e| format!("Policy snapshot error: {e}"))?
+            build_policy_snapshot(&g.meta).ctx("Policy snapshot error")?
         };
         verify_approval_binding_for_execution(
             binding,
@@ -6651,7 +6529,7 @@ impl NanocodeBoundlessHooks {
                 now: chrono::Utc::now(),
             },
         )
-        .map_err(|e| format!("Approval no longer matches live policy: {e}"))?;
+        .ctx("Approval no longer matches live policy")?;
         Ok(())
     }
 }
@@ -6682,11 +6560,8 @@ impl BoundlessAgentHooks for NanocodeBoundlessHooks {
         request_hash: &str,
         amount_micro_usd: u64,
     ) -> Result<(), String> {
-        let binding_json = serde_json::to_string(binding)
-            .map_err(|e| format!("Serialize approval binding: {e}"))?;
-        let approval_digest = binding
-            .canonical_sha256()
-            .map_err(|e| format!("Hash approval binding: {e}"))?;
+        let binding_json = serde_json::to_string(binding).ctx("Serialize approval binding")?;
+        let approval_digest = binding.canonical_sha256().ctx("Hash approval binding")?;
         let now = chrono::Utc::now().to_rfc3339();
         let mut g = self.service.get().lock_inner();
         let rec = DurableOperationRecord {
@@ -6717,7 +6592,7 @@ impl BoundlessAgentHooks for NanocodeBoundlessHooks {
         g.ledger
             .commit_operation_reserved(&rec)
             .map(|_| ())
-            .map_err(|e| format!("Could not persist Boundless reservation: {e}"))
+            .ctx("Could not persist Boundless reservation")
     }
 
     fn revalidate_before_sign(
@@ -6729,68 +6604,61 @@ impl BoundlessAgentHooks for NanocodeBoundlessHooks {
     }
 
     fn on_possibly_sent(&self, reservation_id: Uuid) -> Result<(), String> {
-        let id = reservation_id.to_string();
-        let svc = self.service.get();
-        let reserved_micro_usd = {
-            let mut g = svc.lock_inner();
-            g.ledger
-                .transition_operation_stage(
-                    &id,
-                    &[OperationLifecycleStage::Reserved],
-                    OperationLifecycleStage::PossiblySent,
-                    DurableOperationPatch::default(),
-                    "paid_operation_possibly_sent",
-                    &format!("Marked Boundless Base x402 op {id} PossiblySent before signing."),
-                )
-                .map(|rec| rec.reserved_micro_usd)
-                .map_err(|e| format!("Could not persist pre-dispatch state: {e}"))?
-        };
-        svc.consume_boundless_session_budget(self.session_id, reserved_micro_usd)
+        let reserved = self.transition(
+            reservation_id,
+            (
+                &[OperationLifecycleStage::Reserved],
+                OperationLifecycleStage::PossiblySent,
+            ),
+            DurableOperationPatch::default(),
+            (
+                "paid_operation_possibly_sent",
+                format!(
+                    "Marked Boundless Base x402 op {reservation_id} PossiblySent before signing."
+                ),
+                "pre-dispatch state",
+            ),
+        )?;
+        self.service
+            .get()
+            .consume_boundless_session_budget(self.session_id, reserved)
     }
 
     fn on_cancelled(&self, reservation_id: Uuid, reason: &str) -> Result<(), String> {
-        let id = reservation_id.to_string();
-        let mut g = self.service.get().lock_inner();
-        g.ledger
-            .transition_operation_stage(
-                &id,
-                &[
-                    OperationLifecycleStage::Reserved,
-                    OperationLifecycleStage::PossiblySent,
-                ],
-                OperationLifecycleStage::Cancelled,
-                DurableOperationPatch {
-                    last_error: Some(Some(reason.to_owned())),
-                    ..Default::default()
-                },
+        self.transition(
+            reservation_id,
+            (&ALL_OPEN_OP_STAGES[..2], OperationLifecycleStage::Cancelled),
+            DurableOperationPatch {
+                last_error: Some(Some(reason.to_owned())),
+                ..Default::default()
+            },
+            (
                 "paid_operation_cancelled",
-                &format!("Cancelled Boundless Base x402 op {id} before wire send."),
-            )
-            .map(|_| ())
-            .map_err(|e| format!("Could not persist cancellation: {e}"))
+                format!("Cancelled Boundless Base x402 op {reservation_id} before wire send."),
+                "cancellation",
+            ),
+        )
+        .map(|_| ())
     }
 
     fn on_needs_reconciliation(&self, reservation_id: Uuid, reason: &str) -> Result<(), String> {
-        let id = reservation_id.to_string();
-        let mut g = self.service.get().lock_inner();
-        g.ledger
-            .transition_operation_stage(
-                &id,
-                &[
-                    OperationLifecycleStage::Reserved,
-                    OperationLifecycleStage::PossiblySent,
-                    OperationLifecycleStage::NeedsReconciliation,
-                ],
+        self.transition(
+            reservation_id,
+            (
+                ALL_OPEN_OP_STAGES,
                 OperationLifecycleStage::NeedsReconciliation,
-                DurableOperationPatch {
-                    last_error: Some(Some(reason.to_owned())),
-                    ..Default::default()
-                },
+            ),
+            DurableOperationPatch {
+                last_error: Some(Some(reason.to_owned())),
+                ..Default::default()
+            },
+            (
                 "paid_operation_needs_reconciliation",
-                &format!("Marked Boundless Base x402 op {id} NeedsReconciliation."),
-            )
-            .map(|_| ())
-            .map_err(|e| format!("Could not persist reconciliation marker: {e}"))
+                format!("Marked Boundless Base x402 op {reservation_id} NeedsReconciliation."),
+                "reconciliation marker",
+            ),
+        )
+        .map(|_| ())
     }
 
     fn on_answered(
@@ -6798,23 +6666,24 @@ impl BoundlessAgentHooks for NanocodeBoundlessHooks {
         reservation_id: Uuid,
         reported_debit_tx: Option<&str>,
     ) -> Result<(), String> {
-        let id = reservation_id.to_string();
-        let mut g = self.service.get().lock_inner();
-        g.ledger
-            .transition_operation_stage(
-                &id,
+        self.transition(
+            reservation_id,
+            (
                 &[OperationLifecycleStage::PossiblySent],
                 OperationLifecycleStage::PossiblySent,
-                DurableOperationPatch {
-                    inference_succeeded: Some(true),
-                    payment_tx_hash: reported_debit_tx.map(str::to_owned),
-                    ..Default::default()
-                },
+            ),
+            DurableOperationPatch {
+                inference_succeeded: Some(true),
+                payment_tx_hash: reported_debit_tx.map(str::to_owned),
+                ..Default::default()
+            },
+            (
                 "paid_operation_answered",
-                &format!("Recorded Boundless inference completion for {id} (payment pending verification)."),
-            )
-            .map(|_| ())
-            .map_err(|e| format!("Could not persist inference completion: {e}"))
+                format!("Recorded Boundless inference completion for {reservation_id} (payment pending verification)."),
+                "inference completion",
+            ),
+        )
+        .map(|_| ())
     }
 
     fn on_verified_debit(
@@ -6823,28 +6692,23 @@ impl BoundlessAgentHooks for NanocodeBoundlessHooks {
         tx_hash: &str,
         amount_micro_usd: u64,
     ) -> Result<(), String> {
-        let id = reservation_id.to_string();
-        let mut g = self.service.get().lock_inner();
-        g.ledger
-            .transition_operation_stage(
-                &id,
-                &[
-                    OperationLifecycleStage::PossiblySent,
-                    OperationLifecycleStage::NeedsReconciliation,
-                ],
-                OperationLifecycleStage::Verified,
-                DurableOperationPatch {
-                    settled_micro_usd: Some(amount_micro_usd),
-                    payment_tx_hash: Some(tx_hash.to_owned()),
-                    payment_verified: Some(true),
-                    last_error: Some(None),
-                    ..Default::default()
-                },
+        self.transition(
+            reservation_id,
+            (&ALL_OPEN_OP_STAGES[1..], OperationLifecycleStage::Verified),
+            DurableOperationPatch {
+                settled_micro_usd: Some(amount_micro_usd),
+                payment_tx_hash: Some(tx_hash.to_owned()),
+                payment_verified: Some(true),
+                last_error: Some(None),
+                ..Default::default()
+            },
+            (
                 "paid_operation_verified",
-                &format!("Verified finalized Base x402 debit for {id}."),
-            )
-            .map(|_| ())
-            .map_err(|e| format!("Could not persist verified debit: {e}"))
+                format!("Verified finalized Base x402 debit for {reservation_id}."),
+                "verified debit",
+            ),
+        )
+        .map(|_| ())
     }
 }
 
@@ -6909,8 +6773,8 @@ pub(crate) fn prepare_agent_dispatch(
                     .then_some(input.workspace_root),
             )
         };
-        let is_local_builtin = !endpoint.is_external();
-        let model_label = endpoint.model_label.clone();
+        let (model_label, is_local_builtin) =
+            (endpoint.model_label.clone(), !endpoint.is_external());
         return Ok(PreparedAgentDispatch {
             worker_bin,
             model_label,
@@ -6959,16 +6823,10 @@ pub(crate) fn prepare_agent_dispatch(
     } else {
         wire_model
     };
-    let model_label = if input.selected_model.trim().is_empty() {
-        model_id.clone()
-    } else {
-        input.selected_model.to_owned()
-    };
-    let transport = if wants_tor {
-        "tor".to_owned()
-    } else {
-        "direct".to_owned()
-    };
+    let model_label = clean_opt(Some(input.selected_model))
+        .unwrap_or(&model_id)
+        .to_owned();
+    let transport = if wants_tor { "tor" } else { "direct" }.to_owned();
 
     let (api_key, wallet, sender_bin) = match route {
         DoorRoute::BoundlessKey | DoorRoute::Fluence | DoorRoute::OffRouter => {
@@ -6987,30 +6845,17 @@ pub(crate) fn prepare_agent_dispatch(
             (Some(key), None, None)
         }
         DoorRoute::BoundlessX402 | DoorRoute::Tempo => {
-            let bin = if route == DoorRoute::Tempo {
-                let has_vm_sender = input.service.sync_and_get_vm_sender_client().is_some();
-                if wants_tor && has_vm_sender {
-                    None
-                } else {
-                    let extra = if wants_tor {
-                        " over Tor (or a running Sealed VM sender)"
-                    } else {
-                        ""
-                    };
-                    Some(locate_sender_sidecar().ok_or_else(|| {
-                        preserved(format!(
-                            "Boundless (Tempo) requires the `cloak-sender` helper{extra}, which is not installed here."
-                        ))
-                    })?)
-                }
+            let is_tempo = route == DoorRoute::Tempo;
+            let bin = if is_tempo {
+                resolve_sender_bin(
+                    "Boundless (Tempo)",
+                    wants_tor,
+                    input.service.sync_and_get_vm_sender_client().is_some(),
+                )?
             } else {
                 None
             };
-            let label = if route == DoorRoute::Tempo {
-                "Tempo"
-            } else {
-                "Base"
-            };
+            let label = if is_tempo { "Tempo" } else { "Base" };
             let w = load_provider_wallet_readonly(
                 WalletKind::Tempo,
                 input.workspace_root,
@@ -7127,6 +6972,7 @@ async fn execute_agent_inner(
         }
     }
 
+    let mut _local_lease = None;
     let (upstream_url, pinned_model, active_upstream, door_upstream, _pass_guard): (
         String,
         String,
@@ -7135,11 +6981,11 @@ async fn execute_agent_inner(
         Option<PassRevokeGuard>,
     ) = match &task.prepared.upstream {
         PreparedAgentUpstream::Local(endpoint) => {
-            let (url, model, loopback) = match endpoint
+            let (url, model, loopback, lease) = match endpoint
                 .open_async(service.get(), target, &task.managed_llama, &task.cancel)
                 .await
             {
-                Ok(pair) => pair,
+                Ok(quad) => quad,
                 Err(Ok(stop_msg)) => return AgentExecOutcome::StoppedBeforeSend(stop_msg),
                 Err(Err(reason)) => return AgentExecOutcome::Failed(reason),
             };
@@ -7148,6 +6994,7 @@ async fn execute_agent_inner(
                     "Confined agent turn stopped before launch.",
                 );
             }
+            _local_lease = lease;
             let obs = Arc::new(ObservingLocalUpstream::new(loopback, service.clone(), task));
             let dyn_up = Arc::clone(&obs) as Arc<dyn UpstreamAdapter>;
             (url, model, ActiveAgentUpstream::Local(obs), dyn_up, None)
@@ -7234,23 +7081,20 @@ async fn execute_agent_inner(
         .inner
         .upgrade()
         .map(|arc| {
-            let data_dir = {
-                let g = arc.lock().expect("service lock");
-                super::active_data_dir(&g)
-            };
             // Legacy peer tools disclose project-local identifiers. Only opaque actions may reach a cloud parent.
-            let local = {
+            let (data_dir, local) = {
                 let g = arc.lock().expect("service lock");
-                g.workspace_agent
-                    .thread_by_id(&task.thread_id)
-                    .is_some_and(|t| {
-                        t.allows_local_tools(
-                            super::ChatMode::Agent,
-                            wire_to_profile(&g.meta.security_profile),
-                            g.meta.offline_session_enforced,
-                        )
-                    })
-                    && !g.workspace_agent.paranoid_mode
+                let ok = !g.workspace_agent.paranoid_mode
+                    && g.workspace_agent
+                        .thread_by_id(&task.thread_id)
+                        .is_some_and(|t| {
+                            t.allows_local_tools(
+                                super::ChatMode::Agent,
+                                wire_to_profile(&g.meta.security_profile),
+                                g.meta.offline_session_enforced,
+                            )
+                        });
+                (super::active_data_dir(&g), ok)
             };
             let enabled = local
                 && !task.voice_assignment
@@ -7357,9 +7201,9 @@ async fn execute_agent_inner(
                 let cleanup = svc.clear().await;
                 door_srv.shutdown().await;
                 if cleanup.phase == SessionPhase::StopUnconfirmed {
-                    return AgentExecOutcome::Stopped(Err(cleanup.last_error.unwrap_or_else(
-                        || "Cloak could not confirm that the Agent worker exited.".into(),
-                    )));
+                    return AgentExecOutcome::Stopped(Err(cleanup
+                        .last_error
+                        .unwrap_or_else(|| AGENT_EXIT_UNCONFIRMED.into())));
                 }
                 return AgentExecOutcome::StoppedBeforeSend(
                     "Confined agent turn stopped before worker startup.",
@@ -7406,25 +7250,26 @@ async fn execute_agent_inner(
         while !c_obs.load(Ordering::Acquire) {
             tokio::time::sleep(Duration::from_millis(120)).await;
             let snap = ag_obs.observe();
-            if snap.revision != last_rev {
-                last_rev = snap.revision;
-                if let Some(stage) = snap.progress_stage {
-                    use cloak_agent_client::ProgressStage;
-                    let detail = snap.progress_detail.unwrap_or_else(|| {
-                        match stage {
-                            ProgressStage::StartingModel => "Starting model…",
-                            ProgressStage::WaitingForModel => "Thinking…",
-                            ProgressStage::ReadingFile => "Reading file…",
-                            ProgressStage::ProposingPatch => "Preparing changes…",
-                            ProgressStage::BridgingPeer => "Connecting to peer…",
-                            ProgressStage::SelectingPassages => "Finding relevant passages…",
-                            ProgressStage::Answering => "Writing reply…",
-                        }
-                        .into()
-                    });
-                    step = step.saturating_add(1).min(99);
-                    set_thread_activity(&t_obs, detail, step);
-                }
+            if snap.revision == last_rev {
+                continue;
+            }
+            last_rev = snap.revision;
+            if let Some(stage) = snap.progress_stage {
+                use cloak_agent_client::ProgressStage as Ps;
+                let detail = snap.progress_detail.unwrap_or_else(|| {
+                    match stage {
+                        Ps::StartingModel => "Starting model…",
+                        Ps::WaitingForModel => "Thinking…",
+                        Ps::ReadingFile => "Reading file…",
+                        Ps::ProposingPatch => "Preparing changes…",
+                        Ps::BridgingPeer => "Connecting to peer…",
+                        Ps::SelectingPassages => "Finding relevant passages…",
+                        Ps::Answering => "Writing reply…",
+                    }
+                    .into()
+                });
+                step = step.saturating_add(1).min(99);
+                set_thread_activity(&t_obs, detail, step);
             }
         }
     });
@@ -7511,41 +7356,32 @@ async fn execute_agent_inner(
             .get()
             .skycloak_record_uncertain_calls(uncertain_calls);
     }
-    // Keep the confined worker alive across completed turns for follow-up continuity; tear it down
-    // immediately on failure, Stop, or if lock/revoke/delete already evicted it from the map.
-    let keep_session = matches!(outcome, AgentExecOutcome::Completed(..))
-        && !task.cancel.is_cancelled()
-        && target.inner.upgrade().is_some_and(|arc| {
-            let g = arc.lock().expect("service lock");
-            g.preferences.revision_counter == task.pref_rev
-                && g.workspace_agent
-                    .agent_sessions
-                    .get(&task.thread_id)
-                    .is_some_and(|s| Arc::ptr_eq(&s.service, &agent_service))
-        });
-    if !keep_session {
-        if let Some(arc) = target.inner.upgrade() {
-            let mut g = arc.lock().expect("service lock");
-            if g.workspace_agent
-                .agent_sessions
-                .get(&task.thread_id)
-                .is_some_and(|s| Arc::ptr_eq(&s.service, &agent_service))
-            {
-                g.workspace_agent.agent_sessions.remove(&task.thread_id);
-            }
+    let keep_session = target.inner.upgrade().is_some_and(|arc| {
+        let mut g = arc.lock().expect("service lock");
+        let same = g
+            .workspace_agent
+            .agent_sessions
+            .get(&task.thread_id)
+            .is_some_and(|s| Arc::ptr_eq(&s.service, &agent_service));
+        let keep = matches!(outcome, AgentExecOutcome::Completed(..))
+            && !task.cancel.is_cancelled()
+            && g.preferences.revision_counter == task.pref_rev
+            && same;
+        if !keep && same {
+            g.workspace_agent.agent_sessions.remove(&task.thread_id);
         }
-        if !matches!(outcome, AgentExecOutcome::Stopped(Err(_))) {
-            let cleanup = agent_service.clear().await;
-            if cleanup.phase == SessionPhase::StopUnconfirmed {
-                if let AgentExecOutcome::Completed(snap, ..) = &mut outcome {
-                    snap.phase = cleanup.phase;
-                    snap.last_error = cleanup.last_error;
-                } else {
-                    outcome =
-                        AgentExecOutcome::Stopped(Err(cleanup.last_error.unwrap_or_else(|| {
-                            "Cloak could not confirm that the Agent worker exited.".into()
-                        })));
-                }
+        keep
+    });
+    if !keep_session && !matches!(outcome, AgentExecOutcome::Stopped(Err(_))) {
+        let cleanup = agent_service.clear().await;
+        if cleanup.phase == SessionPhase::StopUnconfirmed {
+            if let AgentExecOutcome::Completed(snap, ..) = &mut outcome {
+                snap.phase = cleanup.phase;
+                snap.last_error = cleanup.last_error;
+            } else {
+                outcome = AgentExecOutcome::Stopped(Err(cleanup
+                    .last_error
+                    .unwrap_or_else(|| AGENT_EXIT_UNCONFIRMED.into())));
             }
         }
     }
@@ -7553,6 +7389,20 @@ async fn execute_agent_inner(
     drop(active_upstream);
     drop(_pass_guard);
     outcome
+}
+
+const AGENT_EXIT_UNCONFIRMED: &str = "Cloak could not confirm that the Agent worker exited.";
+
+impl AgentTurnTask {
+    fn into_unsent(self) -> UnsentTurnRestore {
+        UnsentTurnRestore {
+            user_msg_id: self.user_msg.id,
+            draft: self.user_msg.content,
+            attachments: self.dispatched_attachments,
+            pending_agent_notes: self.pending_agent_notes,
+            acquired_route_lock: self.acquired_route_lock,
+        }
+    }
 }
 
 pub(crate) fn spawn_agent_turn(bridge: &RuntimeBridge, task: AgentTurnTask) {
@@ -7566,38 +7416,23 @@ pub(crate) fn spawn_agent_turn(bridge: &RuntimeBridge, task: AgentTurnTask) {
         };
         let outcome = execute_agent_inner(&target, &task, &task.service).await;
         let service = task.service.clone();
-        let job_id = task.job_id;
-        let run_gen = task.run_gen;
+        let (job_id, run_gen) = (task.job_id, task.run_gen);
+        let begin_stop = |stop, unsent| {
+            target
+                .inner
+                .upgrade()
+                .and_then(|arc| {
+                    target
+                        .begin_commit(&mut arc.lock().expect("service lock"), Some(stop), unsent)
+                        .err()
+                })
+                .unwrap_or(JobState::StopUnconfirmed)
+        };
         let state = match outcome {
-            AgentExecOutcome::StoppedBeforeSend(msg) => target
-                .inner
-                .upgrade()
-                .and_then(|arc| {
-                    let unsent = UnsentTurnRestore {
-                        user_msg_id: task.user_msg.id,
-                        draft: task.user_msg.content,
-                        attachments: task.dispatched_attachments,
-                        pending_agent_notes: task.pending_agent_notes,
-                        acquired_route_lock: task.acquired_route_lock,
-                    };
-                    target
-                        .begin_commit(
-                            &mut arc.lock().expect("service lock"),
-                            Some(Ok(msg)),
-                            Some(unsent),
-                        )
-                        .err()
-                })
-                .unwrap_or(JobState::StopUnconfirmed),
-            AgentExecOutcome::Stopped(stop_res) => target
-                .inner
-                .upgrade()
-                .and_then(|arc| {
-                    target
-                        .begin_commit(&mut arc.lock().expect("service lock"), Some(stop_res), None)
-                        .err()
-                })
-                .unwrap_or(JobState::StopUnconfirmed),
+            AgentExecOutcome::StoppedBeforeSend(msg) => {
+                begin_stop(Ok(msg), Some(task.into_unsent()))
+            }
+            AgentExecOutcome::Stopped(stop_res) => begin_stop(stop_res, None),
             AgentExecOutcome::Completed(snap, prior_msg_count, obs, upstream_url, elapsed_ms) => {
                 commit_agent_success(
                     &target,
@@ -7658,18 +7493,8 @@ fn commit_agent_failure(
             target.finish(&mut g, RunTerminalKind::PreservePartial);
             return JobState::Failed;
         }
-        restore_failed_turn(
-            t,
-            UnsentTurnRestore {
-                user_msg_id: task.user_msg.id,
-                draft: task.user_msg.content,
-                attachments: task.dispatched_attachments,
-                pending_agent_notes: task.pending_agent_notes,
-                acquired_route_lock: task.acquired_route_lock,
-            },
-            reason,
-            Some((task.retry_key, task.job_id)),
-        );
+        let retry = Some((task.retry_key.clone(), task.job_id));
+        restore_failed_turn(t, task.into_unsent(), reason, retry);
         target.finish(&mut g, RunTerminalKind::NotSent);
     }
     JobState::Failed
@@ -7758,7 +7583,7 @@ fn commit_agent_success(
     let cleanup_issue = (snap.phase == SessionPhase::StopUnconfirmed).then(|| {
         snap.last_error
             .clone()
-            .unwrap_or_else(|| "Cloak could not confirm that the Agent worker exited.".into())
+            .unwrap_or_else(|| AGENT_EXIT_UNCONFIRMED.into())
     });
     let stopping = task.cancel.is_cancelled() || g.meta.policy_epoch != target.policy_epoch;
     let stop = cleanup_issue
@@ -7774,29 +7599,32 @@ fn commit_agent_success(
     };
     let mut trace_steps: Vec<WorkTraceStep> = turn_sources_read
         .iter()
-        .map(|path| {
+        .map(|p| {
             trace_step(
                 WorkTraceStepKind::Nanocode,
                 "read_file",
-                path.clone(),
+                p.clone(),
                 WorkTraceVerdict::Allowed,
             )
         })
         .collect();
-    if let Some(timings) = &snap.last_timings
-        && (timings.model_calls > 0 || timings.tool_calls > 0)
+    if let Some(tm) = snap
+        .last_timings
+        .as_ref()
+        .filter(|tm| tm.model_calls > 0 || tm.tool_calls > 0)
     {
-        let mut s = trace_step(
-            WorkTraceStepKind::Nanocode,
-            "local_agent_loop",
-            format!(
-                "{} model call(s) · {} tool call(s)",
-                timings.model_calls, timings.tool_calls
-            ),
-            WorkTraceVerdict::Allowed,
-        );
-        s.elapsed_ms = timings.total_ms;
-        trace_steps.push(s);
+        trace_steps.push(WorkTraceStep {
+            elapsed_ms: tm.total_ms,
+            ..trace_step(
+                WorkTraceStepKind::Nanocode,
+                "local_agent_loop",
+                format!(
+                    "{} model call(s) · {} tool call(s)",
+                    tm.model_calls, tm.tool_calls
+                ),
+                WorkTraceVerdict::Allowed,
+            )
+        });
     }
     let reply_text = match guarded {
         Some(rep) if rep.loop_detected => {
@@ -7817,18 +7645,17 @@ fn commit_agent_success(
         _ => raw_reply_text,
     };
     let citations = if !turn_sources_read.is_empty() {
-        turn_sources_read.clone()
-    } else if let Some(prop) = &snap.staged_proposal {
-        vec![prop.relative_path.clone()]
-    } else {
-        Vec::new()
-    };
-    if !turn_sources_read.is_empty() {
         t.log_event(
             "read",
             format!("Confined worker read: {}", turn_sources_read.join(", ")),
         );
-    }
+        turn_sources_read
+    } else {
+        snap.staged_proposal
+            .as_ref()
+            .map(|p| vec![p.relative_path.clone()])
+            .unwrap_or_default()
+    };
     let next_state = if let Some(prop) = &snap.staged_proposal {
         trace_steps.push(trace_step(
             WorkTraceStepKind::Nanocode,
@@ -7863,11 +7690,11 @@ fn commit_agent_success(
     if snap.pending_request.is_none()
         && let Some(assessment) = &snap.completion_assessment
     {
-        use cloak_core::skycloak::CompletionVerdict;
+        use cloak_core::skycloak::CompletionVerdict as Cv;
         let verdict = match assessment.verdict {
-            CompletionVerdict::VerifiedComplete => WorkTraceVerdict::Approved,
-            CompletionVerdict::IncompleteNeedsEvidence => WorkTraceVerdict::Staged,
-            CompletionVerdict::BlockedByUncertainCall => WorkTraceVerdict::Blocked,
+            Cv::VerifiedComplete => WorkTraceVerdict::Approved,
+            Cv::IncompleteNeedsEvidence => WorkTraceVerdict::Staged,
+            Cv::BlockedByUncertainCall => WorkTraceVerdict::Blocked,
         };
         trace_steps.push(trace_step(
             WorkTraceStepKind::Skycloak,
@@ -7876,14 +7703,14 @@ fn commit_agent_success(
             verdict,
         ));
     }
-    for uc in &snap.uncertain_calls {
-        trace_steps.push(trace_step(
+    trace_steps.extend(snap.uncertain_calls.iter().map(|uc| {
+        trace_step(
             WorkTraceStepKind::Skycloak,
             format!("uncertain_call:{}", uc.tool_name),
             format!("{} ({})", uc.interrupted_reason, uc.uncertain_call_id),
             WorkTraceVerdict::Blocked,
-        ));
-    }
+        )
+    }));
     let elapsed_ms = snap
         .last_timings
         .as_ref()
@@ -7891,17 +7718,13 @@ fn commit_agent_success(
         .filter(|&ms| ms > 0)
         .unwrap_or(wall_elapsed_ms);
     if obs.masked_total > 0 {
-        let mut s = trace_step(
-            WorkTraceStepKind::Route,
-            "privacy_shield",
+        trace_steps.push(masked_trace_step(
+            obs.masked_total,
             format!(
                 "Masked {} sensitive item(s) before cloud dispatch",
                 obs.masked_total
             ),
-            WorkTraceVerdict::Masked,
-        );
-        s.redaction_count = obs.masked_total;
-        trace_steps.push(s);
+        ));
     }
     if let Some(earlier) = t.work_traces.get(&target.asst_msg_id) {
         trace_steps.splice(..0, earlier.steps.iter().cloned());

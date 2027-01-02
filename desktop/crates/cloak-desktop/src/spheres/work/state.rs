@@ -21,7 +21,7 @@ use super::schema::{
     build_work_rows, evaluate_action_graph,
 };
 #[cfg(feature = "pack-work-markets")]
-use super::schema::{IsolatedTaskmarketDraft, check_visa_tempo_collision};
+use super::schema::{IsolatedTaskmarketDraft, check_visa_tempo_collision, from_market_row};
 use super::shell::app_shell::{
     WorkAsyncSlot, WorkNotices, WorkPosture, jb, js, obj, session_cloud_allowed,
     spawn_blocking_guarded, text_or,
@@ -173,24 +173,7 @@ struct TaskmarketFetchOutcome {
 
 #[cfg(feature = "pack-work-markets")]
 fn tm_row(d: MarketRowData) -> WorkItemRow {
-    WorkItemRow {
-        id: d.id,
-        tab: WorkTabId::Taskmarket,
-        title: d.title,
-        subtitle: d.subtitle,
-        identifier: d.identifier,
-        facet: d.facet,
-        status_label: d.status_label,
-        amount_micro_usd: d.amount_micro_usd,
-        amount_display: d.amount_display,
-        chain_id: d.chain_id,
-        needs_reconcile: d.needs_reconcile,
-        flagged_untrusted: d.flagged_untrusted,
-        supports_isolated_draft: d.supports_isolated_draft,
-        proposal_operation_id: d.proposal_operation_id,
-        detail_notes: d.detail_notes,
-        public_brief: d.public_brief,
-    }
+    from_market_row(WorkTabId::Taskmarket, d)
 }
 
 #[cfg(feature = "pack-work-markets")]

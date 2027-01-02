@@ -409,7 +409,7 @@ fn note(label: &str, value: impl Into<String>) -> (String, String) {
 }
 
 #[cfg(feature = "pack-work-markets")]
-fn from_market_row(tab: WorkTabId, d: MarketRowData) -> WorkItemRow {
+pub(super) fn from_market_row(tab: WorkTabId, d: MarketRowData) -> WorkItemRow {
     WorkItemRow {
         id: d.id,
         tab,

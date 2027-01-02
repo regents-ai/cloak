@@ -1,9 +1,10 @@
 use cap_std::fs::Dir;
 pub mod media;
-use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH; use chrono::{SecondsFormat, Utc}; use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher}; use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize}; use thiserror::Error; use uuid::Uuid; use crate::storage; const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -71,24 +72,20 @@ pub struct LocalFolderRagIndex {
 }
 impl LocalFolderRagIndex {
     pub fn default_db_path() -> PathBuf { storage::default_data_dir().join("local-rag.sqlite3") }
+    fn from_conn(conn: Connection) -> Result<Self, RagError> {
+        let index = Self { conn, vector_cache: Mutex::new(None) };
+        index.init_schema()?;
+        Ok(index)
+    }
     pub fn open(db_path: &Path) -> Result<Self, RagError> {
         if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
             storage::make_owner_only_dir(parent)?;
         }
         let conn = Connection::open(db_path)?;
         let _ = storage::set_owner_only_file_permissions(db_path);
-        let index = Self { conn, vector_cache: Mutex::new(None) };
-        index.init_schema()?;
-        Ok(index)
+        Self::from_conn(conn)
     }
-    pub fn in_memory() -> Result<Self, RagError> {
-        let index = Self {
-            conn: Connection::open_in_memory()?,
-            vector_cache: Mutex::new(None),
-        };
-        index.init_schema()?;
-        Ok(index)
-    }
+    pub fn in_memory() -> Result<Self, RagError> { Self::from_conn(Connection::open_in_memory()?) }
     fn init_schema(&self) -> Result<(), RagError> {
         self.conn.execute_batch(
             "PRAGMA busy_timeout = 5000;
@@ -164,50 +161,70 @@ impl LocalFolderRagIndex {
             .conn.query_row("SELECT id FROM folders WHERE path = ?1", params![path_str], |r| r.get(0)).optional()?; let folder_id = match existing { Some(id) => id, None => {
                 let id = Uuid::new_v4().to_string(); let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true); self.conn.execute(
                     "INSERT INTO folders(id, path, name, last_indexed_at) VALUES (?1, ?2, ?3, ?4)", params![id, path_str, name, now],)?; id } }; self.reindex_folder(&folder_id) }
-    pub fn reindex_folder(&mut self, folder_id: &str) -> Result<RagFolderSummary, RagError> { let folder_path_str: String = self.conn
-            .query_row("SELECT path FROM folders WHERE id = ?1", params![folder_id], |r| r.get(0)).optional()?.ok_or_else(|| RagError::FolderNotFound(folder_id.into()))?;
-        let directory = open_approved_folder(Path::new(&folder_path_str))?; let cached_files: HashMap<String, (i64, i64, i64)> = {
-            let mut stmt = self.conn.prepare("SELECT id, relative_path, mtime_secs, byte_size FROM files WHERE folder_id = ?1")?;
-            let rows = stmt.query_map(params![folder_id], |r| Ok((r.get::<_, String>(1)?, (r.get(0)?, r.get(2)?, r.get(3)?))))?; rows.collect::<Result<_, _>>()? };
-        let discovered = walk_safe_files(&directory);
-        let mut seen_rel = HashSet::new();
-        let mut vectors_dirty = false;
-        let tx = self.conn.transaction()?;
-        for (rel_path, mtime_secs, byte_size) in discovered {
-            seen_rel.insert(rel_path.clone());
-            if let Some(&(old_id, prev_m, prev_s)) = cached_files.get(&rel_path) {
-                if prev_m == mtime_secs && prev_s == byte_size {
-                    continue;
-                }
-                delete_file_and_fts_in_tx(&tx, old_id)?;
-                vectors_dirty = true;
+    pub fn reindex_folder(&mut self, folder_id: &str) -> Result<RagFolderSummary, RagError> {
+        let folder_path_str: String = self.conn
+            .query_row("SELECT path FROM folders WHERE id = ?1", params![folder_id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| RagError::FolderNotFound(folder_id.into()))?;
+        let directory = open_approved_folder(Path::new(&folder_path_str))?;
+        let mut cached_files: HashMap<String, (i64, i64, i64)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, relative_path, mtime_secs, byte_size FROM files WHERE folder_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![folder_id], |r| {
+                Ok((r.get::<_, String>(1)?, (r.get(0)?, r.get(2)?, r.get(3)?)))
+            })?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let (mut stale_ids, mut work) = (Vec::new(), Vec::new());
+        for (rel_path, mtime_secs, byte_size) in walk_safe_files(&directory) {
+            if let Some((old_id, prev_m, prev_s)) = cached_files.remove(&rel_path) {
+                if prev_m == mtime_secs && prev_s == byte_size { continue; }
+                stale_ids.push(old_id);
             }
-            let Ok(bytes) = read_source(&directory, &rel_path) else { continue };
-            let (meta, chunks) = document_chunks(Path::new(&rel_path), &bytes); let tags_json = serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".into());
-            let links_json = serde_json::to_string(&meta.wikilinks).unwrap_or_else(|_| "[]".into()); let (tags_flat, links_flat) = (meta.tags.join(" "), meta.wikilinks.join(" "));
-            tx.execute("INSERT INTO files(folder_id, relative_path, mtime_secs, byte_size, title, tags_json, wikilinks_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![folder_id, rel_path, mtime_secs, byte_size, meta.title, tags_json, links_json],)?; let file_id = tx.last_insert_rowid();
-            let mut ins_chunk = tx.prepare_cached(
-                "INSERT INTO chunks(file_id, folder_id, relative_path, start_line, end_line, title, tags, wikilinks, content) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",)?;
-            let mut ins_fts = tx.prepare_cached(INSERT_SEARCH_ROW)?;
-            let title_str = meta.title.as_deref().unwrap_or(""); for (start_line, end_line, content) in chunks {
-                ins_chunk.execute(params![file_id, folder_id, rel_path, start_line as i64, end_line as i64, meta.title, tags_flat, links_flat, content])?;
-                index_search_row(&mut ins_fts, tx.last_insert_rowid(), [&rel_path, title_str, &tags_flat, &links_flat, &content])?;
-            }
+            work.push((rel_path, mtime_secs, byte_size));
         }
-        for (rel, &(file_id, _, _)) in &cached_files {
-            if !seen_rel.contains(rel) {
-                delete_file_and_fts_in_tx(&tx, file_id)?;
-                vectors_dirty = true;
+        stale_ids.extend(cached_files.into_values().map(|(file_id, _, _)| file_id));
+        let prepared = prepare_rag_files(&directory, &work);
+        let vectors_dirty = !stale_ids.is_empty();
+        let tx = self.conn.transaction()?;
+        for old_id in stale_ids { delete_file_and_fts_in_tx(&tx, old_id)?; }
+        {
+            let mut ins_file = tx.prepare_cached(
+                "INSERT INTO files(folder_id, relative_path, mtime_secs, byte_size, title, \
+                 tags_json, wikilinks_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            let mut ins_chunk = tx.prepare_cached(
+                "INSERT INTO chunks(file_id, folder_id, relative_path, start_line, end_line, \
+                 title, tags, wikilinks, content) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            let mut ins_fts = tx.prepare_cached(INSERT_SEARCH_ROW)?;
+            for f in prepared {
+                ins_file.execute(params![
+                    folder_id, f.rel, f.mtime, f.size, f.meta.title, f.tags_json, f.links_json,
+                ])?;
+                let file_id = tx.last_insert_rowid();
+                let title_str = f.meta.title.as_deref().unwrap_or("");
+                let (tags_flat, links_flat) = (f.meta.tags.join(" "), f.meta.wikilinks.join(" "));
+                for (start_line, end_line, content) in f.chunks {
+                    ins_chunk.execute(params![
+                        file_id, folder_id, f.rel, start_line as i64, end_line as i64,
+                        f.meta.title, tags_flat, links_flat, content,
+                    ])?;
+                    index_search_row(
+                        &mut ins_fts,
+                        tx.last_insert_rowid(),
+                        [&f.rel, title_str, &tags_flat, &links_flat, &content],
+                    )?;
+                }
             }
         }
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         tx.execute("UPDATE folders SET last_indexed_at = ?1 WHERE id = ?2", params![now, folder_id])?;
         tx.commit()?;
-        if vectors_dirty {
-            self.invalidate_vector_cache();
-        }
-        self.folder_summary(folder_id)?.ok_or_else(|| RagError::FolderNotFound(folder_id.into())) }
+        if vectors_dirty { self.invalidate_vector_cache(); }
+        self.folder_summary(folder_id)?.ok_or_else(|| RagError::FolderNotFound(folder_id.into()))
+    }
     pub fn remove_folder(&mut self, folder_id: &str) -> Result<bool, RagError> {
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -253,59 +270,29 @@ impl LocalFolderRagIndex {
             "SELECT f.id, f.path, f.name, f.last_indexed_at,
                     (SELECT COUNT(*) FROM files WHERE folder_id = f.id),
                     (SELECT COUNT(*) FROM chunks WHERE folder_id = f.id)
-             FROM folders f
-             ORDER BY f.name COLLATE NOCASE ASC, f.path ASC",
+             FROM folders f ORDER BY f.name COLLATE NOCASE ASC, f.path ASC",
         )?;
-        let mut summaries: Vec<RagFolderSummary> = stmt
-            .query_map([], |r| {
-                let file_count: i64 = r.get(4)?;
-                let chunk_count: i64 = r.get(5)?;
-                Ok(RagFolderSummary {
-                    id: r.get(0)?,
-                    path: r.get(1)?,
-                    name: r.get(2)?,
-                    file_count: file_count.max(0) as usize,
-                    chunk_count: chunk_count.max(0) as usize,
-                    tag_count: 0,
-                    wikilink_count: 0,
-                    last_indexed_at: r.get(3)?,
-                })
-            })?
-            .collect::<Result<_, _>>()?;
-        if summaries.is_empty() {
-            return Ok(summaries);
-        }
-        let idx_by_id: HashMap<&str, usize> = summaries
-            .iter()
-            .enumerate()
-            .map(|(idx, summary)| (summary.id.as_str(), idx))
-            .collect();
+        let mut summaries: Vec<RagFolderSummary> = stmt.query_map([], |r| Ok(RagFolderSummary {
+            id: r.get(0)?, path: r.get(1)?, name: r.get(2)?,
+            file_count: r.get::<_, i64>(4)?.max(0) as usize,
+            chunk_count: r.get::<_, i64>(5)?.max(0) as usize,
+            tag_count: 0, wikilink_count: 0, last_indexed_at: r.get(3)?,
+        }))?.collect::<Result<_, _>>()?;
+        if summaries.is_empty() { return Ok(summaries); }
+        let idx_by_id: HashMap<&str, usize> =
+            summaries.iter().enumerate().map(|(i, s)| (s.id.as_str(), i)).collect();
         let mut meta_sets: Vec<(HashSet<String>, HashSet<String>)> =
             (0..summaries.len()).map(|_| (HashSet::new(), HashSet::new())).collect();
         let mut meta_stmt = self.conn.prepare(
-            "SELECT folder_id, tags_json, wikilinks_json
-             FROM files
+            "SELECT folder_id, tags_json, wikilinks_json FROM files
              WHERE tags_json != '[]' OR wikilinks_json != '[]'",
         )?;
         let mut rows = meta_stmt.query([])?;
         while let Some(row) = rows.next()? {
-            let folder_id = row_str(row, 0)?;
-            let Some(&idx) = idx_by_id.get(folder_id) else {
-                continue;
-            };
-            let tags_json = row_str(row, 1)?;
-            let links_json = row_str(row, 2)?;
+            let Some(&idx) = idx_by_id.get(row_str(row, 0)?) else { continue };
             let (ref mut distinct_tags, ref mut distinct_links) = meta_sets[idx];
-            if tags_json != "[]"
-                && let Ok(tags) = serde_json::from_str::<Vec<String>>(tags_json)
-            {
-                distinct_tags.extend(tags.into_iter().map(|t| t.to_lowercase()));
-            }
-            if links_json != "[]"
-                && let Ok(links) = serde_json::from_str::<Vec<String>>(links_json)
-            {
-                distinct_links.extend(links.into_iter().map(|l| l.to_lowercase()));
-            }
+            accumulate_json_lower(row_str(row, 1)?, distinct_tags);
+            accumulate_json_lower(row_str(row, 2)?, distinct_links);
         }
         for (summary, (tags, links)) in summaries.iter_mut().zip(meta_sets) {
             summary.tag_count = tags.len();
@@ -341,163 +328,100 @@ impl LocalFolderRagIndex {
         hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.relative_path.cmp(&b.relative_path))); hits.truncate(limit); Ok(hits)
     }
     fn invalidate_vector_cache(&mut self) {
-        *self
-            .vector_cache
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self.vector_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
-
     fn db_data_version(&self) -> Result<i64, RagError> {
-        self.conn
-            .pragma_query_value(None, "data_version", |row| row.get(0))
-            .map_err(RagError::from)
+        self.conn.pragma_query_value(None, "data_version", |row| row.get(0)).map_err(RagError::from)
     }
-
     fn load_vector_slab(&self, dim: usize, db_data_version: i64) -> Result<VectorSlabCache, RagError> {
         let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM chunk_vectors WHERE dim = ?1",
-            params![dim as i64],
-            |row| row.get(0),
+            "SELECT COUNT(*) FROM chunk_vectors WHERE dim = ?1", params![dim as i64], |r| r.get(0),
         )?;
         let cap = count.max(0) as usize;
         let mut slab = VectorSlabCache::with_capacity(dim, db_data_version, cap);
-        if cap == 0 {
-            return Ok(slab);
-        }
+        if cap == 0 { return Ok(slab); }
         let mut stmt = self.conn.prepare(
-            "SELECT v.chunk_id, c.folder_id, v.scale, v.vec_i8
-             FROM chunk_vectors v
-             JOIN chunks c ON c.id = v.chunk_id
-             WHERE v.dim = ?1",
+            "SELECT v.chunk_id, c.folder_id, v.scale, v.vec_i8 FROM chunk_vectors v \
+             JOIN chunks c ON c.id = v.chunk_id WHERE v.dim = ?1",
         )?;
         let mut rows = stmt.query(params![dim as i64])?;
         while let Some(row) = rows.next()? {
-            let chunk_id: i64 = row.get(0)?;
-            let folder_id = row_str(row, 1)?;
-            let scale = row.get::<_, f64>(2)? as f32;
             let raw = row_blob(row, 3)?;
             if raw.len() == dim {
-                slab.push_raw(chunk_id, folder_id, scale, raw);
+                slab.push_raw(row.get(0)?, row_str(row, 1)?, row.get::<_, f64>(2)? as f32, raw);
             }
         }
         Ok(slab)
     }
-
     fn search_vector_slab(
-        &self,
-        folder: Option<&str>,
-        qvec: &[f32],
-        cand_limit: usize,
+        &self, folder: Option<&str>, qvec: &[f32], cand_limit: usize,
     ) -> Result<BinaryHeap<TopVecCandidate>, RagError> {
         let version = self.db_data_version()?;
-        let mut guard = self
-            .vector_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let needs_reload = guard
-            .as_ref()
-            .is_none_or(|slab| slab.dim != qvec.len() || slab.db_data_version != version);
-        if needs_reload {
+        let mut guard = self.vector_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.as_ref().is_none_or(|slab| slab.dim != qvec.len() || slab.db_data_version != version) {
             *guard = Some(self.load_vector_slab(qvec.len(), version)?);
         }
-        Ok(guard
-            .as_ref()
-            .map_or_else(BinaryHeap::new, |slab| slab.search(folder, qvec, cand_limit)))
+        Ok(guard.as_ref().map_or_else(BinaryHeap::new, |slab| slab.search(folder, qvec, cand_limit)))
     }
-
-    fn sync_cache_after_upsert(
-        &mut self,
-        chunk_id: i64,
-        dim: usize,
-        scale: f32,
-        quantized: &[u8],
-    ) -> Result<(), RagError> {
-        let cache_slot = self
-            .vector_cache
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (cached_ver, cached_dim, has_chunk) = match cache_slot.as_ref() {
-            Some(slab) => (
-                slab.db_data_version,
-                slab.dim,
-                slab.chunk_slots.contains_key(&chunk_id),
-            ),
-            None => return Ok(()),
-        };
-        let version: i64 = self
-            .conn
-            .pragma_query_value(None, "data_version", |row| row.get(0))?;
-        if cached_ver != version {
-            *cache_slot = None;
-            return Ok(());
-        }
-        if cached_dim != dim {
-            if has_chunk {
-                *cache_slot = None;
-            }
-            return Ok(());
-        }
-        if let Some(slab) = cache_slot.as_mut()
-            && slab.update_existing(chunk_id, scale, quantized)
-        {
-            return Ok(());
-        }
-        let folder_id: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT folder_id FROM chunks WHERE id = ?1",
-                params![chunk_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match folder_id {
-            Some(fid) => {
-                if let Some(slab) = cache_slot.as_mut() {
-                    slab.push_raw(chunk_id, &fid, scale, quantized);
+    fn sync_cache_after_upserts(&mut self, entries: &[(i64, usize, f32, Vec<u8>)]) -> Result<(), RagError> {
+        let cache_slot = self.vector_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut invalidate = false;
+        if let Some(slab) = cache_slot.as_mut() {
+            let version: i64 = self.conn.pragma_query_value(None, "data_version", |row| row.get(0))?;
+            if slab.db_data_version != version {
+                invalidate = true;
+            } else {
+                let mut folder_stmt = self.conn.prepare_cached("SELECT folder_id FROM chunks WHERE id = ?1")?;
+                for (chunk_id, dim, scale, quantized) in entries {
+                    if slab.dim != *dim {
+                        if slab.chunk_slots.contains_key(chunk_id) { invalidate = true; break; }
+                        continue;
+                    }
+                    if slab.update_existing(*chunk_id, *scale, quantized) { continue; }
+                    match folder_stmt.query_row(params![chunk_id], |r| r.get::<_, String>(0)).optional()? {
+                        Some(fid) => slab.push_raw(*chunk_id, &fid, *scale, quantized),
+                        None => { invalidate = true; break; }
+                    }
                 }
             }
-            None => *cache_slot = None,
         }
+        if invalidate { *cache_slot = None; }
         Ok(())
     }
-
     pub fn upsert_chunk_embedding(&mut self, chunk_id: i64, embedding: &[f32]) -> Result<(), RagError> {
-        if embedding.is_empty() {
-            return Ok(());
+        self.upsert_chunk_embeddings_batch(&[(chunk_id, embedding)])
+    }
+    pub fn upsert_chunk_embeddings_batch(&mut self, items: &[(i64, &[f32])]) -> Result<(), RagError> {
+        let quantized: Vec<(i64, usize, f32, Vec<u8>)> = items.iter().filter(|(_, e)| !e.is_empty())
+            .map(|&(id, emb)| { let (s, q) = quantize_f32_to_i8(emb); (id, emb.len(), s, q) }).collect();
+        if quantized.is_empty() { return Ok(()); }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO chunk_vectors(chunk_id, dim, scale, vec_i8) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(chunk_id) DO UPDATE SET
+                     dim = excluded.dim, scale = excluded.scale, vec_i8 = excluded.vec_i8",
+            )?;
+            for (chunk_id, dim, scale, vec_i8) in &quantized {
+                stmt.execute(params![chunk_id, *dim as i64, f64::from(*scale), vec_i8.as_slice()])?;
+            }
         }
-        let (scale, quantized) = quantize_f32_to_i8(embedding);
-        self.conn.execute(
-            "INSERT INTO chunk_vectors(chunk_id, dim, scale, vec_i8) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(chunk_id) DO UPDATE SET dim = excluded.dim, scale = excluded.scale, vec_i8 = excluded.vec_i8",
-            params![chunk_id, embedding.len() as i64, f64::from(scale), quantized],
-        )?;
-        self.sync_cache_after_upsert(chunk_id, embedding.len(), scale, &quantized)?;
-        Ok(())
+        tx.commit()?;
+        self.sync_cache_after_upserts(&quantized)
     }
     pub fn chunks_missing_embeddings(&self, limit: usize) -> Result<Vec<(i64, String)>, RagError> {
         let mut stmt = self.conn.prepare("SELECT c.id, c.content FROM chunks c LEFT JOIN chunk_vectors v ON v.chunk_id = c.id WHERE v.chunk_id IS NULL ORDER BY c.id ASC LIMIT ?1")?;
         stmt.query_map(params![limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>().map_err(RagError::from) }
     pub fn hybrid_search(
-        &self,
-        folder: Option<&str>,
-        query: &str,
-        query_embedding: Option<&[f32]>,
-        limit: usize,
+        &self, folder: Option<&str>, query: &str, query_embedding: Option<&[f32]>, limit: usize,
     ) -> Result<Vec<RagHit>, RagError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
+        if limit == 0 { return Ok(Vec::new()); }
         let Some(qvec) = query_embedding.filter(|v| !v.is_empty()) else {
             return self.scoped_search(folder, query, limit);
         };
-        let (terms, cand) = (
-            extract_safe_query_terms(query),
-            (limit.saturating_mul(6)).max(32) as i64,
-        );
+        let (terms, cand) = (extract_safe_query_terms(query), (limit.saturating_mul(6)).max(32) as i64);
         let top_vecs = self.search_vector_slab(folder, qvec, cand as usize)?;
-        if top_vecs.is_empty() {
-            return self.scoped_search(folder, query, limit);
-        }
+        if top_vecs.is_empty() { return self.scoped_search(folder, query, limit); }
         let mut bm25_ranks = HashMap::new();
         if !terms.is_empty() {
             let fts = search_expression(&terms);
@@ -506,35 +430,21 @@ impl LocalFolderRagIndex {
                  WHERE chunks_fts MATCH ?1 AND (?3 IS NULL OR c.folder_id = ?3) \
                  ORDER BY bm25(chunks_fts, 2.5, 2.0, 1.5, 1.5, 1.0) ASC LIMIT ?2",
             )?;
-            for (rank, id) in stmt
-                .query_map(params![fts, cand, folder], |r| r.get::<_, i64>(0))?
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .enumerate()
+            for (rank, id) in stmt.query_map(params![fts, cand, folder], |r| r.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?.into_iter().enumerate()
             {
                 bm25_ranks.insert(id, rank + 1);
             }
         }
-        let vec_ranks: HashMap<i64, usize> = top_vecs
-            .into_sorted_vec()
-            .into_iter()
-            .enumerate()
-            .map(|(r, c)| (c.chunk_id, r + 1))
-            .collect();
+        let vec_ranks: HashMap<i64, usize> = top_vecs.into_sorted_vec().into_iter().enumerate()
+            .map(|(r, c)| (c.chunk_id, r + 1)).collect();
         let all_ids: HashSet<i64> = bm25_ranks.keys().chain(vec_ranks.keys()).copied().collect();
-        let mut fused: Vec<(i64, f64)> = all_ids
-            .into_iter()
-            .map(|id| {
-                let bm25_rrf = bm25_ranks.get(&id).map_or(0.0, |&r| 1.0 / (60.0 + r as f64));
-                let vec_rrf = vec_ranks.get(&id).map_or(0.0, |&r| 1.0 / (60.0 + r as f64));
-                (id, bm25_rrf + vec_rrf)
-            })
-            .collect();
-        fused.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
+        let mut fused: Vec<(i64, f64)> = all_ids.into_iter().map(|id| {
+            let bm25_rrf = bm25_ranks.get(&id).map_or(0.0, |&r| 1.0 / (60.0 + r as f64));
+            let vec_rrf = vec_ranks.get(&id).map_or(0.0, |&r| 1.0 / (60.0 + r as f64));
+            (id, bm25_rrf + vec_rrf)
+        }).collect();
+        fused.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
         fused.truncate(limit);
         let mut stmt = self.conn.prepare(
             "SELECT c.folder_id, c.relative_path, c.start_line, c.end_line, c.title, \
@@ -543,30 +453,16 @@ impl LocalFolderRagIndex {
         )?;
         let mut hits = Vec::with_capacity(fused.len());
         for (cid, score) in fused {
-            if let Some(h) = stmt
-                .query_row(params![cid], |r| {
-                    let (rel, sl, el, content): (String, i64, i64, String) =
-                        (r.get(1)?, r.get(2)?, r.get(3)?, r.get(7)?);
-                    let citation = document_citation(&rel, sl as usize, el as usize);
-                    let snippet = if folder.is_some() {
-                        content
-                    } else {
-                        make_focused_snippet(&content, &terms, 720)
-                    };
-                    Ok(RagHit {
-                        folder_id: r.get(0)?,
-                        relative_path: rel,
-                        citation,
-                        snippet,
-                        score,
-                        title: r.get(4)?,
-                        tags: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
-                        wikilinks: serde_json::from_str(&r.get::<_, String>(6)?)
-                            .unwrap_or_default(),
-                    })
+            if let Some(h) = stmt.query_row(params![cid], |r| {
+                let (rel, sl, el, content): (String, i64, i64, String) = (r.get(1)?, r.get(2)?, r.get(3)?, r.get(7)?);
+                let citation = document_citation(&rel, sl as usize, el as usize);
+                let snippet = if folder.is_some() { content } else { make_focused_snippet(&content, &terms, 720) };
+                Ok(RagHit {
+                    folder_id: r.get(0)?, relative_path: rel, citation, snippet, score, title: r.get(4)?,
+                    tags: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+                    wikilinks: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
                 })
-                .optional()?
-            {
+            }).optional()? {
                 hits.push(h);
             }
         }
@@ -578,12 +474,13 @@ impl LocalFolderRagIndex {
             if !hit.tags.is_empty() { block.push_str(&format!("Tags: {}\n", hit.tags.join(", "))); } block.push_str(hit.snippet.trim()); block.push('\n');
             if out.chars().count() + block.chars().count() > max_chars { let rem = max_chars.saturating_sub(out.chars().count());
                 if rem > 32 { out.extend(block.chars().take(rem.saturating_sub(3))); out.push_str("..."); } break; } out.push_str(&block); } out }
-    pub fn library_documents(&self, folder: &str) -> Result<Vec<LibraryDocument>, RagError> { let mut stmt = self.conn.prepare(
-            "SELECT f.relative_path, c.start_line, c.end_line, c.content FROM files f LEFT JOIN chunks c ON c.file_id = f.id WHERE f.folder_id = ?1 ORDER BY f.relative_path, c.id",
-        )?; let mut rows = stmt.query([folder])?; let mut docs: Vec<LibraryDocument> = Vec::new(); while let Some(row) = rows.next()? { let path: String = row.get(0)?;
-            if docs.last().is_none_or(|d| d.relative_path != path) { docs.push(LibraryDocument { relative_path: path.clone(), passages: Vec::new() }); }
-            if let Some(text) = row.get::<_, Option<String>>(3)? { let citation = document_citation(&path, row.get(1)?, row.get(2)?);
-                docs.last_mut().unwrap().passages.push(LibraryPassage { citation, text }); } } Ok(docs) }
+    pub fn library_documents(&self, folder: &str) -> Result<Vec<LibraryDocument>, RagError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.relative_path, c.start_line, c.end_line, c.content FROM files f \
+             LEFT JOIN chunks c ON c.file_id = f.id WHERE f.folder_id = ?1 ORDER BY f.relative_path, c.id",
+        )?;
+        collect_library_docs(stmt.query([folder])?)
+    }
     pub fn library_documents_limited(
         &self,
         folder_id: &str,
@@ -593,46 +490,97 @@ impl LocalFolderRagIndex {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare(
-            "SELECT f.relative_path, c.start_line, c.end_line, c.content
-             FROM files f
-             INNER JOIN chunks c ON c.file_id = f.id
-             WHERE f.folder_id = ?1
-             ORDER BY f.relative_path, c.id
-             LIMIT ?2",
+            "SELECT f.relative_path, c.start_line, c.end_line, c.content FROM files f \
+             INNER JOIN chunks c ON c.file_id = f.id WHERE f.folder_id = ?1 \
+             ORDER BY f.relative_path, c.id LIMIT ?2",
         )?;
-        let mut rows = stmt.query(params![folder_id, max_passages.min(i64::MAX as usize) as i64])?;
-        let mut docs: Vec<LibraryDocument> = Vec::new();
-        while let Some(row) = rows.next()? {
-            let path: String = row.get(0)?;
-            if docs.last().is_none_or(|d| d.relative_path != path) {
-                docs.push(LibraryDocument {
-                    relative_path: path.clone(),
-                    passages: Vec::new(),
-                });
-            }
-            let citation = document_citation(&path, row.get(1)?, row.get(2)?);
-            let text: String = row.get(3)?;
-            docs.last_mut()
-                .unwrap()
-                .passages
-                .push(LibraryPassage { citation, text });
-        }
-        Ok(docs)
+        collect_library_docs(stmt.query(params![folder_id, max_passages.min(i64::MAX as usize) as i64])?)
     }
-    pub fn folder_summary(&self, folder_id: &str) -> Result<Option<RagFolderSummary>, RagError> { let Some((path, name, last_indexed_at)): Option<(String, String, String)> = self
-            .conn.query_row("SELECT path, name, last_indexed_at FROM folders WHERE id = ?1", params![folder_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?
-        else { return Ok(None); }; let file_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM files WHERE folder_id = ?1", params![folder_id], |r| r.get(0))?;
+    pub fn folder_summary(&self, folder_id: &str) -> Result<Option<RagFolderSummary>, RagError> {
+        let Some((path, name, last_indexed_at)): Option<(String, String, String)> = self.conn.query_row(
+            "SELECT path, name, last_indexed_at FROM folders WHERE id = ?1",
+            params![folder_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()? else { return Ok(None); };
+        let file_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM files WHERE folder_id = ?1", params![folder_id], |r| r.get(0))?;
         let chunk_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM chunks WHERE folder_id = ?1", params![folder_id], |r| r.get(0))?;
-        let (mut distinct_tags, mut distinct_links) = (BTreeSet::new(), BTreeSet::new());
+        let (mut distinct_tags, mut distinct_links) = (HashSet::new(), HashSet::new());
         let mut stmt = self.conn.prepare(
-            "SELECT tags_json, wikilinks_json FROM files
-             WHERE folder_id = ?1 AND (tags_json != '[]' OR wikilinks_json != '[]')",
+            "SELECT tags_json, wikilinks_json FROM files WHERE folder_id = ?1 AND (tags_json != '[]' OR wikilinks_json != '[]')",
         )?;
-        for row in stmt.query_map(params![folder_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? { let (tags_json, links_json) = row?;
-            if let Ok(tags) = serde_json::from_str::<Vec<String>>(&tags_json) { distinct_tags.extend(tags.into_iter().map(|t| t.to_lowercase())); }
-            if let Ok(links) = serde_json::from_str::<Vec<String>>(&links_json) { distinct_links.extend(links.into_iter().map(|l| l.to_lowercase())); } } Ok(Some(RagFolderSummary {
-            id: folder_id.into(), path, name, file_count: file_count.max(0) as usize, chunk_count: chunk_count.max(0) as usize, tag_count: distinct_tags.len(),
-            wikilink_count: distinct_links.len(), last_indexed_at, })) } }
+        let mut rows = stmt.query(params![folder_id])?;
+        while let Some(row) = rows.next()? {
+            accumulate_json_lower(row_str(row, 0)?, &mut distinct_tags);
+            accumulate_json_lower(row_str(row, 1)?, &mut distinct_links);
+        }
+        Ok(Some(RagFolderSummary {
+            id: folder_id.into(), path, name,
+            file_count: file_count.max(0) as usize, chunk_count: chunk_count.max(0) as usize,
+            tag_count: distinct_tags.len(), wikilink_count: distinct_links.len(), last_indexed_at,
+        }))
+    }
+}
+
+struct PreparedRagFile {
+    rel: String,
+    mtime: i64,
+    size: i64,
+    meta: MarkdownNoteMetadata,
+    tags_json: String,
+    links_json: String,
+    chunks: Vec<(usize, usize, String)>,
+}
+
+fn prepare_rag_files(directory: &Dir, work: &[(String, i64, i64)]) -> Vec<PreparedRagFile> {
+    let prepare_one = |(rel, mtime, size): &(String, i64, i64)| -> Option<PreparedRagFile> {
+        let bytes = read_source(directory, rel).ok()?;
+        let (meta, chunks) = document_chunks(Path::new(rel), &bytes);
+        let tags_json = serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".into());
+        let links_json = serde_json::to_string(&meta.wikilinks).unwrap_or_else(|_| "[]".into());
+        Some(PreparedRagFile { rel: rel.clone(), mtime: *mtime, size: *size, meta, tags_json, links_json, chunks })
+    };
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(8).min(work.len());
+    if workers <= 1 { return work.iter().filter_map(prepare_one).collect(); }
+    let next = AtomicUsize::new(0);
+    let mut indexed: Vec<(usize, PreparedRagFile)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers).map(|_| scope.spawn(|| {
+            let mut local = Vec::new();
+            loop {
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = work.get(idx) else { break };
+                if let Some(prepared) = prepare_one(item) { local.push((idx, prepared)); }
+            }
+            local
+        })).collect();
+        let mut out = Vec::with_capacity(work.len());
+        for handle in handles { if let Ok(part) = handle.join() { out.extend(part); } }
+        out
+    });
+    indexed.sort_unstable_by_key(|(idx, _)| *idx);
+    indexed.into_iter().map(|(_, file)| file).collect()
+}
+
+fn accumulate_json_lower(raw: &str, out: &mut HashSet<String>) {
+    if raw != "[]" && let Ok(items) = serde_json::from_str::<Vec<String>>(raw) {
+        out.extend(items.into_iter().map(|s| s.to_lowercase()));
+    }
+}
+
+fn collect_library_docs(mut rows: rusqlite::Rows<'_>) -> Result<Vec<LibraryDocument>, RagError> {
+    let mut docs: Vec<LibraryDocument> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(0)?;
+        if docs.last().is_none_or(|d| d.relative_path != path) {
+            docs.push(LibraryDocument { relative_path: path.clone(), passages: Vec::new() });
+        }
+        if let Some(text) = row.get::<_, Option<String>>(3)?
+            && let Some(doc) = docs.last_mut()
+        {
+            let citation = document_citation(&path, row.get(1)?, row.get(2)?);
+            doc.passages.push(LibraryPassage { citation, text });
+        }
+    }
+    Ok(docs)
+}
 fn delete_file_and_fts_in_tx(tx: &rusqlite::Transaction<'_>, file_id: i64) -> Result<(), RagError> { let old_chunks: Vec<(i64, String, String, String, String, String)> = {
         let mut stmt = tx.prepare_cached("SELECT id, relative_path, COALESCE(title, ''), tags, wikilinks, content FROM chunks WHERE file_id = ?1")?;
         let mapped = stmt.query_map(params![file_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?; mapped.collect::<Result<_, _>>()? }; {
@@ -669,15 +617,11 @@ impl Ord for TopVecCandidate {
 }
 fn row_str<'a>(row: &'a rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<&'a str> {
     let val = row.get_ref(idx)?;
-    val.as_str().map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(idx, val.data_type(), Box::new(e))
-    })
+    val.as_str().map_err(|e| rusqlite::Error::FromSqlConversionFailure(idx, val.data_type(), Box::new(e)))
 }
 fn row_blob<'a>(row: &'a rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<&'a [u8]> {
     let val = row.get_ref(idx)?;
-    val.as_blob().map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(idx, val.data_type(), Box::new(e))
-    })
+    val.as_blob().map_err(|e| rusqlite::Error::FromSqlConversionFailure(idx, val.data_type(), Box::new(e)))
 }
 #[derive(Debug, Serialize)] #[serde(rename_all = "camelCase")] pub struct LibraryDocument { pub relative_path: String, pub passages: Vec<LibraryPassage> }
 #[derive(Debug, Serialize)] pub struct LibraryPassage { pub citation: String, pub text: String }
@@ -691,7 +635,8 @@ pub(crate) fn open_approved_folder(path: &Path) -> Result<Dir, RagError> { let i
         { return Err(invalid()); } } Ok(Dir::from_std_file(handle)) }
 pub fn read_source(directory: &Dir, path: &str) -> std::io::Result<Vec<u8>> { let file = directory.open(path)?; let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES { return Err(std::io::Error::other("Source is unavailable or exceeds the indexing size limit.")); }
-    let mut bytes = Vec::new(); file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 != metadata.len() { return Err(std::io::Error::other("Source changed.")); }
     if !path.to_ascii_lowercase().ends_with(".pdf") && (bytes.contains(&0) || std::str::from_utf8(&bytes).is_err()) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "This source is not a text document.")); } Ok(bytes) }

@@ -26,9 +26,8 @@ use cloak_core::local_models_studio::{
     PinnedArtifactStore, PinnedArtifactStoreData, inspect_local_gguf_file, inspect_local_mlx_dir,
     is_apple_silicon_host,
 };
-use cloak_core::models::detect_system_memory_gib;
 use cloak_core::privacy_shield::PrivacyShield;
-use cloak_core::rag::{LocalFolderRagIndex, RagError};
+use cloak_core::rag::LocalFolderRagIndex;
 use cloak_core::secrets_broker::{
     AGENT_INSTRUCTIONS_SNIPPET, ApproverFn, SecretsBroker, SecretsBrokerApprovalSnapshot,
     SecretsBrokerAuditEntry, SecretsBrokerKnownHost, SecretsBrokerPolicy, StateChangeFn,
@@ -53,6 +52,7 @@ use zeroize::Zeroizing;
 use crate::domains::host_fs_ops::{
     inspect_approved_folder_safe, inspect_kv_cache_readonly, open_owner_sqlite, with_immediate_tx,
 };
+use crate::domains::local_runtime::engines::{ErrCtx, host_ram_gib};
 use crate::domains::local_runtime::parse_numeric_loopback;
 use crate::domains::model_share::{
     AdoptedLocalModelEntry, AdoptedSwarmModel, CommittedInstallRecord, available_volume_bytes,
@@ -84,6 +84,7 @@ const INFERENCE_POLICY_FILE: &str = "local-inference-policy.json";
 const IMPORTED_MODELS_FILE: &str = "imported-local-models.json";
 const MAX_IMPORTED_MODELS_BYTES: u64 = 16 * 1024 * 1024;
 const RECIPES_DB_FILE: &str = "recipes.sqlite3";
+static ZERO_SHRED_BUF: [u8; 64 * 1024] = [0u8; 64 * 1024];
 
 // Per-DesktopService isolated runtime registry
 
@@ -92,6 +93,20 @@ struct ActiveLlamaSlot {
     base_url: String,
     thread_id: String,
     model_id: String,
+}
+
+impl ActiveLlamaSlot {
+    fn matches(&self, base_url: &str, thread_id: &str, model_id: &str) -> bool {
+        self.base_url == base_url && self.thread_id == thread_id && self.model_id == model_id
+    }
+
+    fn from_parts(base_url: &str, thread_id: &str, model_id: &str) -> Self {
+        Self {
+            base_url: base_url.to_owned(),
+            thread_id: thread_id.to_owned(),
+            model_id: model_id.to_owned(),
+        }
+    }
 }
 
 struct KvCacheOwnerState {
@@ -243,15 +258,15 @@ fn read_requested_kv_sealed_readonly(data_dir: &Path) -> bool {
 
 fn load_or_create_sealed_kv_key(data_dir: &Path) -> Result<[u8; 32], String> {
     let key_path = data_dir.join(KV_SEALED_KEY_FILE);
-    reject_symlink_path(&key_path).map_err(|e| format!("Refusing unsafe KV key path: {e}"))?;
+    reject_symlink_path(&key_path).ctx("Refusing unsafe KV key path")?;
     let store = SecretStore::new(data_dir);
     if let Some(raw) =
         read_bounded_regular_file_if_present(&key_path, MAX_SEALED_KEY_BYTES, "sealed KV key")
-            .map_err(|e| format!("Could not read the sealed cache key: {e}"))?
+            .ctx("Could not read the sealed cache key")?
     {
         let plain = store
             .unprotect(&raw, KV_SEALED_KEY_AAD)
-            .map_err(|e| format!("Could not unseal KV cache key: {e}"))?;
+            .ctx("Could not unseal KV cache key")?;
         return plain
             .try_into()
             .map_err(|_| "Sealed KV cache key has invalid length; shred to re-initialize.".into());
@@ -260,9 +275,8 @@ fn load_or_create_sealed_kv_key(data_dir: &Path) -> Result<[u8; 32], String> {
     rand::rngs::OsRng.fill_bytes(&mut key);
     let sealed = store
         .protect(&key, KV_SEALED_KEY_AAD)
-        .map_err(|e| format!("Could not seal KV cache key with OS secret store: {e}"))?;
-    write_owner_only_atomically(&key_path, &sealed)
-        .map_err(|e| format!("Could not save sealed KV key: {e}"))?;
+        .ctx("Could not seal KV cache key with OS secret store")?;
+    write_owner_only_atomically(&key_path, &sealed).ctx("Could not save sealed KV key")?;
     Ok(key)
 }
 
@@ -272,23 +286,33 @@ fn open_kv_cache(kv_dir: &Path, mode: KvCacheKeyMode) -> Result<Arc<EncryptedKvC
         .map_err(|e| e.to_string())
 }
 
-fn remove_sealed_kv_key(data_dir: &Path) -> Result<(), String> {
-    let key_path = data_dir.join(KV_SEALED_KEY_FILE);
-    let Some(mut file) =
-        open_verified_regular_file(&key_path, FileAccess::WriteForRemoval, "sealed cache key")
-            .map_err(|e| format!("Could not open the sealed cache key for removal: {e}"))?
+fn shred_regular_file(path: &Path, max_bytes: u64, label: &str) -> Result<(), String> {
+    let Some(mut file) = open_verified_regular_file(path, FileAccess::WriteForRemoval, label)
+        .ctx(format_args!("Could not open the {label} for removal"))?
     else {
         return Ok(());
     };
-    let len = file
+    let mut rem = file
         .metadata()
-        .map_err(|e| format!("Could not inspect the sealed cache key: {e}"))?
+        .ctx(format_args!("Could not inspect the {label}"))?
         .len()
-        .min(MAX_SEALED_KEY_BYTES) as usize;
-    file.write_all(&vec![0; len])
-        .map_err(|e| format!("Could not clear the sealed cache key: {e}"))?;
-    remove_verified_file(&key_path, file)
-        .map_err(|e| format!("Could not remove the sealed cache key: {e}"))
+        .min(max_bytes);
+    while rem > 0 {
+        let chunk = (rem as usize).min(ZERO_SHRED_BUF.len());
+        file.write_all(&ZERO_SHRED_BUF[..chunk])
+            .ctx(format_args!("Could not clear the {label}"))?;
+        rem -= chunk as u64;
+    }
+    let _ = file.flush();
+    remove_verified_file(path, file).ctx(format_args!("Could not remove the {label}"))
+}
+
+fn remove_sealed_kv_key(data_dir: &Path) -> Result<(), String> {
+    shred_regular_file(
+        &data_dir.join(KV_SEALED_KEY_FILE),
+        MAX_SEALED_KEY_BYTES,
+        "sealed cache key",
+    )
 }
 
 /// Private owner-only (`0700`) staging directory used transiently with `llama-server --slot-save-path`.
@@ -297,24 +321,7 @@ pub fn kv_slot_staging_dir(data_dir: &Path) -> PathBuf {
 }
 
 fn shred_verified_staging_file(path: &Path) {
-    let Ok(Some(mut file)) =
-        open_verified_regular_file(path, FileAccess::WriteForRemoval, "KV slot staging file")
-    else {
-        return;
-    };
-    if let Ok(meta) = file.metadata() {
-        let zeros = vec![0u8; 64 * 1024];
-        let mut remaining = meta.len().min(MAX_KV_SLOT_BLOB_BYTES);
-        while remaining > 0 {
-            let chunk = (remaining as usize).min(zeros.len());
-            if file.write_all(&zeros[..chunk]).is_err() {
-                break;
-            }
-            remaining -= chunk as u64;
-        }
-        let _ = file.flush();
-    }
-    let _ = remove_verified_file(path, file);
+    let _ = shred_regular_file(path, MAX_KV_SLOT_BLOB_BYTES, "KV slot staging file");
 }
 
 fn shred_kv_staging_dir(data_dir: &Path) {
@@ -336,27 +343,6 @@ impl Drop for StagingFileShredGuard {
     }
 }
 
-#[derive(Clone, Copy)]
-enum SlotHttpAction {
-    Save,
-    Restore,
-}
-
-impl SlotHttpAction {
-    const fn path(self) -> &'static str {
-        match self {
-            Self::Save => "/slots/0?action=save",
-            Self::Restore => "/slots/0?action=restore",
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum SlotLockMode {
-    Blocking,
-    TryNonBlocking,
-}
-
 struct LlamaSlotTarget<'a> {
     base_url: &'a str,
     staging_dir: &'a Path,
@@ -364,28 +350,25 @@ struct LlamaSlotTarget<'a> {
     model_id: &'a str,
 }
 
-fn is_safe_slot_filename(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 96
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-        && !name.contains("..")
-}
-
 fn llama_slot_http_post(
     base_url: &str,
-    action: SlotHttpAction,
+    action_path: &str,
     filename: &str,
     cancel: Option<&AtomicBool>,
 ) -> Result<bool, String> {
-    if !is_safe_slot_filename(filename) {
+    let safe_name = !filename.is_empty()
+        && filename.len() <= 96
+        && filename
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && !filename.contains("..");
+    if !safe_name {
         return Err("Refusing unsafe KV slot staging filename.".into());
     }
     let (addr, _) = parse_numeric_loopback(base_url)
         .ok_or_else(|| "Refusing non-loopback KV slot endpoint.".to_owned())?;
     let body = serde_json::to_vec(&serde_json::json!({ "filename": filename }))
-        .map_err(|e| format!("Could not encode KV slot request: {e}"))?;
+        .ctx("Could not encode KV slot request")?;
     let limits = LoopbackHttpLimits {
         max_header_bytes: 16 * 1024,
         max_body_bytes: MAX_SLOT_HTTP_BODY_BYTES,
@@ -397,7 +380,7 @@ fn llama_slot_http_post(
     let resp = loopback_http_request_raw(
         addr,
         "POST",
-        action.path(),
+        action_path,
         &[("Accept", "application/json")],
         &body,
         limits,
@@ -405,6 +388,17 @@ fn llama_slot_http_post(
     )
     .map_err(|e| format!("Loopback KV slot request failed: {e:?}"))?;
     Ok((200..300).contains(&resp.status))
+}
+
+fn service_data_dir(g: &ServiceInner) -> PathBuf {
+    g.db_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| g.workspace_agent.workspace_root.clone())
+}
+
+fn kv_slot_allowed_in(g: &ServiceInner) -> bool {
+    !(g.meta.locked || g.fixture_mode || g.workspace_agent.paranoid_mode)
 }
 
 fn check_kv_slot_allowed_weak(
@@ -418,7 +412,7 @@ fn check_kv_slot_allowed_weak(
     if g.meta.locked {
         return Err("Unlock Cloak before accessing the encrypted KV cache.".into());
     }
-    if g.fixture_mode || g.workspace_agent.paranoid_mode {
+    if !kv_slot_allowed_in(&g) {
         return Err("Encrypted KV slot swap is disabled in this mode.".into());
     }
     if let Some(exp) = expected_gen
@@ -431,16 +425,13 @@ fn check_kv_slot_allowed_weak(
 
 fn verify_staging_dir_matches(data_dir: &Path, staging_dir: &Path) -> Result<PathBuf, String> {
     let expected = kv_slot_staging_dir(data_dir);
-    reject_symlink_path(&expected)
-        .map_err(|e| format!("Refusing symlink KV staging directory: {e}"))?;
-    reject_symlink_path(staging_dir)
-        .map_err(|e| format!("Refusing symlink KV staging directory: {e}"))?;
-    make_owner_only_dir(&expected)
-        .map_err(|e| format!("Could not prepare KV staging directory: {e}"))?;
-    let canon_expected = fs::canonicalize(&expected)
-        .map_err(|e| format!("Could not resolve KV staging directory: {e}"))?;
-    let canon_provided = fs::canonicalize(staging_dir)
-        .map_err(|e| format!("Could not resolve provided KV staging directory: {e}"))?;
+    reject_symlink_path(&expected).ctx("Refusing symlink KV staging directory")?;
+    reject_symlink_path(staging_dir).ctx("Refusing symlink KV staging directory")?;
+    make_owner_only_dir(&expected).ctx("Could not prepare KV staging directory")?;
+    let canon_expected =
+        fs::canonicalize(&expected).ctx("Could not resolve KV staging directory")?;
+    let canon_provided =
+        fs::canonicalize(staging_dir).ctx("Could not resolve provided KV staging directory")?;
     if canon_expected != canon_provided {
         return Err("Provided KV slot staging path does not match Cloak's staging dir.".into());
     }
@@ -469,7 +460,7 @@ fn ensure_open_kv_cache_in_slot(
         st.requested_sealed_persist
     };
     let kv_dir = EncryptedKvCache::default_dir(data_dir);
-    reject_symlink_path(&kv_dir).map_err(|e| format!("Refusing symlink KV cache dir: {e}"))?;
+    reject_symlink_path(&kv_dir).ctx("Refusing symlink KV cache dir")?;
     let (opened, mode) = if requested_sealed {
         let key = load_or_create_sealed_kv_key(data_dir)?;
         let cache = open_kv_cache(&kv_dir, KvCacheKeyMode::Sealed(key))?;
@@ -485,62 +476,122 @@ fn ensure_open_kv_cache_in_slot(
     Ok((opened, st.session_key_generation))
 }
 
-fn save_llama_slot_inner(
+enum SlotOp {
+    SaveBlocking,
+    SaveTry,
+    Restore,
+}
+
+fn run_llama_slot_op(
     inner: &Weak<Mutex<ServiceInner>>,
     slot: &ServiceKvSlot,
     data_dir: &Path,
     target: &LlamaSlotTarget<'_>,
+    op: SlotOp,
     cancel: Option<&AtomicBool>,
-    lock_mode: SlotLockMode,
 ) -> Result<bool, String> {
     if target.thread_id.trim().is_empty() || target.model_id.trim().is_empty() {
         return Ok(false);
     }
     let expected_gen = check_kv_slot_allowed_weak(inner, None)?;
-    let canon_stage = verify_staging_dir_matches(data_dir, target.staging_dir)?;
-    let _io_guard = match lock_mode {
-        SlotLockMode::Blocking => lock_slot(&slot.slot_io_lock),
-        SlotLockMode::TryNonBlocking => match slot.slot_io_lock.try_lock() {
-            Ok(guard) => guard,
-            Err(_) => return Ok(false),
-        },
-    };
-    let (cache, key_gen) = ensure_open_kv_cache_in_slot(inner, slot, data_dir, expected_gen)?;
-    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
-        return Ok(false);
-    }
-    let file_name = format!("slot-{}.bin", Uuid::new_v4().simple());
-    let guard = StagingFileShredGuard(canon_stage.join(&file_name));
-    if !llama_slot_http_post(target.base_url, SlotHttpAction::Save, &file_name, cancel)? {
-        return Ok(false);
-    }
-    let raw_opt = read_bounded_regular_file_if_present(
-        &guard.0,
-        MAX_KV_SLOT_BLOB_BYTES,
-        "KV slot staging file",
-    )
-    .map_err(|e| format!("Could not read staged KV slot: {e}"))?;
-    drop(guard);
-    let Some(raw) = raw_opt.filter(|b| !b.is_empty()) else {
-        return Ok(false);
-    };
-    let plaintext = Zeroizing::new(raw);
-    check_kv_slot_allowed_weak(inner, Some(expected_gen))?;
-    if slot.shred_in_flight.load(Ordering::Acquire)
-        || lock_slot(&slot.kv).session_key_generation != key_gen
+    if matches!(op, SlotOp::Restore)
+        && is_active_llama_slot(slot, target.base_url, target.thread_id, target.model_id)
     {
         return Ok(false);
     }
+    let canon_stage = verify_staging_dir_matches(data_dir, target.staging_dir)?;
+    let _io_guard = match op {
+        SlotOp::SaveTry => match slot.slot_io_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => return Ok(false),
+        },
+        SlotOp::SaveBlocking | SlotOp::Restore => lock_slot(&slot.slot_io_lock),
+    };
+    if matches!(op, SlotOp::Restore)
+        && is_active_llama_slot(slot, target.base_url, target.thread_id, target.model_id)
+    {
+        return Ok(false);
+    }
+    let (cache, key_gen) = ensure_open_kv_cache_in_slot(inner, slot, data_dir, expected_gen)?;
+    let still_valid = |chk_cancel: Option<&AtomicBool>| -> Result<bool, String> {
+        check_kv_slot_allowed_weak(inner, Some(expected_gen))?;
+        Ok(!slot.shred_in_flight.load(Ordering::Acquire)
+            && lock_slot(&slot.kv).session_key_generation == key_gen
+            && !chk_cancel.is_some_and(|c| c.load(Ordering::Acquire)))
+    };
     let ns = format!("llama-slot-v1:{}", target.model_id);
-    cache
-        .put(&ns, target.thread_id.as_bytes(), &plaintext)
-        .map_err(|e| e.to_string())?;
-    lock_slot(&slot.kv).active_llama_slot = Some(ActiveLlamaSlot {
-        base_url: target.base_url.to_owned(),
-        thread_id: target.thread_id.to_owned(),
-        model_id: target.model_id.to_owned(),
-    });
-    Ok(true)
+    let file_name = format!("slot-{}.bin", Uuid::new_v4().simple());
+    match op {
+        SlotOp::SaveBlocking | SlotOp::SaveTry => {
+            if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return Ok(false);
+            }
+            let guard = StagingFileShredGuard(canon_stage.join(&file_name));
+            if !llama_slot_http_post(target.base_url, "/slots/0?action=save", &file_name, cancel)? {
+                return Ok(false);
+            }
+            let raw_opt = read_bounded_regular_file_if_present(
+                &guard.0,
+                MAX_KV_SLOT_BLOB_BYTES,
+                "KV slot staging file",
+            )
+            .ctx("Could not read staged KV slot")?;
+            drop(guard);
+            let Some(raw) = raw_opt.filter(|b| !b.is_empty()) else {
+                return Ok(false);
+            };
+            let plaintext = Zeroizing::new(raw);
+            if !still_valid(None)? {
+                return Ok(false);
+            }
+            cache
+                .put(&ns, target.thread_id.as_bytes(), &plaintext)
+                .map_err(|e| e.to_string())?;
+            set_active_llama_slot(slot, target.base_url, target.thread_id, target.model_id);
+            Ok(true)
+        }
+        SlotOp::Restore => {
+            let Some(raw) = cache
+                .get(&ns, target.thread_id.as_bytes())
+                .map_err(|e| e.to_string())?
+            else {
+                return Ok(false);
+            };
+            let plaintext = Zeroizing::new(raw);
+            if plaintext.is_empty()
+                || (plaintext.len() as u64) > MAX_KV_SLOT_BLOB_BYTES
+                || !still_valid(cancel)?
+            {
+                return Ok(false);
+            }
+            let guard = StagingFileShredGuard(canon_stage.join(&file_name));
+            write_owner_only_atomically(&guard.0, &plaintext)
+                .ctx("Could not stage decrypted KV slot")?;
+            drop(plaintext);
+            let ok = llama_slot_http_post(
+                target.base_url,
+                "/slots/0?action=restore",
+                &file_name,
+                cancel,
+            )?;
+            drop(guard);
+            if ok {
+                set_active_llama_slot(slot, target.base_url, target.thread_id, target.model_id);
+            }
+            Ok(ok)
+        }
+    }
+}
+
+fn set_active_llama_slot(slot: &ServiceKvSlot, base_url: &str, thread_id: &str, model_id: &str) {
+    let mut st = lock_slot(&slot.kv);
+    if !st
+        .active_llama_slot
+        .as_ref()
+        .is_some_and(|a| a.matches(base_url, thread_id, model_id))
+    {
+        st.active_llama_slot = Some(ActiveLlamaSlot::from_parts(base_url, thread_id, model_id));
+    }
 }
 
 fn is_active_llama_slot(
@@ -552,65 +603,17 @@ fn is_active_llama_slot(
     lock_slot(&slot.kv)
         .active_llama_slot
         .as_ref()
-        .is_some_and(|a| {
-            a.base_url == base_url && a.thread_id == thread_id && a.model_id == model_id
-        })
+        .is_some_and(|a| a.matches(base_url, thread_id, model_id))
 }
 
-fn restore_llama_slot_inner(
-    inner: &Weak<Mutex<ServiceInner>>,
-    slot: &ServiceKvSlot,
-    data_dir: &Path,
-    target: &LlamaSlotTarget<'_>,
-    cancel: Option<&AtomicBool>,
-) -> Result<bool, String> {
-    if target.thread_id.trim().is_empty() || target.model_id.trim().is_empty() {
-        return Ok(false);
-    }
-    let expected_gen = check_kv_slot_allowed_weak(inner, None)?;
-    if is_active_llama_slot(slot, target.base_url, target.thread_id, target.model_id) {
-        return Ok(false);
-    }
-    let canon_stage = verify_staging_dir_matches(data_dir, target.staging_dir)?;
-    let _io_guard = lock_slot(&slot.slot_io_lock);
-    if is_active_llama_slot(slot, target.base_url, target.thread_id, target.model_id) {
-        return Ok(false);
-    }
-    let (cache, key_gen) = ensure_open_kv_cache_in_slot(inner, slot, data_dir, expected_gen)?;
-    let ns = format!("llama-slot-v1:{}", target.model_id);
-    let Some(raw) = cache
-        .get(&ns, target.thread_id.as_bytes())
-        .map_err(|e| e.to_string())?
-    else {
-        return Ok(false);
-    };
-    let plaintext = Zeroizing::new(raw);
-    if plaintext.is_empty() || (plaintext.len() as u64) > MAX_KV_SLOT_BLOB_BYTES {
-        return Ok(false);
-    }
-    check_kv_slot_allowed_weak(inner, Some(expected_gen))?;
-    if slot.shred_in_flight.load(Ordering::Acquire)
-        || lock_slot(&slot.kv).session_key_generation != key_gen
-        || cancel.is_some_and(|c| c.load(Ordering::Acquire))
-    {
-        return Ok(false);
-    }
-    let file_name = format!("slot-{}.bin", Uuid::new_v4().simple());
-    let guard = StagingFileShredGuard(canon_stage.join(&file_name));
-    write_owner_only_atomically(&guard.0, &plaintext)
-        .map_err(|e| format!("Could not stage decrypted KV slot: {e}"))?;
-    drop(plaintext);
-    let restored =
-        llama_slot_http_post(target.base_url, SlotHttpAction::Restore, &file_name, cancel)?;
-    drop(guard);
-    if restored {
-        lock_slot(&slot.kv).active_llama_slot = Some(ActiveLlamaSlot {
-            base_url: target.base_url.to_owned(),
-            thread_id: target.thread_id.to_owned(),
-            model_id: target.model_id.to_owned(),
-        });
-    }
-    Ok(restored)
+fn managed_llama_slot_target(
+    runtime: &ManagedLlamaRuntime,
+    expected_url: &str,
+) -> Option<(String, PathBuf)> {
+    let status = runtime.status();
+    (status.running && status.base_url.as_deref() == Some(expected_url))
+        .then(|| status.model_id.zip(runtime.slot_save_path()))
+        .flatten()
 }
 
 fn snapshot_from_kv_state(st: &KvCacheOwnerState, shred_in_flight: bool) -> KvCacheRuntimeSnapshot {
@@ -631,11 +634,9 @@ fn snapshot_from_kv_state(st: &KvCacheOwnerState, shred_in_flight: bool) -> KvCa
             )
         } else {
             let dir = EncryptedKvCache::default_dir(&st.data_dir);
-            let (count, bytes) = if reject_symlink_path(&dir).is_ok() {
-                inspect_kv_cache_readonly(&st.data_dir)
-            } else {
-                (0, 0)
-            };
+            let (count, bytes) = reject_symlink_path(&dir)
+                .ok()
+                .map_or((0, 0), |()| inspect_kv_cache_readonly(&st.data_dir));
             (
                 dir.to_string_lossy().into_owned(),
                 st.active_mode,
@@ -686,7 +687,7 @@ impl LocalSpeculativeStrategy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalInferencePolicy {
     pub thinking_budget_tokens: u32,
@@ -757,14 +758,13 @@ fn load_persisted_imported_models_checked(
     data_dir: &Path,
 ) -> Result<Vec<PersistedImportedModel>, String> {
     let path = data_dir.join(IMPORTED_MODELS_FILE);
-    reject_symlink_path(&path)
-        .map_err(|e| format!("Could not access the imported model list: {e}"))?;
+    reject_symlink_path(&path).ctx("Could not access the imported model list")?;
     let Some(bytes) = read_bounded_regular_file_if_present(
         &path,
         MAX_IMPORTED_MODELS_BYTES,
         "imported model list",
     )
-    .map_err(|e| format!("Could not read the imported model list: {e}"))?
+    .ctx("Could not read the imported model list")?
     else {
         return Ok(Vec::new());
     };
@@ -798,7 +798,7 @@ fn save_persisted_imported_models(
         MAX_IMPORTED_MODELS_BYTES,
     )
     .save_atomic(&payload)
-    .map_err(|e| format!("Could not save imported model list: {e}"))
+    .ctx("Could not save imported model list")
 }
 
 pub(crate) fn load_valid_persisted_imported_entries_readonly(
@@ -848,7 +848,7 @@ pub(crate) fn load_valid_persisted_imported_entries_readonly(
 
 fn open_pin_store(data_dir: &Path) -> Result<PinnedArtifactStore, String> {
     reject_symlink_path(&PinnedArtifactStore::default_path(data_dir))
-        .map_err(|e| format!("Could not access pinned models: {e}"))?;
+        .ctx("Could not access pinned models")?;
     Ok(PinnedArtifactStore::open(data_dir))
 }
 
@@ -880,8 +880,9 @@ fn validate_local_model_path(
             "Refusing symlinked model path '{display}'. Select the real file or directory."
         ));
     }
-    let canon = fs::canonicalize(raw_path)
-        .map_err(|e| format!("Could not resolve local model path '{display}': {e}"))?;
+    let canon = fs::canonicalize(raw_path).ctx(format_args!(
+        "Could not resolve local model path '{display}'"
+    ))?;
     let insp = inspect_imported_model(&canon);
     if !insp.installed {
         return Err(format!(
@@ -1007,7 +1008,7 @@ fn verify_broker_owner_presence(
     };
     let (live_gen, start_lock_epoch) = {
         let mut g = lock_slot(&arc);
-        let denied = if g.meta.locked {
+        if let Some(msg) = if g.meta.locked {
             Some("Cloak session is locked.")
         } else if g.fixture_mode {
             Some("Fixture mode blocks live 1Password/SSH secret approvals.")
@@ -1019,8 +1020,7 @@ fn verify_broker_owner_presence(
             Some("Owner authentication is already in progress.")
         } else {
             None
-        };
-        if let Some(msg) = denied {
+        } {
             return (false, msg.into());
         }
         g.os_auth_in_progress = true;
@@ -1146,6 +1146,10 @@ fn ensure_broker_lifecycle_watchdog(svc: &DesktopService, slot: &Arc<ServiceKvSl
     let wakeup_rx = lock_slot(&sub).wakeup_receiver();
     let (svc_weak, slot_weak) = (Arc::downgrade(&svc.inner), Arc::downgrade(slot));
     let notify = Arc::clone(&slot.broker_watchdog_notify);
+    let active = |h: &Option<(Arc<SecretsBroker>, Arc<BrokerTunnelHandle>)>| {
+        h.as_ref()
+            .is_some_and(|(b, t)| b.is_running() || t.is_active())
+    };
     svc.runtime_bridge().handle().spawn(async move {
         let mut guard = BrokerWatchdogGuard {
             svc_weak: Weak::clone(&svc_weak),
@@ -1155,14 +1159,9 @@ fn ensure_broker_lifecycle_watchdog(svc: &DesktopService, slot: &Arc<ServiceKvSl
         let mut check_posture = true;
         while let Some(slot) = slot_weak.upgrade() {
             let handles = broker_handles(&slot);
-            if !handles
-                .as_ref()
-                .is_some_and(|(b, t)| b.is_running() || t.is_active())
-            {
+            if !active(&handles) {
                 slot.broker_watchdog_active.store(false, Ordering::Release);
-                if broker_handles(&slot).is_some_and(|(b, t)| b.is_running() || t.is_active())
-                    && claim(&slot)
-                {
+                if active(&broker_handles(&slot)) && claim(&slot) {
                     check_posture = true;
                     continue;
                 }
@@ -1170,22 +1169,19 @@ fn ensure_broker_lifecycle_watchdog(svc: &DesktopService, slot: &Arc<ServiceKvSl
                 break;
             }
             if check_posture && let Some((ref broker, ref tunnel)) = handles {
-                let (allow_broker, allow_remote) = svc_weak
-                    .upgrade()
-                    .map(|arc| {
+                let (allow_broker, allow_remote) =
+                    svc_weak.upgrade().map_or((false, false), |arc| {
                         let g = lock_slot(&arc);
                         let ok = !g.door_gateway.is_hard_suspended();
                         (
                             ok && broker_allowed(&g.meta, false),
                             ok && broker_allowed(&g.meta, true),
                         )
-                    })
-                    .unwrap_or((false, false));
-                if !allow_remote && tunnel.is_active() {
+                    });
+                if !allow_remote {
                     tunnel.stop();
                 }
                 if !allow_broker {
-                    tunnel.stop();
                     broker.stop();
                     break;
                 }
@@ -1244,7 +1240,7 @@ fn apply_git_signing_and_save(
     }
     broker
         .save_policy(policy)
-        .map_err(|e| format!("Could not save broker policy.json: {e}"))
+        .ctx("Could not save broker policy.json")
 }
 
 fn snapshot_from_broker(
@@ -1267,16 +1263,17 @@ fn snapshot_from_broker(
                 .get(k)
                 .is_some_and(|ks| ks.git_signing_only)
         });
+    let pstr = |p: &Path| p.to_string_lossy().into_owned();
     SecretsBrokerRuntimeSnapshot {
         is_running: running,
         pid: running.then(std::process::id),
-        base_dir: broker.base_dir.to_string_lossy().into_owned(),
-        secrets_socket_path: broker.secrets_socket_path().to_string_lossy().into_owned(),
-        agent_socket_path: broker.agent_socket_path().to_string_lossy().into_owned(),
+        base_dir: pstr(&broker.base_dir),
+        secrets_socket_path: pstr(&broker.secrets_socket_path()),
+        agent_socket_path: pstr(&broker.agent_socket_path()),
         op_cli_path: resolve_op_path(&policy.op_path),
         upstream_agent_available: Path::new(&broker.upstream_agent_path).exists(),
         upstream_agent_path: broker.upstream_agent_path.clone(),
-        known_hosts_path: broker.known_hosts_path().to_string_lossy().into_owned(),
+        known_hosts_path: pstr(&broker.known_hosts_path()),
         known_hosts_count: known_hosts.len(),
         configured_ssh_keys_count: policy.ssh_keys.len(),
         policy_present,
@@ -1353,19 +1350,11 @@ impl DocumentRecipe {
         Self {
             id: BUILTIN_RENEWAL_RECIPE_ID.into(),
             title: "Renewal Review".into(),
-            phrases: [
-                "renew",
-                "notice of nonrenewal",
-                "roll over",
-                "rolls over",
-                "extends automatically",
-                "automatically extends",
-                "successive terms",
-                "notice of cancellation",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+            phrases: "renew|notice of nonrenewal|roll over|rolls over|extends automatically|\
+                      automatically extends|successive terms|notice of cancellation"
+                .split('|')
+                .map(str::to_owned)
+                .collect(),
             built_in: true,
         }
     }
@@ -1536,12 +1525,12 @@ fn with_recipes_tx<T>(
 fn query_all_recipes(db: &Connection) -> Result<Vec<(String, String)>, String> {
     let mut stmt = db
         .prepare("SELECT name, document FROM recipes ORDER BY name ASC")
-        .map_err(|e| format!("Could not query recipes.sqlite3: {e}"))?;
+        .ctx("Could not query recipes.sqlite3")?;
     let rows = stmt
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        .map_err(|e| format!("Could not read recipes.sqlite3 rows: {e}"))?;
+        .ctx("Could not read recipes.sqlite3 rows")?;
     rows.collect::<Result<_, _>>()
-        .map_err(|e| format!("Could not read recipe row: {e}"))
+        .ctx("Could not read recipe row")
 }
 
 fn find_matching_recipe_db_keys(
@@ -1569,14 +1558,32 @@ fn delete_recipe_keys(
     for db_key in keys {
         deleted += tx
             .execute("DELETE FROM recipes WHERE name = ?1", params![db_key])
-            .map_err(|e| format!("{err_prefix}: {e}"))?;
+            .ctx(err_prefix)?;
     }
     Ok(deleted)
 }
 
+fn upsert_recipe_row(
+    tx: &rusqlite::Transaction<'_>,
+    rec: &DocumentRecipe,
+    err_prefix: &str,
+) -> Result<(), String> {
+    let doc = serde_json::to_string(&StoredRecipeWire {
+        title: rec.title.clone(),
+        phrases: rec.phrases.clone(),
+    })
+    .ctx("Could not serialize recipe JSON")?;
+    tx.execute(
+        "INSERT INTO recipes(name, document) VALUES(?1, ?2) \
+         ON CONFLICT(name) DO UPDATE SET document = excluded.document",
+        params![&rec.id, &doc],
+    )
+    .ctx(err_prefix)?;
+    Ok(())
+}
+
 fn parse_recipe_row(doc: &str) -> Result<DocumentRecipe, String> {
-    let rec: DocumentRecipe =
-        serde_json::from_str(doc).map_err(|e| format!("Invalid saved recipe record: {e}"))?;
+    let rec: DocumentRecipe = serde_json::from_str(doc).ctx("Invalid saved recipe record")?;
     DocumentRecipe::validate(&rec.title, rec.phrases)
 }
 
@@ -1637,17 +1644,7 @@ pub fn save_document_recipe(
             );
         }
         delete_recipe_keys(tx, to_delete, "Could not replace prior recipe entry")?;
-        let doc = serde_json::to_string(&StoredRecipeWire {
-            title: recipe.title.clone(),
-            phrases: recipe.phrases.clone(),
-        })
-        .map_err(|e| format!("Could not serialize recipe JSON: {e}"))?;
-        tx.execute(
-            "INSERT INTO recipes(name, document) VALUES(?1, ?2) \
-             ON CONFLICT(name) DO UPDATE SET document = excluded.document",
-            params![&recipe.id, &doc],
-        )
-        .map_err(|e| format!("Could not save recipe to recipes.sqlite3: {e}"))?;
+        upsert_recipe_row(tx, &recipe, "Could not save recipe to recipes.sqlite3")?;
         Ok(recipe)
     })
 }
@@ -1682,18 +1679,9 @@ pub fn replace_all_document_recipes(
     }
     with_recipes_tx(data_dir, |tx| {
         tx.execute("DELETE FROM recipes", [])
-            .map_err(|e| format!("Could not clear saved recipes before restore: {e}"))?;
+            .ctx("Could not clear saved recipes before restore")?;
         for rec in &validated {
-            let doc = serde_json::to_string(&StoredRecipeWire {
-                title: rec.title.clone(),
-                phrases: rec.phrases.clone(),
-            })
-            .map_err(|e| format!("Could not serialize recipe JSON: {e}"))?;
-            tx.execute(
-                "INSERT INTO recipes(name, document) VALUES(?1, ?2)",
-                params![&rec.id, &doc],
-            )
-            .map_err(|e| format!("Could not restore recipe to recipes.sqlite3: {e}"))?;
+            upsert_recipe_row(tx, rec, "Could not restore recipe to recipes.sqlite3")?;
         }
         Ok(validated.len())
     })
@@ -1704,14 +1692,13 @@ pub fn run_document_recipe_on_folder(
     recipe: &DocumentRecipe,
 ) -> Result<RecipeRunResult, String> {
     let canon = inspect_approved_folder_safe(folder_root)?;
-    let mut index = LocalFolderRagIndex::in_memory()
-        .map_err(|e: RagError| format!("Could not open local document index: {e}"))?;
+    let mut index = LocalFolderRagIndex::in_memory().ctx("Could not open local document index")?;
     let summary = index
         .add_and_index_folder(&canon)
-        .map_err(|e| format!("Could not index approved collection: {e}"))?;
+        .ctx("Could not index approved collection")?;
     let docs = index
         .library_documents(&summary.id)
-        .map_err(|e| format!("Could not read indexed collection passages: {e}"))?;
+        .ctx("Could not read indexed collection passages")?;
 
     let folded_phrases: Vec<(&str, String)> = recipe
         .phrases
@@ -1726,24 +1713,22 @@ pub fn run_document_recipe_on_folder(
             .passages
             .into_iter()
             .filter_map(|p| {
-                let folded_body = fold_match_text(&p.text);
-                let matched_phrases: Vec<String> = folded_phrases
+                let body = fold_match_text(&p.text);
+                let matched: Vec<String> = folded_phrases
                     .iter()
-                    .filter(|(_, fp)| !fp.is_empty() && folded_body.contains(fp.as_str()))
+                    .filter(|(_, fp)| !fp.is_empty() && body.contains(fp.as_str()))
                     .map(|(orig, _)| (*orig).to_owned())
                     .collect();
-                (!matched_phrases.is_empty()).then(|| RecipeClauseHit {
+                (!matched.is_empty()).then(|| RecipeClauseHit {
                     relative_path: doc.relative_path.clone(),
                     citation: p.citation,
                     passage: p.text,
-                    matched_phrases,
+                    matched_phrases: matched,
                 })
             })
             .collect();
-        if !hits.is_empty() {
-            matched_docs += 1;
-            total_hits = total_hits.saturating_add(hits.len());
-        }
+        matched_docs += usize::from(!hits.is_empty());
+        total_hits = total_hits.saturating_add(hits.len());
         sources.push(RecipeDocumentMatch {
             relative_path: doc.relative_path,
             had_text,
@@ -1765,16 +1750,14 @@ pub fn run_document_recipe_on_folder(
 }
 
 fn extract_key_terms_from_passage(text: &str) -> Vec<String> {
-    const UNITS: [&str; 9] = [
-        "day", "days", "month", "months", "year", "years", "week", "weeks", "usd",
-    ];
-    fn trim_punct(s: &str) -> &str {
+    const UNITS: &str = "day days month months year years week weeks usd";
+    fn trim(s: &str) -> &str {
         s.trim_matches([',', '.', ';', ':', '(', ')'])
     }
     let (mut terms, mut seen) = (Vec::new(), BTreeSet::new());
     let words: Vec<&str> = text.split_whitespace().collect();
     for (idx, w) in words.iter().enumerate() {
-        let cleaned = trim_punct(w);
+        let cleaned = trim(w);
         if (cleaned.starts_with('$') || cleaned.ends_with('%'))
             && cleaned.chars().any(|c| c.is_ascii_digit())
             && seen.insert(cleaned.to_ascii_lowercase())
@@ -1784,8 +1767,8 @@ fn extract_key_terms_from_passage(text: &str) -> Vec<String> {
             && cleaned.chars().all(|c| c.is_ascii_digit())
             && let Some(next) = words.get(idx + 1)
         {
-            let unit = trim_punct(next).to_ascii_lowercase();
-            if UNITS.contains(&unit.as_str()) {
+            let unit = trim(next).to_ascii_lowercase();
+            if UNITS.split_ascii_whitespace().any(|u| u == unit) {
                 let phrase = format!("{cleaned} {unit}");
                 if seen.insert(phrase.clone()) {
                     terms.push(phrase);
@@ -1820,26 +1803,23 @@ pub fn build_recipe_comparison(run: &RecipeRunResult) -> RecipeComparisonReport 
             }
         })
         .collect();
-    let missing_clause_docs: Vec<String> = run
-        .sources
-        .iter()
-        .filter(|s| s.hits.is_empty())
-        .map(|s| s.relative_path.clone())
-        .collect();
-    let grounded_findings: Vec<RecipeComparisonEntry> = run
-        .sources
-        .iter()
-        .flat_map(|s| &s.hits)
-        .enumerate()
-        .map(|(i, hit)| RecipeComparisonEntry {
-            citation_index: i + 1,
-            relative_path: hit.relative_path.clone(),
-            citation: hit.citation.clone(),
-            passage: hit.passage.clone(),
-            matched_phrases: hit.matched_phrases.clone(),
-            extracted_terms: extract_key_terms_from_passage(&hit.passage),
-        })
-        .collect();
+    let mut missing_clause_docs = Vec::new();
+    let mut grounded_findings = Vec::new();
+    for src in &run.sources {
+        if src.hits.is_empty() {
+            missing_clause_docs.push(src.relative_path.clone());
+        }
+        for hit in &src.hits {
+            grounded_findings.push(RecipeComparisonEntry {
+                citation_index: grounded_findings.len() + 1,
+                relative_path: hit.relative_path.clone(),
+                citation: hit.citation.clone(),
+                passage: hit.passage.clone(),
+                matched_phrases: hit.matched_phrases.clone(),
+                extracted_terms: extract_key_terms_from_passage(&hit.passage),
+            });
+        }
+    }
     let summary = if run.sources.is_empty() {
         format!(
             "No supported documents were indexed in '{}'.",
@@ -1894,9 +1874,9 @@ pub fn format_recipe_report_markdown(
         let _ = write!(out, "## Cross-Document Comparison\n\n{}\n\n", cmp.summary);
         if !cmp.missing_clause_docs.is_empty() {
             out.push_str("### Documents Missing Matching Clauses\n");
-            for doc in &cmp.missing_clause_docs {
-                let _ = writeln!(out, "- `{doc}`");
-            }
+            cmp.missing_clause_docs
+                .iter()
+                .for_each(|d| _ = writeln!(out, "- `{d}`"));
             out.push('\n');
         }
         if !cmp.grounded_findings.is_empty() {
@@ -1928,16 +1908,16 @@ pub fn format_recipe_report_markdown(
                 "No readable passages. Review the original."
             };
             let _ = write!(out, "_{note}_\n\n");
-        } else {
-            for hit in &src.hits {
-                let _ = write!(
-                    out,
-                    "**{}** (matched: {})\n\n> {}\n\n",
-                    hit.citation,
-                    hit.matched_phrases.join(", "),
-                    hit.passage.replace('\n', "\n> ")
-                );
-            }
+            continue;
+        }
+        for hit in &src.hits {
+            let _ = write!(
+                out,
+                "**{}** (matched: {})\n\n> {}\n\n",
+                hit.citation,
+                hit.matched_phrases.join(", "),
+                hit.passage.replace('\n', "\n> ")
+            );
         }
     }
     out
@@ -1952,60 +1932,47 @@ pub fn format_recipe_report_json(
         "run": run,
         "comparison": comparison,
     });
-    serde_json::to_string_pretty(&payload)
-        .map_err(|e| format!("Could not serialize recipe report JSON: {e}"))
+    serde_json::to_string_pretty(&payload).ctx("Could not serialize recipe report JSON")
 }
 
 pub fn export_recipe_report_atomic(path: &Path, bytes: &[u8]) -> Result<u64, String> {
-    reject_symlink_path(path).map_err(|e| format!("Refusing unsafe export path: {e}"))?;
-    write_owner_only_atomically(path, bytes)
-        .map_err(|e| format!("Could not write recipe report: {e}"))?;
+    reject_symlink_path(path).ctx("Refusing unsafe export path")?;
+    write_owner_only_atomically(path, bytes).ctx("Could not write recipe report")?;
     Ok(bytes.len() as u64)
 }
 
-const RECIPE_DOMAIN_RULES: &[(&[&str], &[&str])] = &[
+const RECIPE_DOMAIN_RULES: &[(&str, &str)] = &[
     (
-        &["renew", "evergreen", "roll over", "auto-renew"],
-        &[
-            "renew",
-            "auto-renew",
-            "notice of nonrenewal",
-            "roll over",
-            "extends automatically",
-        ],
+        "renew|evergreen|roll over|auto-renew",
+        "renew|auto-renew|notice of nonrenewal|roll over|extends automatically",
     ),
     (
-        &["notice", "cancel", "deadline", "window"],
-        &["written notice", "notice of cancellation", "days prior"],
+        "notice|cancel|deadline|window",
+        "written notice|notice of cancellation|days prior",
     ),
     (
-        &["rent", "fee", "late fee", "price", "increase"],
-        &["monthly rent", "late fee", "price increase", "fee"],
+        "rent|fee|late fee|price|increase",
+        "monthly rent|late fee|price increase|fee",
     ),
     (
-        &["deductible", "premium", "coverage", "policy"],
-        &["deductible", "premium", "coverage limit"],
+        "deductible|premium|coverage|policy",
+        "deductible|premium|coverage limit",
     ),
     (
-        &["terminat", "penalty", "early termination"],
-        &["early termination", "termination fee", "terminate"],
+        "terminat|penalty|early termination",
+        "early termination|termination fee|terminate",
     ),
     (
-        &["indemnif", "liability", "cap", "damages"],
-        &[
-            "indemnify",
-            "indemnification",
-            "limitation of liability",
-            "liability cap",
-        ],
+        "indemnif|liability|cap|damages",
+        "indemnify|indemnification|limitation of liability|liability cap",
     ),
     (
-        &["confidential", "nda", "non-disclosure", "secret"],
-        &["confidential", "non-disclosure", "proprietary information"],
+        "confidential|nda|non-disclosure|secret",
+        "confidential|non-disclosure|proprietary information",
     ),
     (
-        &["arbitrat", "governing law", "jurisdiction", "venue"],
-        &["arbitration", "governing law", "jurisdiction"],
+        "arbitrat|governing law|jurisdiction|venue",
+        "arbitration|governing law|jurisdiction",
     ),
 ];
 
@@ -2022,8 +1989,10 @@ pub fn draft_recipe_locally_from_brief(brief: &str) -> Result<DocumentRecipe, St
     let lower = fold_match_text(trimmed);
     let mut phrases = Vec::new();
     for &(triggers, candidates) in RECIPE_DOMAIN_RULES {
-        if triggers.iter().any(|t| lower.contains(t)) {
-            candidates.iter().for_each(|c| push_unique(&mut phrases, c));
+        if triggers.split('|').any(|t| lower.contains(t)) {
+            candidates
+                .split('|')
+                .for_each(|c| push_unique(&mut phrases, c));
         }
     }
     if phrases.is_empty() {
@@ -2090,19 +2059,22 @@ pub fn prepare_cloud_recipe_brief_preview(
     }
     let kinds: Vec<_> = PrivacyShield::detect_secrets(trimmed)
         .into_iter()
-        .map(|hit| hit.kind)
+        .map(|h| h.kind)
         .collect();
     if !kinds.is_empty() {
         return Err(PrivacyShield::secret_blocked_message(&kinds));
     }
     let (scrubbed_brief, secrets_scrubbed) = PrivacyShield::scrub_secrets(trimmed);
     let request_prompt = DocumentRecipe::drafting_prompt(&scrubbed_brief);
-    let wire_payload = serde_json::json!({
-        "route": "near",
-        "messages": [{ "role": "user", "content": request_prompt }],
-        "stream": false,
-        "attachments": [],
-    });
+    let wire_preview_json = format!(
+        "{:#}",
+        serde_json::json!({
+            "route": "near",
+            "messages": [{ "role": "user", "content": request_prompt }],
+            "stream": false,
+            "attachments": [],
+        })
+    );
     Ok(CloudRecipeBriefPreview {
         source_brief: trimmed.to_owned(),
         destination: "NEAR Cloud (reviewed brief only — zero Library files attached)".into(),
@@ -2110,7 +2082,7 @@ pub fn prepare_cloud_recipe_brief_preview(
         scrubbed_brief,
         secrets_scrubbed,
         request_prompt,
-        wire_preview_json: format!("{wire_payload:#}"),
+        wire_preview_json,
         zero_library_attached: true,
     })
 }
@@ -2158,6 +2130,14 @@ impl DesktopService {
         snapshot_from_kv_state(st, in_flight)
     }
 
+    fn open_ephemeral_kv_if_dir(kv_dir: &Path) -> Result<Option<Arc<EncryptedKvCache>>, String> {
+        if fs::symlink_metadata(kv_dir).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir()) {
+            open_kv_cache(kv_dir, KvCacheKeyMode::Ephemeral).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn kv_cache_set_sealed_persist(
         &self,
         persist: bool,
@@ -2169,10 +2149,8 @@ impl DesktopService {
         let data_dir = self.data_dir();
         let kv_dir = EncryptedKvCache::default_dir(&data_dir);
         let mode_path = data_dir.join(KV_MODE_FILE);
-        reject_symlink_path(&mode_path)
-            .map_err(|e| format!("Refusing unsafe KV cache mode path: {e}"))?;
-        reject_symlink_path(&kv_dir)
-            .map_err(|e| format!("Refusing unsafe KV cache directory: {e}"))?;
+        reject_symlink_path(&mode_path).ctx("Refusing unsafe KV cache mode path")?;
+        reject_symlink_path(&kv_dir).ctx("Refusing unsafe KV cache directory")?;
 
         let mode = if persist {
             KvCacheMode::Sealed
@@ -2180,7 +2158,7 @@ impl DesktopService {
             KvCacheMode::Ephemeral
         };
         write_owner_only_atomically(&mode_path, mode.as_str().as_bytes())
-            .map_err(|e| format!("Could not save KV cache preference: {e}"))?;
+            .ctx("Could not save KV cache preference")?;
 
         let (next_cache, error) = if persist {
             let previous = {
@@ -2193,19 +2171,20 @@ impl DesktopService {
             };
             let opened = (|| -> Result<Arc<EncryptedKvCache>, String> {
                 let key = load_or_create_sealed_kv_key(&data_dir)?;
-                if let Some(prev) = previous {
-                    let report = prev.shred_all_detailed();
-                    if report.failed > 0 {
-                        return Err(report.first_error.unwrap_or_else(|| {
-                            format!(
-                                "Could not clear {} ephemeral KV cache blob(s) before sealing.",
-                                report.failed
-                            )
-                        }));
-                    }
+                if let Some(r) = previous
+                    .as_ref()
+                    .map(|p| p.shred_all_detailed())
+                    .filter(|r| r.failed > 0)
+                {
+                    return Err(r.first_error.unwrap_or_else(|| {
+                        format!(
+                            "Could not clear {} ephemeral KV cache blob(s) before sealing.",
+                            r.failed
+                        )
+                    }));
                 }
                 open_kv_cache(&kv_dir, KvCacheKeyMode::Sealed(key))
-                    .map_err(|e| format!("Could not open sealed KV cache: {e}"))
+                    .ctx("Could not open sealed KV cache")
             })()
             .inspect_err(|err| {
                 let mut st = lock_slot(&slot.kv);
@@ -2217,23 +2196,19 @@ impl DesktopService {
             let mut cache = lock_slot(&slot.kv).cache.clone();
             let mut error = remove_sealed_kv_key(&data_dir).err();
             let cached = cache.is_some();
-            if !cached && kv_dir.is_dir() {
-                match open_kv_cache(&kv_dir, KvCacheKeyMode::Ephemeral) {
-                    Ok(opened) => cache = Some(opened),
-                    Err(err) => {
-                        error.get_or_insert(err);
-                    }
+            if !cached {
+                match Self::open_ephemeral_kv_if_dir(&kv_dir) {
+                    Ok(opened) => cache = opened,
+                    Err(err) => _ = error.get_or_insert(err),
                 }
             }
-            if let Some(c) = &cache {
-                let report = c.shred_all_detailed();
-                if report.failed > 0 && error.is_none() {
-                    error = report.first_error.or_else(|| {
-                        cached.then(|| {
-                            format!("{} KV cache file(s) could not be removed.", report.failed)
-                        })
-                    });
-                }
+            if let Some(r) = cache.as_ref().map(|c| c.shred_all_detailed())
+                && r.failed > 0
+                && error.is_none()
+            {
+                error = r.first_error.or_else(|| {
+                    cached.then(|| format!("{} KV cache file(s) could not be removed.", r.failed))
+                });
             }
             (cache, error)
         };
@@ -2248,10 +2223,7 @@ impl DesktopService {
             error.clone(),
             slot.shred_in_flight.load(Ordering::Acquire),
         );
-        match error {
-            Some(err) => Err(err),
-            None => Ok(snap),
-        }
+        error.map_or(Ok(snap), Err)
     }
 
     pub fn kv_cache_shred_all(&self) -> Result<KvCacheShredOutcome, String> {
@@ -2275,17 +2247,15 @@ impl DesktopService {
         let handle = if dir_error.is_some() {
             None
         } else {
-            let mut st = lock_slot(&slot.kv);
-            if st.cache.is_none()
-                && fs::symlink_metadata(&kv_dir)
-                    .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
-            {
-                st.cache = Some(
-                    open_kv_cache(&kv_dir, KvCacheKeyMode::Ephemeral)
-                        .map_err(|e| format!("Could not open KV cache directory for shred: {e}"))?,
-                );
+            let existing = lock_slot(&slot.kv).cache.clone();
+            if existing.is_some() {
+                existing
+            } else {
+                let opened = Self::open_ephemeral_kv_if_dir(&kv_dir)
+                    .ctx("Could not open KV cache directory for shred")?;
+                lock_slot(&slot.kv).cache = opened.clone();
+                opened
             }
-            st.cache.clone()
         };
         let mut report = handle.as_ref().map_or_else(
             || ShredReport {
@@ -2306,7 +2276,7 @@ impl DesktopService {
         }
         let mode_path = data_dir.join(KV_MODE_FILE);
         let mode_res = match fs::symlink_metadata(&mode_path) {
-            Ok(meta) if meta.file_type().is_symlink() => {
+            Ok(m) if m.file_type().is_symlink() => {
                 Err(std::io::Error::other("refusing symlinked preference file."))
             }
             Ok(_) => reject_symlink_path(&mode_path)
@@ -2318,17 +2288,15 @@ impl DesktopService {
             record_failure(format!("kv-cache-mode.txt: {err}"));
         }
         shred_kv_staging_dir(&data_dir);
-        let snapshot = {
-            let mut st = lock_slot(&slot.kv);
-            st.active_llama_slot = None;
-            Self::commit_kv_state(
-                &mut st,
-                read_requested_kv_sealed_readonly(&data_dir),
-                KvCacheMode::Ephemeral,
-                report.first_error.clone(),
-                false,
-            )
-        };
+        let mut st = lock_slot(&slot.kv);
+        st.active_llama_slot = None;
+        let snapshot = Self::commit_kv_state(
+            &mut st,
+            read_requested_kv_sealed_readonly(&data_dir),
+            KvCacheMode::Ephemeral,
+            report.first_error.clone(),
+            false,
+        );
         Ok(KvCacheShredOutcome { report, snapshot })
     }
 
@@ -2336,11 +2304,7 @@ impl DesktopService {
     /// and not in paranoid/fixture mode.
     pub(crate) fn kv_slot_staging_dir_if_allowed(&self) -> Option<PathBuf> {
         let g = lock_slot(&self.inner);
-        if g.meta.locked || g.fixture_mode || g.workspace_agent.paranoid_mode {
-            return None;
-        }
-        drop(g);
-        Some(kv_slot_staging_dir(&self.data_dir()))
+        kv_slot_allowed_in(&g).then(|| kv_slot_staging_dir(&service_data_dir(&g)))
     }
 
     /// Shreds any transient plaintext KV slot staging files and forgets the active slot marker.
@@ -2348,6 +2312,23 @@ impl DesktopService {
         let slot = kv_slot_for_service(self);
         lock_slot(&slot.kv).active_llama_slot = None;
         shred_kv_staging_dir(&self.data_dir());
+    }
+
+    fn llama_slot_op(
+        &self,
+        target: &LlamaSlotTarget<'_>,
+        op: SlotOp,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<bool, String> {
+        let slot = kv_slot_for_service(self);
+        run_llama_slot_op(
+            &Arc::downgrade(&self.inner),
+            &slot,
+            &self.data_dir(),
+            target,
+            op,
+            cancel,
+        )
     }
 
     /// Saves `llama-server` slot 0 via loopback staging directly into `EncryptedKvCache`,
@@ -2360,21 +2341,13 @@ impl DesktopService {
         model_id: &str,
         cancel: Option<&AtomicBool>,
     ) -> Result<bool, String> {
-        let slot = kv_slot_for_service(self);
         let target = LlamaSlotTarget {
             base_url,
             staging_dir,
             thread_id,
             model_id,
         };
-        save_llama_slot_inner(
-            &Arc::downgrade(&self.inner),
-            &slot,
-            &self.data_dir(),
-            &target,
-            cancel,
-            SlotLockMode::Blocking,
-        )
+        self.llama_slot_op(&target, SlotOp::SaveBlocking, cancel)
     }
 
     /// Decrypts a cached `(thread_id, model_id)` slot from `EncryptedKvCache`, restores it into
@@ -2387,20 +2360,43 @@ impl DesktopService {
         model_id: &str,
         cancel: Option<&AtomicBool>,
     ) -> Result<bool, String> {
-        let slot = kv_slot_for_service(self);
         let target = LlamaSlotTarget {
             base_url,
             staging_dir,
             thread_id,
             model_id,
         };
-        restore_llama_slot_inner(
-            &Arc::downgrade(&self.inner),
-            &slot,
-            &self.data_dir(),
-            &target,
-            cancel,
-        )
+        self.llama_slot_op(&target, SlotOp::Restore, cancel)
+    }
+
+    fn spawn_managed_llama_slot_op(
+        &self,
+        slot: Arc<ServiceKvSlot>,
+        active: ActiveLlamaSlot,
+        staging_dir: PathBuf,
+        op: SlotOp,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Option<tokio::task::JoinHandle<bool>> {
+        let inner_weak = Arc::downgrade(&self.inner);
+        check_kv_slot_allowed_weak(&inner_weak, None).ok()?;
+        let data_dir = self.data_dir();
+        Some(self.runtime_bridge().handle().spawn_blocking(move || {
+            let target = LlamaSlotTarget {
+                base_url: &active.base_url,
+                staging_dir: &staging_dir,
+                thread_id: &active.thread_id,
+                model_id: &active.model_id,
+            };
+            run_llama_slot_op(
+                &inner_weak,
+                &slot,
+                &data_dir,
+                &target,
+                op,
+                cancel.as_deref(),
+            )
+            .unwrap_or(false)
+        }))
     }
 
     /// Best-effort async restore before local `llama-server` inference when returning to a cached
@@ -2412,40 +2408,24 @@ impl DesktopService {
         thread_id: &str,
         cancel: &Arc<AtomicBool>,
     ) {
-        let status = runtime.status();
-        if !status.running || status.base_url.as_deref() != Some(resolved_url) {
-            return;
-        }
-        let (Some(model_id), Some(staging_dir)) = (status.model_id, runtime.slot_save_path())
-        else {
+        let Some((model_id, staging_dir)) = managed_llama_slot_target(runtime, resolved_url) else {
             return;
         };
-        let inner_weak = Arc::downgrade(&self.inner);
-        if check_kv_slot_allowed_weak(&inner_weak, None).is_err() {
-            return;
-        }
         let slot = kv_slot_for_service(self);
         if is_active_llama_slot(&slot, resolved_url, thread_id, &model_id) {
             return;
         }
-        let data_dir = self.data_dir();
-        let url = resolved_url.to_owned();
-        let tid = thread_id.to_owned();
-        let cancel_bg = Arc::clone(cancel);
-        let slot_bg = Arc::clone(&slot);
-        let restored = tokio::task::spawn_blocking(move || {
-            let target = LlamaSlotTarget {
-                base_url: &url,
-                staging_dir: &staging_dir,
-                thread_id: &tid,
-                model_id: &model_id,
-            };
-            restore_llama_slot_inner(&inner_weak, &slot_bg, &data_dir, &target, Some(&cancel_bg))
-                .unwrap_or(false)
-        })
-        .await
-        .unwrap_or(false);
-        if !restored {
+        let active = ActiveLlamaSlot::from_parts(resolved_url, thread_id, &model_id);
+        let Some(handle) = self.spawn_managed_llama_slot_op(
+            Arc::clone(&slot),
+            active,
+            staging_dir,
+            SlotOp::Restore,
+            Some(Arc::clone(cancel)),
+        ) else {
+            return;
+        };
+        if !handle.await.unwrap_or(false) {
             let mut st = lock_slot(&slot.kv);
             if st
                 .active_llama_slot
@@ -2466,46 +2446,16 @@ impl DesktopService {
         context_chars: usize,
         message_count: usize,
     ) {
-        let status = runtime.status();
-        if !status.running || status.base_url.as_deref() != Some(resolved_url) {
-            return;
-        }
-        let (Some(model_id), Some(staging_dir)) = (status.model_id, runtime.slot_save_path())
-        else {
+        let Some((model_id, staging_dir)) = managed_llama_slot_target(runtime, resolved_url) else {
             return;
         };
         let slot = kv_slot_for_service(self);
-        lock_slot(&slot.kv).active_llama_slot = Some(ActiveLlamaSlot {
-            base_url: resolved_url.to_owned(),
-            thread_id: thread_id.to_owned(),
-            model_id: model_id.clone(),
-        });
+        set_active_llama_slot(&slot, resolved_url, thread_id, &model_id);
         if context_chars < KV_SLOT_MIN_SAVE_CHARS && message_count < 3 {
             return;
         }
-        let inner_weak = Arc::downgrade(&self.inner);
-        if check_kv_slot_allowed_weak(&inner_weak, None).is_err() {
-            return;
-        }
-        let data_dir = self.data_dir();
-        let url = resolved_url.to_owned();
-        let tid = thread_id.to_owned();
-        drop(self.runtime_bridge().handle().spawn_blocking(move || {
-            let target = LlamaSlotTarget {
-                base_url: &url,
-                staging_dir: &staging_dir,
-                thread_id: &tid,
-                model_id: &model_id,
-            };
-            let _ = save_llama_slot_inner(
-                &inner_weak,
-                &slot,
-                &data_dir,
-                &target,
-                None,
-                SlotLockMode::TryNonBlocking,
-            );
-        }));
+        let active = ActiveLlamaSlot::from_parts(resolved_url, thread_id, &model_id);
+        let _ = self.spawn_managed_llama_slot_op(slot, active, staging_dir, SlotOp::SaveTry, None);
     }
 
     /// Best-effort KV slot save for the active thread before tearing down `llama-server` on model switch.
@@ -2533,46 +2483,29 @@ impl DesktopService {
             matched
         };
         let Some(prev) = prev else { return };
-        let inner_weak = Arc::downgrade(&self.inner);
-        if check_kv_slot_allowed_weak(&inner_weak, None).is_err() {
-            return;
+        if let Some(handle) = self.spawn_managed_llama_slot_op(
+            Arc::clone(&slot),
+            prev,
+            staging_dir,
+            SlotOp::SaveTry,
+            Some(Arc::clone(cancel)),
+        ) {
+            let _ = handle.await;
+            lock_slot(&slot.kv).active_llama_slot = None;
         }
-        let data_dir = self.data_dir();
-        let cancel_bg = Arc::clone(cancel);
-        let slot_bg = Arc::clone(&slot);
-        let _ = tokio::task::spawn_blocking(move || {
-            let target = LlamaSlotTarget {
-                base_url: &prev.base_url,
-                staging_dir: &staging_dir,
-                thread_id: &prev.thread_id,
-                model_id: &prev.model_id,
-            };
-            let _ = save_llama_slot_inner(
-                &inner_weak,
-                &slot_bg,
-                &data_dir,
-                &target,
-                Some(&cancel_bg),
-                SlotLockMode::TryNonBlocking,
-            );
-            lock_slot(&slot_bg.kv).active_llama_slot = None;
-        })
-        .await;
     }
 
     // --- Local Inference Policy ---
 
     pub fn local_inference_policy(&self) -> LocalInferencePolicy {
         let slot = kv_slot_for_service(self);
-        let mut cached = lock_slot(&slot.inference_policy);
-        if let Some(policy) = cached.as_ref() {
-            return policy.clone();
+        if let Some(policy) = *lock_slot(&slot.inference_policy) {
+            return policy;
         }
         let Ok(policy) = inference_policy_store(&self.data_dir()).load_read_only() else {
             return LocalInferencePolicy::default();
         };
-        *cached = Some(policy.clone());
-        policy
+        *lock_slot(&slot.inference_policy).get_or_insert(policy)
     }
 
     pub fn update_local_inference_policy(
@@ -2586,13 +2519,13 @@ impl DesktopService {
         let store = inference_policy_store(&self.data_dir());
         let mut next = store
             .load_read_only()
-            .map_err(|e| format!("Could not read local inference settings: {e}"))?;
+            .ctx("Could not read local inference settings")?;
         mutate(&mut next);
         self.require_unlocked_same_gen(expected_gen)?;
         store
             .save_atomic(&next)
-            .map_err(|e| format!("Could not save local inference policy: {e}"))?;
-        *lock_slot(&slot.inference_policy) = Some(next.clone());
+            .ctx("Could not save local inference policy")?;
+        *lock_slot(&slot.inference_policy) = Some(next);
         Ok(next)
     }
 
@@ -2632,9 +2565,7 @@ impl DesktopService {
         path: &Path,
         is_mlx: bool,
     ) -> Result<ModelArtifact, String> {
-        let ram = detect_system_memory_gib()
-            .unwrap_or(16)
-            .saturating_mul(1_073_741_824);
+        let ram = host_ram_gib().saturating_mul(1_073_741_824);
         let free = available_volume_bytes(&self.data_dir());
         if is_mlx {
             inspect_local_mlx_dir(path, is_apple_silicon_host(), ram, free)
@@ -2649,7 +2580,7 @@ impl DesktopService {
     ) -> Result<(BTreeMap<String, CommittedInstallRecord>, bool), String> {
         let journal =
             cloak_model_share::ModelDistributionCoordinator::read_journal(&self.data_dir())
-                .map_err(|e| format!("Could not read installed Swarm models: {e}"))?;
+                .ctx("Could not read installed Swarm models")?;
         let worker = cloak_model_share::worker_ipc::resolve_share_worker_binary(
             std::env::current_exe().ok().as_deref(),
         );
@@ -2733,20 +2664,12 @@ impl DesktopService {
         pin_source: &str,
         expected_service_gen: Option<u64>,
     ) -> Result<(PersistedImportedModel, PathBuf), String> {
-        let check_gen = |meta: &crate::ledger::ServiceMeta, expected| -> Result<(), String> {
-            if meta.locked {
-                Err("Unlock Cloak before importing a local model.".into())
-            } else if meta.service_generation != expected {
-                Err("Session changed before local model import completed.".into())
-            } else {
-                Ok(())
+        let pinned_gen = match expected_service_gen {
+            Some(exp) => {
+                self.require_unlocked_same_gen(exp)?;
+                exp
             }
-        };
-        let pinned_gen = {
-            let g = lock_slot(&self.inner);
-            let generation = expected_service_gen.unwrap_or(g.meta.service_generation);
-            check_gen(&g.meta, generation)?;
-            generation
+            None => self.unlocked_generation_for("importing a local model")?,
         };
         let (canon, insp) = validate_local_model_path(raw_path)?;
         let inspected_artifact = if explicit_artifact.is_some() {
@@ -2763,42 +2686,41 @@ impl DesktopService {
 
         let slot = kv_slot_for_service(self);
         let _import_guard = lock_slot(&slot.import_lock);
-        let (data_dir, ro_dir) = {
+        let (data_dir, ro_dir, mut known) = {
             let g = lock_slot(&self.inner);
-            check_gen(&g.meta, pinned_gen)?;
-            let dir = g
-                .db_path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| g.workspace_agent.workspace_root.clone());
-            (dir, g.readonly_host_dir.clone())
+            if g.meta.locked || g.meta.service_generation != pinned_gen {
+                return Err("Session changed before local model import completed.".into());
+            }
+            (
+                service_data_dir(&g),
+                g.readonly_host_dir.clone(),
+                g.workspace_agent.imported_local_models.clone(),
+            )
         };
         let mut persisted = load_persisted_imported_models_checked(&data_dir)?;
-        let mut disk_known: Vec<(String, PathBuf)> = persisted
+        let ro_adopted = ro_dir
+            .as_deref()
+            .filter(|ro| *ro != data_dir.as_path())
+            .map(load_valid_adopted_local_models_readonly)
+            .unwrap_or_default();
+        for (id, path) in persisted
             .iter()
-            .filter(|i| !i.model_id.trim().is_empty())
             .map(|i| {
-                let p = fs::canonicalize(&i.path).unwrap_or_else(|_| PathBuf::from(&i.path));
-                (i.model_id.clone(), p)
+                (
+                    i.model_id.as_str(),
+                    fs::canonicalize(&i.path).unwrap_or_else(|_| PathBuf::from(&i.path)),
+                )
             })
-            .collect();
-        if let Some(ro) = ro_dir.as_deref().filter(|ro| *ro != data_dir.as_path()) {
-            disk_known.extend(
-                load_valid_adopted_local_models_readonly(ro)
-                    .into_iter()
-                    .filter(|i| !i.model_id.trim().is_empty())
-                    .map(|i| (i.model_id, i.file_path)),
-            );
+            .chain(
+                ro_adopted
+                    .iter()
+                    .map(|i| (i.model_id.as_str(), i.file_path.clone())),
+            )
+            .filter(|(id, _)| !id.trim().is_empty())
+        {
+            known.entry(id.to_owned()).or_insert(path);
         }
-        let model_id = {
-            let g = lock_slot(&self.inner);
-            check_gen(&g.meta, pinned_gen)?;
-            let mut known = g.workspace_agent.imported_local_models.clone();
-            for (id, p) in disk_known {
-                known.entry(id).or_insert(p);
-            }
-            compute_imported_model_key(&known, &canon)
-        };
+        let model_id = compute_imported_model_key(&known, &canon);
 
         let files = artifact.map_or(&[][..], |a| a.files.as_slice());
         let summed: u64 = files.iter().filter_map(|f| f.size_bytes).sum();
@@ -2807,15 +2729,19 @@ impl DesktopService {
         let entry = PersistedImportedModel {
             model_id: model_id.clone(),
             artifact_id: artifact.map(|a| a.artifact_id.clone()),
-            display_name: artifact
-                .map(|a| a.display_name.clone())
-                .unwrap_or_else(|| imported_model_labels(&model_id, &canon).1),
+            display_name: artifact.map_or_else(
+                || imported_model_labels(&model_id, &canon).1,
+                |a| a.display_name.clone(),
+            ),
             path: canon.to_string_lossy().into_owned(),
-            format: match artifact.map(|a| &a.format) {
-                Some(ArtifactFormat::Gguf) => "gguf",
-                Some(ArtifactFormat::MlxSnapshot) => "mlx",
-                None if canon.is_dir() => "mlx",
-                None => "gguf",
+            format: if matches!(
+                artifact.map(|a| &a.format),
+                Some(ArtifactFormat::MlxSnapshot)
+            ) || (artifact.is_none() && canon.is_dir())
+            {
+                "mlx"
+            } else {
+                "gguf"
             }
             .into(),
             architecture: gguf
@@ -2830,7 +2756,7 @@ impl DesktopService {
             total_bytes: if summed > 0 { summed } else { insp.total_bytes },
             sha256: files
                 .iter()
-                .find(|f| f.role == "weights" || f.role == "shard")
+                .find(|f| matches!(f.role.as_str(), "weights" | "shard"))
                 .and_then(|f| f.sha256.clone())
                 .or_else(|| files.iter().find_map(|f| f.sha256.clone())),
             compatibility: artifact
@@ -2844,7 +2770,7 @@ impl DesktopService {
                 && fs::canonicalize(&m.path).ok().as_deref() != Some(canon.as_path())
         });
         persisted.push(entry.clone());
-        check_gen(&lock_slot(&self.inner).meta, pinned_gen)?;
+        self.require_unlocked_same_gen(pinned_gen)?;
         save_persisted_imported_models(&data_dir, &persisted)?;
         {
             let mut g = lock_slot(&self.inner);
@@ -2921,22 +2847,20 @@ impl DesktopService {
     ) -> Result<bool, String> {
         let data_dir = self.data_dir();
         let existing = persisted.iter().find(|m| m.model_id == model_id);
-        let artifact_id = existing.and_then(|e| e.artifact_id.clone());
-        let removed_from_file = existing.is_some();
+        let (removed_from_file, artifact_id) = (
+            existing.is_some(),
+            existing.and_then(|e| e.artifact_id.clone()),
+        );
         if removed_from_file {
             persisted.retain(|m| m.model_id != model_id);
             save_persisted_imported_models(&data_dir, &persisted)?;
         }
         let removed_from_mem = {
             let mut g = lock_slot(&self.inner);
-            let had = g
-                .workspace_agent
-                .imported_local_models
-                .remove(model_id)
-                .is_some();
+            let wa = &mut g.workspace_agent;
+            let had = wa.imported_local_models.remove(model_id).is_some();
             if had {
-                g.workspace_agent.local_models_refresh_gen =
-                    g.workspace_agent.local_models_refresh_gen.saturating_add(1);
+                wa.local_models_refresh_gen = wa.local_models_refresh_gen.saturating_add(1);
             }
             had
         };
@@ -2946,11 +2870,7 @@ impl DesktopService {
         if let Some(id) = artifact_id {
             open_pin_store(&data_dir)?
                 .remove_artifact(&id)
-                .map_err(|err| {
-                    format!(
-                        "Removed the imported model, but could not remove its pinned metadata: {err}"
-                    )
-                })?;
+                .ctx("Removed the imported model, but could not remove its pinned metadata")?;
         }
         Ok(removed_from_file || removed_from_mem)
     }
@@ -3006,20 +2926,22 @@ impl DesktopService {
             .as_ref()
             .is_none_or(|s| s.broker.base_dir != data_dir.join("op-broker"))
         {
-            let svc_weak = Arc::downgrade(&self.inner);
-            let auth = Arc::clone(&self.owner_presence_auth);
-            let principal = self.owner_principal_id;
-            let device_id = self.device_id.clone();
-            let approver: ApproverFn = Arc::new(move |reason, _| {
-                verify_broker_owner_presence(&svc_weak, &auth, principal, &device_id, reason)
-            });
-            let state_notify = Arc::clone(&slot.broker_watchdog_notify);
-            let on_state_change: StateChangeFn = Arc::new(move || state_notify.notify_one());
+            let (svc_weak, auth, principal, device_id, state_notify) = (
+                Arc::downgrade(&self.inner),
+                Arc::clone(&self.owner_presence_auth),
+                self.owner_principal_id,
+                self.device_id.clone(),
+                Arc::clone(&slot.broker_watchdog_notify),
+            );
             *guard = Some(SecretsBrokerSlot {
                 broker: Arc::new(broker_for_data_dir(
                     &data_dir,
-                    approver,
-                    Some(on_state_change),
+                    Arc::new(move |reason, _| {
+                        verify_broker_owner_presence(
+                            &svc_weak, &auth, principal, &device_id, reason,
+                        )
+                    }),
+                    Some(Arc::new(move || state_notify.notify_one())),
                 )),
                 tunnel: Arc::new(BrokerTunnelHandle::new(&data_dir)),
                 last_error: None,
@@ -3058,12 +2980,10 @@ impl DesktopService {
     }
 
     fn start_broker_sockets(live: &mut SecretsBrokerSlot, host_label: &str) -> Result<(), String> {
-        if let Err(err) = live.broker.start(host_label) {
-            live.last_error = Some(err.clone());
-            return Err(format!(
-                "Could not bind Secrets & SSH Broker sockets: {err}"
-            ));
-        }
+        live.broker
+            .start(host_label)
+            .inspect_err(|err| live.last_error = Some(err.clone()))
+            .ctx("Could not bind Secrets & SSH Broker sockets")?;
         secrets_broker_ops::link_local_compat(&user_home_dir(), &live.broker);
         Ok(())
     }
@@ -3110,16 +3030,23 @@ impl DesktopService {
         })
     }
 
-    pub fn secrets_broker_stop(&self) -> SecretsBrokerRuntimeSnapshot {
-        let snap = self.broker_snapshot_after(|live| {
-            live.tunnel.stop();
-            live.broker.stop();
-            live.last_error = None;
-        });
+    fn stop_broker_and_notify(
+        &self,
+        action: impl FnOnce(&mut SecretsBrokerSlot),
+    ) -> SecretsBrokerRuntimeSnapshot {
+        let snap = self.broker_snapshot_after(action);
         kv_slot_for_service(self)
             .broker_watchdog_notify
             .notify_one();
         snap
+    }
+
+    pub fn secrets_broker_stop(&self) -> SecretsBrokerRuntimeSnapshot {
+        self.stop_broker_and_notify(|live| {
+            live.tunnel.stop();
+            live.broker.stop();
+            live.last_error = None;
+        })
     }
 
     pub fn secrets_broker_revoke_all(&self) -> SecretsBrokerRuntimeSnapshot {
@@ -3127,18 +3054,25 @@ impl DesktopService {
     }
 
     pub fn secrets_broker_revoke_approval(&self, id: &str) -> SecretsBrokerRuntimeSnapshot {
-        let trimmed = id.trim().to_owned();
         self.broker_snapshot_after(|live| {
-            let _ = live.broker.revoke_approval(&trimmed);
+            let _ = live.broker.revoke_approval(id.trim());
         })
+    }
+
+    fn update_broker_unlocked(
+        &self,
+        action_label: &str,
+        action: impl FnOnce(&mut SecretsBrokerSlot) -> Result<(), String>,
+    ) -> Result<SecretsBrokerRuntimeSnapshot, String> {
+        let expected_gen = self.unlocked_generation_for(action_label)?;
+        self.update_broker(expected_gen, action)
     }
 
     pub fn secrets_broker_save_policy(
         &self,
         update: SecretsBrokerPolicyUpdate,
     ) -> Result<SecretsBrokerRuntimeSnapshot, String> {
-        let expected_gen = self.unlocked_generation_for("saving Secrets & SSH Broker policy")?;
-        self.update_broker(expected_gen, |live| {
+        self.update_broker_unlocked("saving Secrets & SSH Broker policy", |live| {
             let (existing, _) = broker_policy(&live.broker);
             let mut policy = if existing.error.is_some() {
                 SecretsBrokerPolicy::starter("local-desktop")
@@ -3167,8 +3101,7 @@ impl DesktopService {
         &self,
         enabled: bool,
     ) -> Result<SecretsBrokerRuntimeSnapshot, String> {
-        let expected_gen = self.unlocked_generation_for("updating Secrets & SSH Broker policy")?;
-        self.update_broker(expected_gen, |live| {
+        self.update_broker_unlocked("updating Secrets & SSH Broker policy", |live| {
             let (mut policy, _) = broker_policy(&live.broker);
             if let Some(err) = policy.error.as_ref() {
                 return Err(format!("Cannot update malformed policy.json: {err}"));
@@ -3187,9 +3120,8 @@ impl DesktopService {
     pub fn secrets_broker_install_local_cli(
         &self,
     ) -> Result<(SecretsBrokerRuntimeSnapshot, String), String> {
-        let expected_gen = self.unlocked_generation_for("installing local broker CLI scripts")?;
         let mut msg = String::new();
-        let snap = self.update_broker(expected_gen, |live| {
+        let snap = self.update_broker_unlocked("installing local broker CLI scripts", |live| {
             msg = secrets_broker_ops::install_local_cli(&user_home_dir(), &live.broker)?;
             Ok(())
         })?;
@@ -3231,17 +3163,12 @@ impl DesktopService {
             if !live.broker.is_running() {
                 Self::start_broker_sockets(live, &host)?;
             }
+            let pstr = |p: PathBuf| p.to_string_lossy().into_owned();
             live.tunnel.start(
                 &handle,
                 host.clone(),
-                live.broker
-                    .secrets_socket_path()
-                    .to_string_lossy()
-                    .into_owned(),
-                live.broker
-                    .agent_socket_path()
-                    .to_string_lossy()
-                    .into_owned(),
+                pstr(live.broker.secrets_socket_path()),
+                pstr(live.broker.agent_socket_path()),
                 live.broker.upstream_agent_path.clone(),
             );
             self.finish_broker_start(
@@ -3255,13 +3182,9 @@ impl DesktopService {
     }
 
     pub fn secrets_broker_stop_tunnel(&self) -> SecretsBrokerRuntimeSnapshot {
-        let snap = self.broker_snapshot_after(|live| {
+        self.stop_broker_and_notify(|live| {
             live.tunnel.stop();
-        });
-        kv_slot_for_service(self)
-            .broker_watchdog_notify
-            .notify_one();
-        snap
+        })
     }
 
     pub fn secrets_broker_add_known_host(
@@ -3302,7 +3225,7 @@ impl DesktopService {
         let snap = self.update_broker(expected_gen, |live| {
             live.broker
                 .add_known_host_line(&alias, &line, replace)
-                .map_err(|e| format!("Could not update known_hosts: {e}"))
+                .ctx("Could not update known_hosts")
         })?;
         Ok((
             snap,
@@ -3314,15 +3237,14 @@ impl DesktopService {
         &self,
         alias: &str,
     ) -> Result<SecretsBrokerRuntimeSnapshot, String> {
-        let expected_gen = self.unlocked_generation_for("removing a pinned SSH host")?;
         let alias = alias.trim().to_owned();
         if alias.is_empty() {
             return Err("Missing host alias to remove.".into());
         }
-        self.update_broker(expected_gen, |live| {
+        self.update_broker_unlocked("removing a pinned SSH host", |live| {
             live.broker
                 .remove_known_host(&alias)
-                .map_err(|e| format!("Could not update known_hosts: {e}"))
+                .ctx("Could not update known_hosts")
         })
     }
 
@@ -3348,12 +3270,11 @@ impl DesktopService {
         if stop_tunnel {
             live.tunnel.stop();
         }
-        if !stop_broker {
-            return false;
+        stop_broker && {
+            let was_running = live.broker.is_running();
+            live.broker.stop();
+            was_running
         }
-        let was_running = live.broker.is_running();
-        live.broker.stop();
-        was_running
     }
 
     // --- 0.11.5 Document-Recipe Shelf (`recipes.sqlite3`) ---

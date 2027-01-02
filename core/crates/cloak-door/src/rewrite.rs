@@ -88,8 +88,13 @@ pub async fn reword(
 }
 
 fn pinned_model() -> Option<String> {
-    let pin = cloak_core::rewording_model().ok()?;
-    pin.pins_grammar(GRAMMAR_FILE, GRAMMAR).then_some(pin.name)
+    static MODEL: OnceLock<Option<String>> = OnceLock::new();
+    MODEL
+        .get_or_init(|| {
+            let pin = cloak_core::rewording_model().ok()?;
+            pin.pins_grammar(GRAMMAR_FILE, GRAMMAR).then_some(pin.name)
+        })
+        .clone()
 }
 
 fn rewrite_client() -> Result<&'static reqwest::Client, RewriteStop> {
@@ -181,21 +186,29 @@ fn quote(text: &str) -> String {
 
 fn push_quoted(out: &mut String, text: &str) {
     out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str(r#"\""#),
-            '\\' => out.push_str(r"\\"),
-            '\u{08}' => out.push_str(r"\b"),
-            '\u{0C}' => out.push_str(r"\f"),
-            '\n' => out.push_str(r"\n"),
-            '\r' => out.push_str(r"\r"),
-            '\t' => out.push_str(r"\t"),
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        let esc = match c {
+            '"' => r#"\""#,
+            '\\' => r"\\",
+            '\u{08}' => r"\b",
+            '\u{0C}' => r"\f",
+            '\n' => r"\n",
+            '\r' => r"\r",
+            '\t' => r"\t",
             '\u{00}'..='\u{1F}' | '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
+                out.push_str(&text[start..i]);
                 let _ = write!(out, r"\u{:04x}", u32::from(c));
+                start = i + c.len_utf8();
+                continue;
             }
-            _ => out.push(c),
-        }
+            _ => continue,
+        };
+        out.push_str(&text[start..i]);
+        out.push_str(esc);
+        start = i + c.len_utf8();
     }
+    out.push_str(&text[start..]);
     out.push('"');
 }
 
@@ -362,7 +375,18 @@ impl Reader<'_> {
         self.expect(b'"')?;
         let mut out = Vec::new();
         loop {
+            let start = self.at;
+            while let Some(&b) = self.bytes.get(self.at) {
+                if b < 0x20 || b == b'"' || b == b'\\' { break; }
+                self.at += 1;
+            }
             let b = *self.bytes.get(self.at)?;
+            if b == b'"' && out.is_empty() {
+                let s = std::str::from_utf8(&self.bytes[start..self.at]).ok()?.to_owned();
+                self.at += 1;
+                return Some(s);
+            }
+            out.extend_from_slice(&self.bytes[start..self.at]);
             self.at += 1;
             match b {
                 b'"' => return String::from_utf8(out).ok(),
