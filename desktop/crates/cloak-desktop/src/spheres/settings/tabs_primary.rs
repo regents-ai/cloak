@@ -728,10 +728,14 @@ impl WorkspaceWindow {
         }
     }
 
-    fn add_desktop_controls_sec(&self, p: &mut Page<PriAct>, dis: bool) {
+    fn add_desktop_controls_sec(
+        &self,
+        p: &mut Page<PriAct>,
+        door: &DoorGatewaySnapshot,
+        dis: bool,
+    ) {
         let sess = self.session.read(p.cx).clone();
         let store = self.host_readonly.read(p.cx).clone();
-        let door = self.service.door_gateway_snapshot();
         let caps = PlatformCapabilities::current();
         let port = door.bound_port.unwrap_or(door.configured_port);
         let tray_note = match native_tray_status(p.cx) {
@@ -821,7 +825,7 @@ impl WorkspaceWindow {
         );
         let door_sub = format!(
             "CloakDoor on localhost:{port} · {} · {} handled",
-            door_gateway_short_status(&door),
+            door_gateway_short_status(door),
             Format::plural(door.requests_handled as usize, "request", "requests")
         );
         p.sec("settings-extra-tools", "Desktop Controls", None);
@@ -849,10 +853,15 @@ impl WorkspaceWindow {
             .render(p.cx);
         p.at(A::Locale, loc_row);
         p.srow("Connected Apps Server", door_sub, door_bar);
-        p.door_extras(&door, dis, false);
+        p.door_extras(door, dis, false);
     }
 
-    pub(super) fn render_tab_general(&self, narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn render_tab_general(
+        &self,
+        narrow: bool,
+        door: &DoorGatewaySnapshot,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let sess = self.session.read(cx).clone();
         let break_mode = self.break_ui_mode(cx);
         let (st, prefs) = self.settings_entry(cx);
@@ -867,7 +876,6 @@ impl WorkspaceWindow {
         } else {
             sess.security_profile
         };
-        let door = self.service.door_gateway_snapshot();
         let in_break = break_mode != BM::Normal;
         let dis = sess.locked || in_break;
         let (prof_name, prof_note) = match eff {
@@ -891,7 +899,7 @@ impl WorkspaceWindow {
         );
 
         if embedded {
-            self.add_desktop_controls_sec(&mut p, dis);
+            self.add_desktop_controls_sec(&mut p, door, dis);
         }
         self.add_updater_sec(
             &mut p,
@@ -1322,7 +1330,7 @@ impl WorkspaceWindow {
             p.note("settings-voice-note", note, true);
         }
         if !embedded {
-            self.add_desktop_controls_sec(&mut p, dis);
+            self.add_desktop_controls_sec(&mut p, door, dis);
         }
         p.sec(
             "settings-group-cross-sphere-jumps",

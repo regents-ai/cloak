@@ -4,18 +4,24 @@
 //! gating for live balance/agent-controls/execution calls, and fresh OS owner presence + live
 //! `PolicyEpoch` revalidation before executing any staged Spot order / x402 payment or signing out.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
 use cloak_core::coinbase_cli::{
     CoinbaseAuthState, CoinbasePosture, CoinbaseProposalStatus, CoinbaseWorkspaceSnapshot,
     dismiss_coinbase_proposal, execute_coinbase_proposal, inspect_coinbase_workspace,
-    logout_coinbase_env, set_coinbase_active_env,
+    locate_coinbase_binary, logout_coinbase_env, set_coinbase_active_env,
 };
 use cloak_core::security_profile::SecurityProfile;
+use cloak_core::storage::file_stamp;
 
 use super::agent_home::{live_posture_from_meta, resolve_live_policy_for_mutation};
-use crate::{DesktopService, ServiceError, ledger::ServiceMeta, service::wire_to_profile};
+use crate::{
+    DesktopService, ServiceError,
+    ledger::ServiceMeta,
+    service::{BoundedPathCache, wire_to_profile},
+};
 
 use ServiceError::{ExecutionBlocked, Locked};
 
@@ -49,8 +55,60 @@ pub struct CoinbaseJobOutcome {
     pub notice: Option<String>,
 }
 
+type CoinbaseProbeStamp = (
+    Option<(PathBuf, (SystemTime, u64))>,
+    Option<(SystemTime, u64)>,
+);
+type CoinbaseSummaryEntry = (CoinbaseProbeStamp, Instant, (bool, bool, String));
+
+const SUMMARY_CACHE_TTL: Duration = Duration::from_secs(5);
+static COINBASE_SUMMARY_CACHE: BoundedPathCache<CoinbaseSummaryEntry> = BoundedPathCache::new();
+
+fn coinbase_probe_stamp(data_dir: &Path) -> CoinbaseProbeStamp {
+    (
+        locate_coinbase_binary().and_then(|p| file_stamp(&p).map(|st| (p, st))),
+        file_stamp(&data_dir.join("coinbase").join("journal.json")),
+    )
+}
+
+fn summarize_coinbase_snapshot(snap: &CoinbaseWorkspaceSnapshot) -> (bool, bool, String) {
+    let env = &snap.env_name;
+    let detail = match &snap.auth_state {
+        CoinbaseAuthState::NotInstalled => {
+            "Coinbase CLI not installed yet. Run npm install -g @coinbase/coinbase-cli.".into()
+        }
+        CoinbaseAuthState::NotSignedIn => format!(
+            "Coinbase CLI installed · run `{}` in Terminal to sign in.",
+            snap.login_command
+        ),
+        CoinbaseAuthState::DeviceLoginActive { account, .. } => match account.as_deref() {
+            Some(a) => format!("Device Login active on `{env}` ({a})."),
+            None => format!("Device Login active on `{env}`."),
+        },
+        CoinbaseAuthState::DeviceLoginInterrupted { state, .. } => {
+            format!("Device Login needs attention ({state}) on `{env}`.")
+        }
+        CoinbaseAuthState::CdpKeyActive { key_id_masked } => {
+            format!("CDP API key active on `{env}` ({key_id_masked}).")
+        }
+        CoinbaseAuthState::Error { message } => format!("Coinbase CLI status error: {message}"),
+    };
+    (
+        snap.cli_installed,
+        snap.auth_state.is_authenticated(),
+        detail,
+    )
+}
+
 /// Fast local-only status summary for the Private Funds Overview rail card (zero network).
 pub(crate) fn probe_coinbase_runtime_summary(data_dir: &Path) -> (bool, bool, String) {
+    let stamp = coinbase_probe_stamp(data_dir);
+    if let Some((cached, checked_at, summary)) = COINBASE_SUMMARY_CACHE.get(data_dir)
+        && cached == stamp
+        && checked_at.elapsed() < SUMMARY_CACHE_TTL
+    {
+        return summary;
+    }
     let posture = CoinbasePosture {
         profile: SecurityProfile::LocalOnly,
         offline_session_enforced: false,
@@ -62,38 +120,12 @@ pub(crate) fn probe_coinbase_runtime_summary(data_dir: &Path) -> (bool, bool, St
             "Could not inspect Coinbase CLI status.".into(),
         );
     };
-    let installed = snap.cli_installed;
-    let authed = snap.auth_state.is_authenticated();
-    let detail = match &snap.auth_state {
-        CoinbaseAuthState::NotInstalled => {
-            "Coinbase CLI not installed yet. Run npm install -g @coinbase/coinbase-cli.".into()
-        }
-        CoinbaseAuthState::NotSignedIn => format!(
-            "Coinbase CLI installed · run `{}` in Terminal to sign in.",
-            snap.login_command
-        ),
-        CoinbaseAuthState::DeviceLoginActive { account, .. } => {
-            let who = account
-                .as_deref()
-                .map(|a| format!(" ({a})"))
-                .unwrap_or_default();
-            format!("Device Login active on `{}`{who}.", snap.env_name)
-        }
-        CoinbaseAuthState::DeviceLoginInterrupted { state, .. } => {
-            format!(
-                "Device Login needs attention ({state}) on `{}`.",
-                snap.env_name
-            )
-        }
-        CoinbaseAuthState::CdpKeyActive { key_id_masked } => {
-            format!(
-                "CDP API key active on `{}` ({key_id_masked}).",
-                snap.env_name
-            )
-        }
-        CoinbaseAuthState::Error { message } => format!("Coinbase CLI status error: {message}"),
-    };
-    (installed, authed, detail)
+    let summary = summarize_coinbase_snapshot(&snap);
+    COINBASE_SUMMARY_CACHE.insert(
+        data_dir.to_path_buf(),
+        (stamp, Instant::now(), summary.clone()),
+    );
+    summary
 }
 
 pub(super) fn check_posture(
@@ -159,10 +191,14 @@ impl DesktopService {
             expected_policy_epoch: epoch,
         };
         let dir = self.data_dir();
+        let check = |online| self.with_inner(|g| check_posture(&g.meta, Some(scope), online));
+        let audit = |kind, msg: &str| {
+            let _ = self.with_inner(|g| g.ledger.record_audit("private_funds", 0, kind, msg));
+        };
         let (notice, fetch_live) = match job {
             CoinbaseJob::Refresh { fetch_live } => (None, fetch_live),
             CoinbaseJob::SetEnv(raw_env) => {
-                self.with_inner(|g| check_posture(&g.meta, Some(scope), false))?;
+                check(false)?;
                 let saved = set_coinbase_active_env(&dir, &raw_env).map_err(ExecutionBlocked)?;
                 self.forget_prediction_connection();
                 let summary = format!("Switched Coinbase profile to {saved}.");
@@ -171,7 +207,7 @@ impl DesktopService {
             }
             CoinbaseJob::DismissProposal(id) => {
                 self.with_agent_home_gate(|d| {
-                    self.with_inner(|g| check_posture(&g.meta, Some(scope), false))?;
+                    check(false)?;
                     dismiss_coinbase_proposal(d, &id, None).map_err(ExecutionBlocked)
                 })?;
                 let summary = String::from("Declined Coinbase proposal.");
@@ -200,10 +236,7 @@ impl DesktopService {
                     .map_err(ExecutionBlocked)
                 })?;
                 let summary = format!("Executed {}", executed.review_title());
-                let _ = self.with_inner(|g| {
-                    g.ledger
-                        .record_audit("private_funds", 0, "coinbase_executed", &summary)
-                });
+                audit("coinbase_executed", &summary);
                 self.emit_agent_home_updated(generation, summary.clone());
                 (Some(summary), true)
             }
@@ -214,22 +247,13 @@ impl DesktopService {
                     "Sign out of Coinbase CLI Device Login"
                 };
                 self.coinbase_presence(scope, !forget_local, label.into())?;
-                let env_name = self.with_inner(|g| {
-                    check_posture(&g.meta, Some(scope), !forget_local)?;
-                    Ok::<_, ServiceError>(
-                        cloak_core::coinbase_cli::load_coinbase_journal_read_only(&dir)
-                            .map(|j| j.active_env)
-                            .unwrap_or_else(|_| {
-                                cloak_core::coinbase_cli::COINBASE_DEFAULT_ENV.into()
-                            }),
-                    )
-                })?;
+                check(!forget_local)?;
+                let env_name = cloak_core::coinbase_cli::load_coinbase_journal_read_only(&dir)
+                    .map(|j| j.active_env)
+                    .unwrap_or_else(|_| cloak_core::coinbase_cli::COINBASE_DEFAULT_ENV.into());
                 self.forget_prediction_connection();
                 let msg = logout_coinbase_env(&env_name, forget_local).map_err(ExecutionBlocked)?;
-                let _ = self.with_inner(|g| {
-                    g.ledger
-                        .record_audit("private_funds", 0, "coinbase_logout", &msg)
-                });
+                audit("coinbase_logout", &msg);
                 (Some(msg), false)
             }
         };
@@ -248,6 +272,11 @@ impl DesktopService {
         snapshot
             .proposals
             .sort_by_key(|p| p.status != CoinbaseProposalStatus::PendingOwnerApproval);
+        let summary = summarize_coinbase_snapshot(&snapshot);
+        COINBASE_SUMMARY_CACHE.insert(
+            dir.clone(),
+            (coinbase_probe_stamp(&dir), Instant::now(), summary),
+        );
         Ok(CoinbaseJobOutcome { snapshot, notice })
     }
 }

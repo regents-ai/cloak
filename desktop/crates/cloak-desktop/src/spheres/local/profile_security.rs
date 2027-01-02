@@ -1439,10 +1439,6 @@ impl WorkspaceWindow {
         .finish_scroll(cx)
     }
 
-    pub(crate) fn render_local_access_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_local_access_page_impl(cx)
-    }
-
     pub(crate) fn render_local_overview_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use super::registry::page_spec;
         use LocalPage as Page;

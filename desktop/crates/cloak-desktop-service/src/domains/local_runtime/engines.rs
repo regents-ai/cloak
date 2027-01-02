@@ -268,10 +268,12 @@ fn probe_single_server(
         }
         let mut health = probe.health();
         let tagged = identify_from_health(&health);
-        let status = early_health_status(resp.status, &resp.body, &health);
-        let early = matches!(status.as_deref(), Some("loading" | "warming" | "failed"));
+        health.status = early_health_status(resp.status, &resp.body, &health);
+        let early = matches!(
+            health.status.as_deref(),
+            Some("loading" | "warming" | "failed")
+        );
         return (tagged.is_some() || (hint == "mlx-serve" && early)).then(|| {
-            health.status = status;
             let k = tagged.unwrap_or(hint);
             let details = qualify_server_caveats(k, &json!({ "data": [] }), &health);
             server_snapshot(k, base, health.status, details, Vec::new())
@@ -294,9 +296,7 @@ fn probe_single_server(
         if health.version.is_none() {
             health.version = st.get("version").and_then(Value::as_str).map(str::to_owned);
         }
-        if health.body_json.is_none() {
-            health.body_json = Some(st);
-        }
+        health.body_json.get_or_insert(st);
     }
     if kind == GENERIC_SERVER
         && let Some(from_h) = identify_from_health(&health)
@@ -344,13 +344,13 @@ pub fn discover_local_servers_blocking(
             add(GENERIC_SERVER, target);
         }
     }
-    let probed = targets.len();
-    let mut results = vec![None; probed];
+    let mut results = vec![None; targets.len()];
     std::thread::scope(|s| {
         for ((hint, addr, url), slot) in targets.into_iter().zip(&mut results) {
             s.spawn(move || *slot = probe_single_server(hint, addr, url, cancel));
         }
     });
+    let probed = results.len();
     (results.into_iter().flatten().collect(), probed)
 }
 
@@ -358,9 +358,25 @@ pub fn discover_local_servers_blocking(
 // Atomic, Symlink-Checked Persistence & Child-Process Handles
 // ============================================================================
 
+pub(crate) trait ErrCtx<T> {
+    fn ctx(self, msg: impl std::fmt::Display) -> Result<T, String>;
+}
+
+impl<T, E: std::fmt::Display> ErrCtx<T> for Result<T, E> {
+    fn ctx(self, msg: impl std::fmt::Display) -> Result<T, String> {
+        self.map_err(|e| format!("{msg}: {e}"))
+    }
+}
+
 fn check_engine_path(path: &Path, label: &str) -> Result<(), String> {
     reject_symlink_path(path).map_err(|_| format!("Refused symlink {label}."))?;
     reject_windows_reparse_points(path, &format!("Refused reparse point {label}."))
+}
+
+fn regular_non_symlink(path: &Path) -> Option<fs::Metadata> {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| !m.file_type().is_symlink() && m.is_file())
 }
 
 fn read_checked_json<T: serde::de::DeserializeOwned + Default>(
@@ -370,13 +386,13 @@ fn read_checked_json<T: serde::de::DeserializeOwned + Default>(
 ) -> Result<T, String> {
     check_engine_path(path, label)?;
     read_bounded_json::<T>(path, max_bytes)
-        .map_err(|e| format!("Could not read {label} (kept intact): {e}"))
+        .ctx(format_args!("Could not read {label} (kept intact)"))
         .map(Option::unwrap_or_default)
 }
 
 fn write_checked_bytes(path: &Path, label: &str, bytes: &[u8]) -> Result<(), String> {
     check_engine_path(path, label)?;
-    write_owner_only_atomically(path, bytes).map_err(|e| format!("Could not write {label}: {e}"))
+    write_owner_only_atomically(path, bytes).ctx(format_args!("Could not write {label}"))
 }
 
 fn with_io_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -391,8 +407,7 @@ fn with_lora_jobs_lock<T>(
 ) -> Result<T, String> {
     check_engine_path(data_dir, "data directory")?;
     if create_dir {
-        make_owner_only_dir(data_dir)
-            .map_err(|e| format!("Could not prepare data directory: {e}"))?;
+        make_owner_only_dir(data_dir).ctx("Could not prepare data directory")?;
     }
     let canon = fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
     let path = canon.join("lora-jobs.json");
@@ -446,8 +461,7 @@ pub fn mutate_engines_config_locked(
         let mut cfg = load_engines_config_readonly(data_dir)?;
         let note = mutate(&mut cfg)?;
         let clean = sanitize_engines_config(cfg);
-        make_owner_only_dir(data_dir)
-            .map_err(|e| format!("Could not prepare data directory: {e}"))?;
+        make_owner_only_dir(data_dir).ctx("Could not prepare data directory")?;
         let bytes = serde_json::to_vec_pretty(&clean).map_err(|e| e.to_string())?;
         write_checked_bytes(&path, ENGINES_CONFIG_FILE, &bytes)?;
         Ok((clean, note))
@@ -462,6 +476,10 @@ impl Drop for ActiveScanHandle {
     }
 }
 
+fn lock_unpoison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 struct WakeCounter(Mutex<u64>, Condvar);
 
 impl WakeCounter {
@@ -469,24 +487,28 @@ impl WakeCounter {
         Self(Mutex::new(0), Condvar::new())
     }
 
+    fn is_triggered(&self) -> bool {
+        *lock_unpoison(&self.0) > 0
+    }
+
     fn notify(&self) {
-        let mut seq = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        *seq = seq.wrapping_add(1);
+        let mut seq = lock_unpoison(&self.0);
+        *seq = seq.wrapping_add(1).max(1);
         self.1.notify_all();
     }
 
     fn wait_step(&self, step: Duration, seen: &mut u64) -> bool {
-        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if *guard != *seen {
-            *seen = *guard;
-            return true;
-        }
-        let (guard, _) = self
-            .1
-            .wait_timeout(guard, step)
-            .unwrap_or_else(|e| e.into_inner());
-        let woke = *guard != *seen;
-        *seen = *guard;
+        let g = lock_unpoison(&self.0);
+        let g = if *g != *seen {
+            g
+        } else {
+            self.1
+                .wait_timeout(g, step)
+                .unwrap_or_else(|e| e.into_inner())
+                .0
+        };
+        let woke = *g != *seen;
+        *seen = *g;
         woke
     }
 }
@@ -538,7 +560,7 @@ impl ActiveLoraRunHandle {
     ) -> smol::channel::Receiver<LoraRunEvent> {
         let (stdout, stderr) = (spawned.stdout.take(), spawned.stderr.take());
         let job_id = spawned.job.job_id.clone();
-        *self.child.lock().unwrap_or_else(|e| e.into_inner()) = spawned.child.take();
+        *lock_unpoison(&self.child) = spawned.child.take();
         self._job = spawned.job_obj.take();
         spawn_lora_streams(
             (stdout, stderr),
@@ -667,21 +689,15 @@ pub enum LoraRunEvent {
     },
 }
 
-fn is_secret_filename(name: &str) -> bool {
-    let l = name.to_ascii_lowercase();
-    l == ".env"
-        || l.starts_with(".env.")
-        || l == ".envrc"
-        || l.ends_with(".pem")
-        || l.ends_with(".key")
-}
-
 fn reject_secret_path(label: &str, path: &Path) -> Result<(), String> {
-    if path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(is_secret_filename)
-    {
+    if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        let l = n.to_ascii_lowercase();
+        l == ".env"
+            || l.starts_with(".env.")
+            || l == ".envrc"
+            || l.ends_with(".pem")
+            || l.ends_with(".key")
+    }) {
         return Err(format!(
             "{label} cannot point to a secret file (.env, .envrc, .pem, .key)."
         ));
@@ -708,16 +724,6 @@ pub fn looks_like_local_path(raw: &str) -> bool {
             && b[0].is_ascii_alphabetic()
             && b[1] == b':'
             && matches!(b[2], b'\\' | b'/'))
-}
-
-fn is_local_model_dir(raw: &str) -> bool {
-    let t = raw.trim();
-    if !looks_like_local_path(t) {
-        return false;
-    }
-    let p = expand_tilde(t);
-    reject_symlink_path(&p).is_ok()
-        && fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
 }
 
 fn is_usable_python_exe(path: &Path) -> bool {
@@ -766,38 +772,13 @@ fn locate_python_interpreters(data_dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-struct ProbeStop(AtomicBool, Mutex<()>, Condvar);
-
-impl ProbeStop {
-    fn new() -> Self {
-        Self(AtomicBool::new(false), Mutex::new(()), Condvar::new())
-    }
-
-    fn is_stopped(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-
-    fn trigger(&self) {
-        let _g = self.1.lock().unwrap_or_else(|e| e.into_inner());
-        self.0.store(true, Ordering::Release);
-        self.2.notify_all();
-    }
-
-    fn wait_step(&self, step: Duration, cancel: &AtomicBool) {
-        let g = self.1.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.is_stopped() && !cancel.load(Ordering::Acquire) {
-            let _ = self.2.wait_timeout(g, step);
-        }
-    }
-}
-
 fn probe_single_python(
     py: &Path,
     cancel: &AtomicBool,
-    stop: &ProbeStop,
+    stop: &WakeCounter,
     overall: Instant,
 ) -> Option<LoraToolchainReport> {
-    if cancel.load(Ordering::Acquire) || stop.is_stopped() || Instant::now() >= overall {
+    if cancel.load(Ordering::Acquire) || stop.is_triggered() || Instant::now() >= overall {
         return None;
     }
     const SCRIPT: &str = "import importlib.util as u,json,sys;\
@@ -822,8 +803,9 @@ fn probe_single_python(
     });
     let deadline = overall.min(Instant::now() + TOOLCHAIN_PROBE_TIMEOUT);
     let mut step = Duration::from_millis(2);
+    let mut seen = 0u64;
     let ok = loop {
-        if cancel.load(Ordering::Acquire) || stop.is_stopped() || Instant::now() >= deadline {
+        if cancel.load(Ordering::Acquire) || stop.is_triggered() || Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
             break false;
@@ -831,9 +813,9 @@ fn probe_single_python(
         if let Ok(Some(st)) = child.try_wait() {
             break st.success();
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if !remaining.is_zero() {
-            stop.wait_step(step.min(remaining), cancel);
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if !rem.is_zero() {
+            stop.wait_step(step.min(rem), &mut seen);
             step = (step * 2).min(Duration::from_millis(40));
         }
     };
@@ -859,9 +841,8 @@ fn verify_lora_sidecar(bin: &Path) -> Result<(), String> {
     check_engine_path(bin, "cloak-lora-runner sidecar")?;
     if let Some(mp) = locate_bundled_manifest(std::env::current_exe().ok().as_deref()) {
         verify_sidecar_against_manifest(bin, &mp)
-            .map_err(|e| format!("cloak-lora-runner integrity check failed: {e}"))?;
-        verify_sidecar_before_spawn(bin)
-            .map_err(|e| format!("cloak-lora-runner signature check failed: {e}"))?;
+            .ctx("cloak-lora-runner integrity check failed")?;
+        verify_sidecar_before_spawn(bin).ctx("cloak-lora-runner signature check failed")?;
         return Ok(());
     }
     #[cfg(not(debug_assertions))]
@@ -870,10 +851,43 @@ fn verify_lora_sidecar(bin: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn host_ram_gib() -> u64 {
+    static RAM: OnceLock<u64> = OnceLock::new();
+    *RAM.get_or_init(|| detect_system_memory_gib().unwrap_or(16))
+}
+
+fn scale_ram_headroom(bytes: u64) -> u64 {
+    ((u128::from(bytes) * 118).div_ceil(100)).min(u128::from(u64::MAX)) as u64
+}
+
+pub(crate) fn estimate_model_ram_bytes(path: &Path, extra_bytes: u64, fallback_bytes: u64) -> u64 {
+    let found = match fs::symlink_metadata(path) {
+        Ok(m) if !m.file_type().is_symlink() && m.is_file() => m.len(),
+        Ok(m) if !m.file_type().is_symlink() && m.is_dir() => fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .take(256)
+            .filter_map(|e| {
+                let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+                let weight = n.ends_with(".safetensors")
+                    || n.ends_with(".gguf")
+                    || n.ends_with(".bin")
+                    || n.ends_with(".npz");
+                let m = weight
+                    .then(|| fs::symlink_metadata(e.path()).ok())
+                    .flatten()?;
+                (!m.file_type().is_symlink() && m.is_file()).then_some(m.len())
+            })
+            .fold(0u64, u64::saturating_add),
+        _ => 0,
+    };
+    let base = if found > 0 { found } else { fallback_bytes };
+    scale_ram_headroom(base.saturating_add(extra_bytes))
+}
+
 pub fn probe_lora_toolchain_blocking(data_dir: &Path, cancel: &AtomicBool) -> LoraToolchainReport {
-    let ram_gib = detect_system_memory_gib()
-        .unwrap_or(16)
-        .min(u32::MAX as u64) as u32;
+    let ram_gib = host_ram_gib().min(u32::MAX as u64) as u32;
     let gpu = detect_gpu_backend().label();
     let name = cloak_platform::PlatformCapabilities::current().executable_name("cloak-lora-runner");
     let sidecar_path = std::env::current_exe()
@@ -899,27 +913,28 @@ pub fn probe_lora_toolchain_blocking(data_dir: &Path, cancel: &AtomicBool) -> Lo
         ..Default::default()
     };
     let select_runner = |r: &LoraToolchainReport| {
-        if r.sidecar_path.is_some() {
-            Some(LoraRunnerKind::Sidecar)
-        } else if r.unsloth_ready {
-            Some(LoraRunnerKind::Unsloth)
-        } else if is_apple_silicon_host() && r.has_mlx_lm {
-            Some(LoraRunnerKind::MlxLm)
-        } else {
-            None
-        }
+        r.sidecar_path
+            .as_ref()
+            .map(|_| LoraRunnerKind::Sidecar)
+            .or_else(|| r.unsloth_ready.then_some(LoraRunnerKind::Unsloth))
+            .or_else(|| (is_apple_silicon_host() && r.has_mlx_lm).then_some(LoraRunnerKind::MlxLm))
     };
-    let rank = |r: &LoraToolchainReport| match select_runner(r) {
-        Some(LoraRunnerKind::Unsloth) => 4,
-        Some(LoraRunnerKind::MlxLm) => 3,
-        _ if r.has_unsloth => 2,
-        _ => 1,
+    let rank = |r: &LoraToolchainReport| {
+        if r.unsloth_ready {
+            4
+        } else if is_apple_silicon_host() && r.has_mlx_lm {
+            3
+        } else if r.has_unsloth {
+            2
+        } else {
+            1
+        }
     };
     if !cancel.load(Ordering::Acquire) {
         let candidates = locate_python_interpreters(data_dir);
         if !candidates.is_empty() {
             let deadline = Instant::now() + TOOLCHAIN_PROBE_TOTAL_BUDGET;
-            let stop = ProbeStop::new();
+            let stop = WakeCounter::new();
             let mut results: Vec<Option<LoraToolchainReport>> = vec![None; candidates.len()];
             std::thread::scope(|s| {
                 for (py, slot) in candidates.iter().zip(&mut results) {
@@ -929,7 +944,7 @@ pub fn probe_lora_toolchain_blocking(data_dir: &Path, cancel: &AtomicBool) -> Lo
                             let done = c.unsloth_ready;
                             *slot = Some(c);
                             if done {
-                                stop_ref.trigger();
+                                stop_ref.notify();
                             }
                         }
                     });
@@ -957,18 +972,18 @@ pub fn probe_lora_toolchain_blocking(data_dir: &Path, cancel: &AtomicBool) -> Lo
             r.label(),
             rep.python_version.as_deref().unwrap_or("sidecar")
         ),
-        None if rep.has_unsloth => "Unsloth detected, but torch/trl/datasets are incomplete. \
+        None => if rep.has_unsloth {
+            "Unsloth detected, but torch/trl/datasets are incomplete. \
              Install full Unsloth toolchain to run local fine-tuning."
-            .into(),
-        None if rep.python_path.is_some() => if is_apple_silicon_host() {
+        } else if rep.python_path.is_some() && is_apple_silicon_host() {
             "Install Unsloth toolchain to run local fine-tuning \
              (or install `mlx-lm` in Python for Apple Silicon MLX LoRA)."
-        } else {
+        } else if rep.python_path.is_some() {
             "Install Unsloth toolchain to run local fine-tuning (`unsloth`, `torch`, `trl`, `datasets`)."
+        } else {
+            "Install Unsloth toolchain to run local fine-tuning (no Python 3 runtime found)."
         }
         .into(),
-        None => "Install Unsloth toolchain to run local fine-tuning (no Python 3 runtime found)."
-            .into(),
     };
     rep
 }
@@ -995,17 +1010,18 @@ fn resolve_safe_dataset_file(raw_path: &Path) -> Result<(PathBuf, bool, bool), S
     check_engine_path(raw_path, "dataset path")?;
     let meta = fs::symlink_metadata(raw_path)
         .map_err(|_| "Dataset path does not exist or cannot be inspected.".to_string())?;
-    let is_reg = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file());
     if meta.is_dir() {
         let (train, valid) = (raw_path.join("train.jsonl"), raw_path.join("valid.jsonl"));
         check_engine_path(&train, "train.jsonl")?;
         check_engine_path(&valid, "valid.jsonl")?;
-        Ok((train, true, is_reg(&valid)))
+        Ok((train, true, regular_non_symlink(&valid).is_some()))
     } else {
         let has_v = raw_path
             .parent()
             .map(|p| p.join("valid.jsonl"))
-            .is_some_and(|v| check_engine_path(&v, "").is_ok() && is_reg(&v));
+            .is_some_and(|v| {
+                check_engine_path(&v, "").is_ok() && regular_non_symlink(&v).is_some()
+            });
         Ok((raw_path.to_path_buf(), false, has_v))
     }
 }
@@ -1013,7 +1029,7 @@ fn resolve_safe_dataset_file(raw_path: &Path) -> Result<(PathBuf, bool, bool), S
 pub fn scan_lora_dataset(raw_path: &Path, peek_only: bool) -> Result<LoraDatasetPreview, String> {
     let (inspected, is_dir, has_valid) = resolve_safe_dataset_file(raw_path)?;
     let (file, fmeta) = open_regular_file_no_follow(&inspected, "dataset JSONL")
-        .map_err(|e| format!("Could not open dataset: {e}"))?
+        .ctx("Could not open dataset")?
         .ok_or_else(|| {
             if is_dir {
                 "Dataset folder must contain a non-symlink `train.jsonl` file."
@@ -1030,11 +1046,8 @@ pub fn scan_lora_dataset(raw_path: &Path, peek_only: bool) -> Result<LoraDataset
     };
     let hit_cap = file_bytes > max_bytes;
     let mut reader = BufReader::new(file.take(max_bytes));
-    let (mut rows, mut bad, mut read_b) = (0usize, 0usize, 0u64);
-    let mut capped = hit_cap;
-    let mut schema = "Empty JSONL";
-    let mut excerpts = Vec::new();
-    let mut buf = Vec::new();
+    let (mut rows, mut bad, mut read_b, mut capped) = (0usize, 0usize, 0u64, hit_cap);
+    let (mut schema, mut excerpts, mut buf) = ("Empty JSONL", Vec::new(), Vec::new());
     loop {
         buf.clear();
         let n = match reader.read_until(b'\n', &mut buf) {
@@ -1183,7 +1196,7 @@ fn prepare_lora_dataset_dir_for_mlx(
 ) -> Result<PathBuf, String> {
     let (train_file, is_dir, has_valid) = resolve_safe_dataset_file(dataset_path)?;
     if is_dir {
-        if !fs::symlink_metadata(&train_file).is_ok_and(|m| m.file_type().is_file()) {
+        if regular_non_symlink(&train_file).is_none() {
             return Err("Dataset folder must contain a non-symlink `train.jsonl`.".into());
         }
         if has_valid {
@@ -1192,7 +1205,7 @@ fn prepare_lora_dataset_dir_for_mlx(
     }
     let bytes =
         read_bounded_regular_file_if_present(&train_file, MAX_DATASET_INSPECT_BYTES, "dataset")
-            .map_err(|e| format!("Could not read dataset JSONL: {e}"))?
+            .ctx("Could not read dataset JSONL")?
             .ok_or("Dataset JSONL file was not found.")?;
     let text =
         String::from_utf8(bytes).map_err(|_| "Dataset JSONL must be valid UTF-8.".to_string())?;
@@ -1206,25 +1219,25 @@ fn prepare_lora_dataset_dir_for_mlx(
     }
     let staged = out_dir.join("dataset");
     check_engine_path(&staged, "dataset staging dir")?;
-    make_owner_only_dir(&staged)
-        .map_err(|e| format!("Could not create dataset staging dir: {e}"))?;
-    let (train, valid) = if lines.len() >= 2 {
-        let v = (lines.len() / 10).max(1);
-        (&lines[..lines.len() - v], &lines[lines.len() - v..])
+    make_owner_only_dir(&staged).ctx("Could not create dataset staging dir")?;
+    let split = if lines.len() >= 2 {
+        lines.len() - (lines.len() / 10).max(1)
+    } else {
+        0
+    };
+    let (train, valid) = if split > 0 {
+        (&lines[..split], &lines[split..])
     } else {
         (&lines[..], &lines[..])
     };
-    let join = |s: &[&str]| format!("{}\n", s.join("\n"));
-    write_checked_bytes(
-        &staged.join("train.jsonl"),
-        "staged train.jsonl",
-        join(train).as_bytes(),
-    )?;
-    write_checked_bytes(
-        &staged.join("valid.jsonl"),
-        "staged valid.jsonl",
-        join(valid).as_bytes(),
-    )?;
+    for (name, slice) in [("train.jsonl", train), ("valid.jsonl", valid)] {
+        let body = format!("{}\n", slice.join("\n"));
+        write_checked_bytes(
+            &staged.join(name),
+            &format!("staged {name}"),
+            body.as_bytes(),
+        )?;
+    }
     Ok(staged)
 }
 
@@ -1374,17 +1387,20 @@ pub fn format_reproducible_lora_cli(
                     "# {s} is not trained directly by mlx_lm.lora SFT; use Unsloth/TRL with {recipe}."
                 );
             }
-            let is_jsonl = form
+            let data = if form
                 .dataset_path
                 .extension()
                 .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"));
-            let data = if is_jsonl {
-                out_dir.join("dataset").to_string_lossy().into_owned()
+                .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
+            {
+                out_dir.join("dataset")
             } else {
-                form.dataset_path.to_string_lossy().into_owned()
+                form.dataset_path.clone()
             };
-            let spec = form.job_spec(data, out_dir.to_string_lossy().into_owned());
+            let spec = form.job_spec(
+                data.to_string_lossy().into_owned(),
+                out_dir.to_string_lossy().into_owned(),
+            );
             let args: Vec<_> = build_mlx_lora_argv(&spec)
                 .into_iter()
                 .map(|a| shell_quote(&a))
@@ -1467,8 +1483,15 @@ pub fn prepare_and_spawn_lora_run(
             .ok_or_else(|| "Cancelled before launch.".to_owned())
     };
     check_cancel()?;
-    if form.is_local_model && !is_local_model_dir(&form.base_model) {
-        return Err("Local base model path must be an existing non-symlink directory.".into());
+    if form.is_local_model {
+        let t = form.base_model.trim();
+        let p = expand_tilde(t);
+        if !looks_like_local_path(t)
+            || reject_symlink_path(&p).is_err()
+            || !fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+        {
+            return Err("Local base model path must be an existing non-symlink directory.".into());
+        }
     }
     let schema = scan_lora_dataset(&form.dataset_path, true)?.schema_label;
     if let Some(reason) = schema_incompatibility_reason(runner, schema) {
@@ -1525,14 +1548,9 @@ pub fn prepare_and_spawn_lora_run(
             ("NO_PROXY", "127.0.0.1,::1"),
             ("no_proxy", "127.0.0.1,::1"),
         ]);
-        for k in [
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-        ] {
+        for k in
+            "HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy".split_whitespace()
+        {
             cmd.env_remove(k);
         }
     }
@@ -1549,8 +1567,7 @@ pub fn prepare_and_spawn_lora_run(
         update_lora_job_status(data_dir, &job.job_id, "cancelled", None, false);
         return Err("Cancelled before launch.".into());
     }
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     update_lora_job_status(data_dir, &job.job_id, "running", None, false);
     Ok(SpawnedLoraRun {
         job,
@@ -1610,7 +1627,7 @@ fn spawn_lora_streams(
                     if pt.iter == 1 && step1_ms.is_none() {
                         step1_ms = Some(now_ms);
                     }
-                    *metric.lock().unwrap_or_else(|e| e.into_inner()) = Some(pt.clone());
+                    *lock_unpoison(&metric) = Some(pt.clone());
                     let _ = tx.try_send(LoraRunEvent::Metric(pt));
                 }
                 let _ = tx.try_send(LoraRunEvent::Line(format!("{prefix}{line}")));
@@ -1632,7 +1649,7 @@ fn spawn_lora_streams(
                 terminate_child_async(&child_slot, None);
                 break (None, true);
             }
-            let mut g = child_slot.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = lock_unpoison(&child_slot);
             let Some(ch) = g.as_mut() else {
                 break (None, true);
             };
@@ -1642,11 +1659,11 @@ fn spawn_lora_streams(
                 break (ex.code(), cancel.load(Ordering::Acquire));
             }
             drop(g);
-            if wake.wait_step(poll_step, &mut seen) {
-                poll_step = Duration::from_millis(2);
+            poll_step = if wake.wait_step(poll_step, &mut seen) {
+                Duration::from_millis(2)
             } else {
-                poll_step = (poll_step * 2).min(Duration::from_millis(50));
-            }
+                (poll_step * 2).min(Duration::from_millis(50))
+            };
         };
         let status = if cancelled {
             "cancelled"
@@ -1656,10 +1673,7 @@ fn spawn_lora_streams(
             "failed"
         };
         if !suppress.load(Ordering::Acquire) {
-            let m = last_metric
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            let m = lock_unpoison(&last_metric).clone();
             update_lora_job_status(&data_dir, &job_id, status, m.as_ref(), true);
         }
         let _ = tx.send_blocking(LoraRunEvent::Exited { code, status });
@@ -1689,6 +1703,14 @@ pub struct ResolvedLlamaSpeculation {
     pub spec_type: Option<String>,
 }
 
+fn canonical_regular_engine_file(path: &Path, label: &str) -> Option<(PathBuf, fs::Metadata)> {
+    check_engine_path(path, label).ok()?;
+    regular_non_symlink(path)?;
+    let canon = fs::canonicalize(path).ok()?;
+    check_engine_path(&canon, label).ok()?;
+    Some((canon.clone(), regular_non_symlink(&canon)?))
+}
+
 fn verify_curated_drafter_file(
     path: &Path,
     expected_size: u64,
@@ -1698,43 +1720,23 @@ fn verify_curated_drafter_file(
     if expected_hex.len() != 64 || !expected_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    check_engine_path(path, "speculative draft model").ok()?;
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return None;
-    }
-    if expected_size > 0 && meta.len() != expected_size {
-        return None;
-    }
-    let canon = fs::canonicalize(path).ok()?;
-    check_engine_path(&canon, "speculative draft model").ok()?;
-    let canon_meta = fs::symlink_metadata(&canon).ok()?;
-    if canon_meta.file_type().is_symlink() || !canon_meta.is_file() {
-        return None;
-    }
+    let (canon, canon_meta) = canonical_regular_engine_file(path, "speculative draft model")?;
     if expected_size > 0 && canon_meta.len() != expected_size {
         return None;
     }
     let mtime = canon_meta.modified().ok();
+    if let Some((sz, mt, hex)) = lock_unpoison(verified_drafter_cache()).get(&canon)
+        && *sz == canon_meta.len()
+        && *mt == mtime
+        && constant_time_eq(hex.as_bytes(), expected_hex.as_bytes())
     {
-        let cache = verified_drafter_cache()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some((sz, mt, hex)) = cache.get(&canon)
-            && *sz == canon_meta.len()
-            && *mt == mtime
-            && constant_time_eq(hex.as_bytes(), expected_hex.as_bytes())
-        {
-            return Some(canon);
-        }
+        return Some(canon);
     }
     let actual = sha256_file_hex(&canon).ok()?.trim().to_ascii_lowercase();
     if !constant_time_eq(actual.as_bytes(), expected_hex.as_bytes()) {
         return None;
     }
-    let mut cache = verified_drafter_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut cache = lock_unpoison(verified_drafter_cache());
     if cache.len() >= MAX_VERIFIED_DRAFTER_CACHE_ENTRIES {
         cache.clear();
     }
@@ -1766,19 +1768,18 @@ fn resolve_curated_dflash_or_mtp(
         let draft_bytes = fs::metadata(&canon)
             .map(|m| m.len())
             .unwrap_or(drafter.size);
-        let combined = ((target_bytes.saturating_add(draft_bytes)) as f64 * 1.18) as u64;
+        let combined = scale_ram_headroom(target_bytes.saturating_add(draft_bytes));
         if usable_ram == 0 || combined > usable_ram {
             continue;
         }
-        let n_max = dflash2_draft_for_model(model_id)
-            .map(|p| u32::from(p.recommended_draft_n_max))
-            .unwrap_or_else(|| {
-                if drafter.spec_type.as_deref() == Some("draft-mtp") {
-                    4
-                } else {
-                    8
-                }
-            });
+        let n_max = dflash2_draft_for_model(model_id).map_or(
+            if drafter.spec_type.as_deref() == Some("draft-mtp") {
+                4
+            } else {
+                8
+            },
+            |p| u32::from(p.recommended_draft_n_max),
+        );
         return Some(ResolvedLlamaSpeculation {
             draft_model_path: Some(canon),
             draft_max: Some(n_max),
@@ -1814,61 +1815,43 @@ fn resolve_external_draft(
     host_ram_bytes: u64,
     usable_ram: u64,
 ) -> Option<ResolvedLlamaSpeculation> {
-    let mut candidate: Option<(PathBuf, Option<u32>)> = None;
     let ov_path = default_user_overrides_path();
-    if check_engine_path(&ov_path, "user model overrides").is_ok()
-        && let Some(path) = load_user_model_overrides(&ov_path)
-            .overrides
-            .into_iter()
-            .find(|o| o.id == model_id)
-            .and_then(|o| o.spec_draft_model)
-    {
-        candidate = Some((path, None));
-    }
-    if candidate.is_none()
-        && check_engine_path(
-            &PinnedArtifactStore::default_path(data_dir),
-            "pinned models",
-        )
-        .is_ok()
-    {
-        let store = PinnedArtifactStore::open(data_dir);
-        let canon_weights = fs::canonicalize(weights_path).ok();
-        let profile = store.data.profiles.iter().find(|p| {
-            p.artifact_id == model_id
-                || canon_weights.as_ref().is_some_and(|w| {
-                    store
-                        .data
-                        .artifacts
-                        .iter()
-                        .find(|a| a.artifact_id == p.artifact_id)
-                        .and_then(resolve_pinned_artifact_gguf)
-                        .and_then(|p| fs::canonicalize(p).ok())
-                        .as_ref()
-                        == Some(w)
-                })
+    let candidate = check_engine_path(&ov_path, "user model overrides")
+        .ok()
+        .and_then(|()| {
+            load_user_model_overrides(&ov_path)
+                .overrides
+                .into_iter()
+                .find(|o| o.id == model_id)
+                .and_then(|o| o.spec_draft_model.map(|p| (p, None)))
+        })
+        .or_else(|| {
+            check_engine_path(
+                &PinnedArtifactStore::default_path(data_dir),
+                "pinned models",
+            )
+            .ok()?;
+            let store = PinnedArtifactStore::open(data_dir);
+            let canon_w = fs::canonicalize(weights_path).ok();
+            let art_by_id = |id: &str| store.data.artifacts.iter().find(|a| a.artifact_id == id);
+            let prof = store.data.profiles.iter().find(|p| {
+                p.artifact_id == model_id
+                    || canon_w.as_ref().is_some_and(|w| {
+                        art_by_id(&p.artifact_id)
+                            .and_then(resolve_pinned_artifact_gguf)
+                            .and_then(|p| fs::canonicalize(p).ok())
+                            .as_ref()
+                            == Some(w)
+                    })
+            })?;
+            let draft_id = (!prof.native_speculation_active)
+                .then_some(prof.speculative_draft_id.as_deref())
+                .flatten()?;
+            let path = resolve_pinned_artifact_gguf(art_by_id(draft_id)?)?;
+            Some((path, prof.speculative_depth))
         });
-        if let Some(prof) = profile
-            && !prof.native_speculation_active
-            && let Some(draft_id) = prof.speculative_draft_id.as_deref()
-            && let Some(draft_art) = store
-                .data
-                .artifacts
-                .iter()
-                .find(|a| a.artifact_id == draft_id)
-            && let Some(path) = resolve_pinned_artifact_gguf(draft_art)
-        {
-            candidate = Some((path, prof.speculative_depth));
-        }
-    }
     let (raw_path, depth) = candidate?;
-    check_engine_path(&raw_path, "external draft model").ok()?;
-    let meta = fs::symlink_metadata(&raw_path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return None;
-    }
-    let canon = fs::canonicalize(&raw_path).ok()?;
-    check_engine_path(&canon, "external draft model").ok()?;
+    let (canon, _) = canonical_regular_engine_file(&raw_path, "external draft model")?;
     let validation = validate_speculative_pair(weights_path, &canon, host_ram_bytes);
     if !validation.compatible || usable_ram == 0 || validation.combined_ram_bytes > usable_ram {
         return None;
@@ -1889,9 +1872,7 @@ pub fn resolve_managed_llama_speculation(
     strategy: LocalSpeculativeStrategy,
     memory_budget_bytes: Option<u64>,
 ) -> ResolvedLlamaSpeculation {
-    let host_ram_bytes = detect_system_memory_gib()
-        .unwrap_or(16)
-        .saturating_mul(1_073_741_824);
+    let host_ram_bytes = host_ram_gib().saturating_mul(1_073_741_824);
     let usable_ram =
         memory_budget_bytes.unwrap_or_else(|| physical_usable_budget_bytes(host_ram_bytes, None));
     match strategy {
@@ -1921,13 +1902,11 @@ pub fn configure_managed_llama_perf(
     slot_save_path: Option<PathBuf>,
     memory_budget_bytes: Option<u64>,
 ) {
-    let ram_gib = detect_system_memory_gib().unwrap_or(16);
-    cfg.parallel_slots = if ram_gib >= 24 {
-        4
-    } else if ram_gib >= 16 {
-        2
-    } else {
-        1
+    let ram_gib = host_ram_gib();
+    cfg.parallel_slots = match ram_gib {
+        24.. => 4,
+        16.. => 2,
+        _ => 1,
     };
     if cfg.fit_target_mib.is_none() {
         cfg.fit_target_mib = Some(if ram_gib >= 24 { 2048 } else { 1024 });

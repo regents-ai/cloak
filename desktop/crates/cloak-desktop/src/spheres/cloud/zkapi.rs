@@ -13,7 +13,7 @@ use crate::workspace::WorkspaceWindow;
 use chrono::Utc;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{
-    ZkApiDepositSnapshot, ZkApiState, format_eth_wei, quote_expires_at_unix_secs,
+    DesktopService, ZkApiDepositSnapshot, ZkApiState, format_eth_wei, quote_expires_at_unix_secs,
 };
 use cloak_ui_kit::{Btn, Format, UiSurface};
 use gpui_kit::*;
@@ -127,49 +127,55 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    pub(super) fn trigger_zkapi_refresh(&mut self, retry: bool, cx: &mut Context<Self>) {
-        let action = if retry { "retry" } else { "refresh" };
+    fn spawn_zkapi_op<T: Send + 'static>(
+        &mut self,
+        action: &'static str,
+        cancel_msg: &'static str,
+        start_rx: impl FnOnce(&DesktopService) -> smol::channel::Receiver<Result<T, String>>,
+        on_ok: impl FnOnce(&mut Self, T, CloudPostureStamp, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let Some((start, gen_id)) = self.begin_zkapi_op(action, cx) else {
             return;
         };
-        let rx = self.service.zkapi_refresh_wallet_async(retry);
+        let rx = start_rx(&self.service);
         cx.spawn(async move |this, cx| {
-            let res = rx
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Anon Inference status check was cancelled.".into()));
+            let res = rx.recv().await.unwrap_or_else(|_| Err(cancel_msg.into()));
             let _ = this.update(cx, |w, cx| {
                 w.finish_zkapi_op(start, gen_id, cx, |w, live, cx| match res {
-                    Ok(snap) => {
-                        let msg = if retry {
-                            "Checked Anon Inference deposit recovery state over Tor."
-                        } else if let Some(st) = snap.wallet_state.as_ref() {
-                            match st {
-                                ZkApiState::Ready => "Loaded live Anon Inference deposit over Tor.",
-                                ZkApiState::None => {
-                                    "No active Anon Inference deposit on this wallet."
-                                }
-                                ZkApiState::Taken => {
-                                    "Anon Inference deposit is withdrawn / closed."
-                                }
-                                _ => "Synced live Anon Inference wallet status over Tor.",
-                            }
-                        } else {
-                            "Synced Anon Inference status over Tor."
-                        };
-                        w.update_cloud_ui(cx, |st| {
-                            st.zkapi_status_note = Some(live.note(msg));
-                        });
-                    }
-                    Err(err) => {
-                        w.update_cloud_ui(cx, |st| {
-                            st.zkapi_error_note = Some(live.note(err));
-                        });
-                    }
+                    Ok(val) => on_ok(w, val, live, cx),
+                    Err(err) => w.update_cloud_ui(cx, |st| {
+                        st.zkapi_error_note = Some(live.note(err));
+                    }),
                 });
             });
         })
         .detach();
+    }
+
+    pub(super) fn trigger_zkapi_refresh(&mut self, retry: bool, cx: &mut Context<Self>) {
+        let action = if retry { "retry" } else { "refresh" };
+        self.spawn_zkapi_op(
+            action,
+            "Anon Inference status check was cancelled.",
+            |svc| svc.zkapi_refresh_wallet_async(retry),
+            move |w, snap, live, cx| {
+                let msg = if retry {
+                    "Checked Anon Inference deposit recovery state over Tor."
+                } else if let Some(st) = snap.wallet_state.as_ref() {
+                    match st {
+                        ZkApiState::Ready => "Loaded live Anon Inference deposit over Tor.",
+                        ZkApiState::None => "No active Anon Inference deposit on this wallet.",
+                        ZkApiState::Taken => "Anon Inference deposit is withdrawn / closed.",
+                        _ => "Synced live Anon Inference wallet status over Tor.",
+                    }
+                } else {
+                    "Synced Anon Inference status over Tor."
+                };
+                w.update_cloud_ui(cx, |st| st.zkapi_status_note = Some(live.note(msg)));
+            },
+            cx,
+        );
     }
 
     fn toggle_zkapi_auto_withdraw(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -197,74 +203,47 @@ impl WorkspaceWindow {
     }
 
     fn trigger_zkapi_fee_preview(&mut self, cx: &mut Context<Self>) {
-        let Some((start, gen_id)) = self.begin_zkapi_op("fee", cx) else {
-            return;
-        };
-        let rx = self.service.zkapi_estimate_withdrawal_fee_async();
-        cx.spawn(async move |this, cx| {
-            let res = rx
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Withdrawal fee estimate was cancelled.".into()));
-            let _ = this.update(cx, |w, cx| {
-                w.finish_zkapi_op(start, gen_id, cx, |w, live, cx| match res {
-                    Ok(est) => {
-                        w.update_cloud_ui(cx, |st| {
-                            st.zkapi_fee_preview = Some(est);
-                            st.zkapi_pending_quote = None;
-                            st.zkapi_status_note = Some(live.note(
-                                "Estimated Ethereum Mainnet withdrawal gas fee. Nothing was sent.",
-                            ));
-                        });
-                    }
-                    Err(err) => {
-                        w.update_cloud_ui(cx, |st| {
-                            st.zkapi_error_note = Some(live.note(err));
-                        });
-                    }
+        self.spawn_zkapi_op(
+            "fee",
+            "Withdrawal fee estimate was cancelled.",
+            DesktopService::zkapi_estimate_withdrawal_fee_async,
+            |w, est, live, cx| {
+                w.update_cloud_ui(cx, |st| {
+                    st.zkapi_fee_preview = Some(est);
+                    st.zkapi_pending_quote = None;
+                    st.zkapi_status_note =
+                        Some(live.note(
+                            "Estimated Ethereum Mainnet withdrawal gas fee. Nothing was sent.",
+                        ));
                 });
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     fn trigger_zkapi_quote_withdrawal(&mut self, cx: &mut Context<Self>) {
-        let Some((start, gen_id)) = self.begin_zkapi_op("quote", cx) else {
-            return;
-        };
-        let rx = self.service.zkapi_quote_withdrawal_async();
-        cx.spawn(async move |this, cx| {
-            let res = rx
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Withdrawal quote request was cancelled.".into()));
-            let _ = this.update(cx, |w, cx| {
-                w.finish_zkapi_op(start, gen_id, cx, |w, live, cx| match res {
-                    Ok(quote_view) => {
-                        let quote_id = quote_view.quote.id.clone();
-                        let expires_at = quote_view.quote.expires_at;
-                        let msg = if quote_view.is_retry {
-                            "Prepared 30-second recovery withdrawal quote. Review before confirming."
-                        } else {
-                            "Prepared 30-second withdrawal quote. Nothing is sent until you confirm."
-                        };
-                        w.update_cloud_ui(cx, |st| {
-                            st.zkapi_fee_preview = None;
-                            st.zkapi_pending_quote = Some(quote_view);
-                            st.zkapi_quote_stale = false;
-                            st.zkapi_status_note = Some(live.note(msg));
-                        });
-                        w.spawn_zkapi_quote_ticker(quote_id, expires_at, live, cx);
-                    }
-                    Err(err) => {
-                        w.update_cloud_ui(cx, |st| {
-                            st.zkapi_error_note = Some(live.note(err));
-                        });
-                    }
+        self.spawn_zkapi_op(
+            "quote",
+            "Withdrawal quote request was cancelled.",
+            DesktopService::zkapi_quote_withdrawal_async,
+            |w, quote_view, live, cx| {
+                let quote_id = quote_view.quote.id.clone();
+                let expires_at = quote_view.quote.expires_at;
+                let msg = if quote_view.is_retry {
+                    "Prepared 30-second recovery withdrawal quote. Review before confirming."
+                } else {
+                    "Prepared 30-second withdrawal quote. Nothing is sent until you confirm."
+                };
+                w.update_cloud_ui(cx, |st| {
+                    st.zkapi_fee_preview = None;
+                    st.zkapi_pending_quote = Some(quote_view);
+                    st.zkapi_quote_stale = false;
+                    st.zkapi_status_note = Some(live.note(msg));
                 });
-            });
-        })
-        .detach();
+                w.spawn_zkapi_quote_ticker(quote_id, expires_at, live, cx);
+            },
+            cx,
+        );
     }
 
     fn cancel_zkapi_withdrawal_flow(&mut self, cx: &mut Context<Self>) {

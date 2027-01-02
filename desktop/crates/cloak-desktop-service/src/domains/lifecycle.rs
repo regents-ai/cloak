@@ -8,7 +8,7 @@ use cloak_core::storage::{SecretStore, reject_symlink_path, with_file_lock};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use crate::domains::door_gateway::{DoorLifecycleAction, load_readonly_cloak_config};
+use crate::domains::door_gateway::DoorLifecycleAction;
 use crate::domains::types::{
     LifecycleEvent, PRIVATE_UNLOCK_TTL_SECS, PresenceEvidence, ProverLeaseHandle, ServiceError,
     ServiceEvent, ServiceEventKind, TeardownAck,
@@ -25,19 +25,6 @@ struct OsAuthInProgressGuard<'a> {
     armed: bool,
 }
 
-impl<'a> OsAuthInProgressGuard<'a> {
-    fn new(service: &'a DesktopService) -> Self {
-        Self {
-            service,
-            armed: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
 impl Drop for OsAuthInProgressGuard<'_> {
     fn drop(&mut self) {
         if !self.armed {
@@ -48,6 +35,16 @@ impl Drop for OsAuthInProgressGuard<'_> {
             g.broadcast_presence();
         }
     }
+}
+
+pub(crate) fn read_legacy_config_with_readonly(
+    dir: &std::path::Path,
+    ro: Option<&std::path::Path>,
+) -> CloakConfig {
+    std::iter::once(dir)
+        .chain(ro.filter(|host| *host != dir))
+        .find_map(crate::host_readonly::read_legacy_config)
+        .unwrap_or_default()
 }
 
 impl ServiceInner {
@@ -122,7 +119,16 @@ impl ServiceInner {
         self.meta.private_unlocked_until_unix = None;
     }
 
-    fn unlock_session(&mut self) -> Result<(), ServiceError> {
+    fn complete_unlock(
+        &mut self,
+        allowed: bool,
+        audit_msg: &str,
+        err_msg: String,
+    ) -> Result<(), ServiceError> {
+        if !allowed {
+            self.audit_system("unlock_rejected_unverified_presence", audit_msg);
+            return Err(ServiceError::PresenceFailed(err_msg));
+        }
         self.meta.locked = false;
         self.meta.lock_reason = None;
         let now_unix = Utc::now().timestamp();
@@ -139,6 +145,17 @@ impl ServiceInner {
             &format!("Private unlocked for 60 minutes at gen {live_gen}."),
         );
         Ok(())
+    }
+
+    fn enforce_agent_boundary(
+        &mut self,
+        hard_lock: bool,
+    ) -> Vec<std::sync::Arc<cloak_agent_client::AgentService>> {
+        let profile = wire_to_profile(&self.meta.security_profile);
+        let offline = self.meta.offline_session_enforced;
+        let paranoid = self.door_gateway.is_paranoid_enabled();
+        self.workspace_agent
+            .enforce_lifecycle_boundary(hard_lock, profile, offline, paranoid)
     }
 
     fn claimed_attempt_ids(&self) -> Result<Vec<String>, ServiceError> {
@@ -161,12 +178,12 @@ impl DesktopService {
     /// Expires a 60-minute Private unlock window once its deadline has passed.
     pub fn expire_private_unlock_if_due(&self) -> bool {
         let expired = {
-            let mut g = self.inner.lock().expect("service lock");
-            if g.fixture_mode || g.is_private_unlocked() {
-                false
-            } else if g.meta.private_unlocked_until_unix.is_some()
-                || g.private_unlock_monotonic.is_some()
-            {
+            let mut g = self.lock_inner();
+            let due = !g.fixture_mode
+                && !g.is_private_unlocked()
+                && (g.meta.private_unlocked_until_unix.is_some()
+                    || g.private_unlock_monotonic.is_some());
+            if due {
                 g.clear_private_unlock();
                 g.meta.owned_clipboard_token = None;
                 g.meta.lock_reason = Some("Private locked after 60 minutes.".into());
@@ -177,19 +194,16 @@ impl DesktopService {
                     "Private unlock expired after 60m.",
                 );
                 g.broadcast_presence();
-                true
-            } else {
-                false
             }
+            due
         };
         if expired {
+            const MSG: &str = "Private unlock expired after 60 minutes";
             SecretStore::clear_cached_keys();
             std::thread::scope(|s| {
-                s.spawn(|| {
-                    self.teardown_custody_sidecars("Private unlock expired after 60 minutes")
-                });
-                s.spawn(|| self.teardown_aztec_runtime("Private unlock expired after 60 minutes"));
-                s.spawn(|| self.teardown_zama_runtime("Private unlock expired after 60 minutes"));
+                s.spawn(|| self.teardown_custody_sidecars(MSG));
+                s.spawn(|| self.teardown_aztec_runtime(MSG));
+                s.spawn(|| self.teardown_zama_runtime(MSG));
                 let _ = cloak_core::seal_exec::cancel_active_executions(false);
             });
         }
@@ -205,7 +219,7 @@ impl DesktopService {
             wipe_string(raw);
         }
         drop(token);
-        let mut g = self.inner.lock().expect("service lock");
+        let mut g = self.lock_inner();
         g.meta.owned_clipboard_token = marker;
         g.ledger.save_meta(&g.meta)?;
         Ok(())
@@ -235,18 +249,17 @@ impl DesktopService {
         reason: &str,
         expected_generation: u64,
     ) -> Result<PresenceEvidence, ServiceError> {
+        let failed = |m: String| Err(ServiceError::PresenceFailed(m));
         let start_lock_epoch = {
-            let mut g = self.inner.lock().expect("service lock");
+            let mut g = self.lock_inner();
             if g.os_auth_in_progress {
-                return Err(ServiceError::PresenceFailed(
-                    "Owner authentication is already in progress.".into(),
-                ));
+                return failed("Owner authentication is already in progress.".into());
             }
             if g.meta.service_generation != expected_generation {
-                return Err(ServiceError::PresenceFailed(format!(
+                return failed(format!(
                     "Session changed before owner authentication started (expected gen {expected_generation}, live gen {}).",
                     g.meta.service_generation
-                )));
+                ));
             }
             #[cfg(any(test, feature = "fixture-pilot"))]
             if g.fixture_mode {
@@ -257,7 +270,10 @@ impl DesktopService {
             g.presence_lock_epoch
         };
 
-        let mut panic_guard = OsAuthInProgressGuard::new(self);
+        let mut panic_guard = OsAuthInProgressGuard {
+            service: self,
+            armed: true,
+        };
         let nonce = Uuid::new_v4().to_string();
         let principal_str = self.owner_principal_id.to_string();
         let auth_res = self.owner_presence_auth.verify_presence_evidence(
@@ -267,12 +283,11 @@ impl DesktopService {
             expected_generation,
             &nonce,
         );
-        panic_guard.disarm();
+        panic_guard.armed = false;
 
-        let mut g = self.inner.lock().expect("service lock");
+        let mut g = self.lock_inner();
         g.os_auth_in_progress = false;
-        let live_gen = g.meta.service_generation;
-        let live_lock_epoch = g.presence_lock_epoch;
+        let (live_gen, live_lock_epoch) = (g.meta.service_generation, g.presence_lock_epoch);
         let outcome = match auth_res {
             Ok(payload)
                 if !payload.verified
@@ -287,10 +302,10 @@ impl DesktopService {
                         payload.auth_generation
                     ),
                 );
-                Err(ServiceError::PresenceFailed(format!(
+                failed(format!(
                     "Owner authentication completed for stale session gen {} (live gen {live_gen}).",
                     payload.auth_generation
-                )))
+                ))
             }
             Ok(payload) => {
                 let evidence = PresenceEvidence::from_platform_payload(
@@ -307,9 +322,7 @@ impl DesktopService {
                     g.pending_presence_nonces.insert(evidence.nonce.clone());
                     Ok(evidence)
                 } else {
-                    Err(ServiceError::PresenceFailed(
-                        "Owner presence evidence was not valid for this session.".into(),
-                    ))
+                    failed("Owner presence evidence was not valid for this session.".into())
                 }
             }
             Err(err) => {
@@ -317,7 +330,7 @@ impl DesktopService {
                     "os_presence_failed",
                     &format!("Owner presence check did not verify: {err}"),
                 );
-                Err(ServiceError::PresenceFailed(err.to_string()))
+                failed(err.to_string())
             }
         };
 
@@ -410,7 +423,7 @@ impl DesktopService {
 
     /// Retry only the save. A newer Resume must never be undone by an old Retry.
     pub fn retry_door_pause_save(&self) -> Result<(), ServiceError> {
-        let mut g = self.inner.lock().expect("service lock");
+        let mut g = self.lock_inner();
         if g.meta.locked {
             return Err(ServiceError::Locked("Unlock Cloak to save Pause.".into()));
         }
@@ -427,18 +440,13 @@ impl DesktopService {
 
     pub(super) fn readonly_cloak_config_if_unlocked(&self) -> Option<CloakConfig> {
         let (dir, ro) = {
-            let g = self.inner.lock().expect("service lock");
+            let g = self.lock_inner();
             if g.meta.locked || g.fixture_mode {
                 return None;
             }
-            let dir = g
-                .db_path
-                .parent()
-                .map(std::path::Path::to_path_buf)
-                .unwrap_or_else(|| g.workspace_agent.workspace_root.clone());
-            (dir, g.readonly_host_dir.clone())
+            (g.data_dir(), g.readonly_host_dir.clone())
         };
-        Some(load_readonly_cloak_config(&dir, ro.as_deref()))
+        Some(read_legacy_config_with_readonly(&dir, ro.as_deref()))
     }
 
     /// Side-effect-free read of persisted self-custodial wallet terms acceptance.
@@ -449,16 +457,17 @@ impl DesktopService {
 
     /// Field-scoped persistence for wallet terms acceptance (never across an await).
     pub fn set_visa_terms_accepted(&self, accepted: bool) -> Result<bool, String> {
-        let dir = self.data_dir();
-        {
-            let g = self.inner.lock().expect("service lock");
+        let dir = {
+            let g = self.lock_inner();
             if g.meta.locked {
                 return Err("Unlock Cloak before updating wallet terms.".into());
             }
+            let dir = g.data_dir();
             if g.fixture_mode || g.readonly_host_dir.as_deref().is_some_and(|ro| ro != dir) {
                 return Ok(accepted);
             }
-        }
+            dir
+        };
         let path = dir.join("config.json");
         reject_symlink_path(&path).map_err(|_| "Could not access Cloak settings.".to_owned())?;
         with_file_lock(&path, || {
@@ -492,7 +501,7 @@ impl DesktopService {
         event: LifecycleEvent,
     ) -> Result<TeardownAck, ServiceError> {
         let _gate = self.dispatch_invalidation_gate.lock().expect("gate");
-        let mut g = self.inner.lock().expect("service lock");
+        let mut g = self.lock_inner();
         let mut hard_locked = false;
         let mut clipboard_cleared = false;
         let mut cancelled_unclaimed = Vec::new();
@@ -501,32 +510,30 @@ impl DesktopService {
         let mut lifecycle_save = Ok(());
         let mut custody_teardown_reason: Option<&'static str> = None;
         let mut custody_clear_tor_cache = false;
-        let cancel_seal_all = matches!(
+        let hard_stop = matches!(
             event,
             LifecycleEvent::PreparingForExit
-                | LifecycleEvent::SystemSleep
-                | LifecycleEvent::ScreenSleep
-                | LifecycleEvent::SessionLock
                 | LifecycleEvent::LockPrivate
+                | LifecycleEvent::SessionLock
                 | LifecycleEvent::UserSwitch
                 | LifecycleEvent::EmergencyLockdown
         );
+        let cancel_seal_all = hard_stop
+            || matches!(
+                event,
+                LifecycleEvent::SystemSleep | LifecycleEvent::ScreenSleep
+            );
         if cancel_seal_all {
             // Immediately zeroize cached SecretStore master keys on any lock, sleep, or exit.
             SecretStore::clear_cached_keys();
         }
         let mut displaced_agent_sessions = Vec::new();
         let mut wait_agent_exit = false;
-        let sync_model_share = matches!(
-            event,
-            LifecycleEvent::SecurityProfileChanged(_)
-                | LifecycleEvent::OfflineEnforced(_)
-                | LifecycleEvent::PreparingForExit
-                | LifecycleEvent::LockPrivate
-                | LifecycleEvent::SessionLock
-                | LifecycleEvent::UserSwitch
-                | LifecycleEvent::EmergencyLockdown
-        );
+        let sync_model_share = hard_stop
+            || matches!(
+                event,
+                LifecycleEvent::SecurityProfileChanged(_) | LifecycleEvent::OfflineEnforced(_)
+            );
 
         let message = match event {
             LifecycleEvent::ForegroundLossForOsAuth => {
@@ -556,35 +563,24 @@ impl DesktopService {
                 let allow_fixture_shortcut = g.fixture_mode;
                 #[cfg(not(any(test, feature = "fixture-pilot")))]
                 let allow_fixture_shortcut = false;
-
-                if !allow_fixture_shortcut {
-                    g.audit_system(
-                        "unlock_rejected_unverified_presence",
-                        "Refused unverified unlock request without OS owner presence.",
-                    );
-                    return Err(ServiceError::PresenceFailed(
-                        "Unlock requires verified OS owner presence.".into(),
-                    ));
-                }
-                g.unlock_session()?;
+                g.complete_unlock(
+                    allow_fixture_shortcut,
+                    "Refused unverified unlock request without OS owner presence.",
+                    "Unlock requires verified OS owner presence.".into(),
+                )?;
                 door_action = Some(DoorLifecycleAction::Unlocked);
                 "Unlocked with fresh authorized snapshot.".into()
             }
             LifecycleEvent::UnlockWithVerifiedPresence(presence) => {
                 let nonce_ok = self.presence_authorized(&g, &presence)
                     && (presence.simulated || g.pending_presence_nonces.remove(&presence.nonce));
-                if !nonce_ok {
-                    g.audit_system(
-                        "unlock_rejected_unverified_presence",
-                        "Refused unlock request with unverified, replayed, or stale owner presence.",
-                    );
-                    return Err(ServiceError::PresenceFailed(
-                        presence.reason.unwrap_or_else(|| {
-                            "Verified OS owner presence is required to unlock.".into()
-                        }),
-                    ));
-                }
-                g.unlock_session()?;
+                g.complete_unlock(
+                    nonce_ok,
+                    "Refused unlock request with unverified, replayed, or stale owner presence.",
+                    presence.reason.unwrap_or_else(|| {
+                        "Verified OS owner presence is required to unlock.".into()
+                    }),
+                )?;
                 door_action = Some(DoorLifecycleAction::Unlocked);
                 "Unlocked with verified owner presence.".into()
             }
@@ -613,10 +609,11 @@ impl DesktopService {
                 }
                 door_action = Some(DoorLifecycleAction::DoorPaused(paused));
                 if paused {
-                    "Connected Apps paused.".into()
+                    "Connected Apps paused."
                 } else {
-                    "Connected Apps resumed.".into()
+                    "Connected Apps resumed."
                 }
+                .into()
             }
             LifecycleEvent::TorAvailabilityChanged(avail) => {
                 g.meta.tor_available = avail;
@@ -750,14 +747,7 @@ impl DesktopService {
                 g.save_lifecycle_meta()?;
                 door_action = Some(DoorLifecycleAction::ProfileChanged(prof));
                 preserved_claimed = g.claimed_attempt_ids()?;
-                let cur_off = g.meta.offline_session_enforced;
-                let paranoid_enabled = g.door_gateway.is_paranoid_enabled();
-                displaced_agent_sessions = g.workspace_agent.enforce_lifecycle_boundary(
-                    false,
-                    prof,
-                    cur_off,
-                    paranoid_enabled,
-                );
+                displaced_agent_sessions = g.enforce_agent_boundary(false);
                 if prof == SecurityProfile::LocalOnly {
                     let _ = g.skycloak.emergency_stop_locked("local_only_profile");
                 }
@@ -773,14 +763,7 @@ impl DesktopService {
                 door_action = Some(DoorLifecycleAction::OfflineChanged(true));
                 custody_teardown_reason = Some("Offline Session enforced");
                 preserved_claimed = g.claimed_attempt_ids()?;
-                let cur_prof = wire_to_profile(&g.meta.security_profile);
-                let paranoid_enabled = g.door_gateway.is_paranoid_enabled();
-                displaced_agent_sessions = g.workspace_agent.enforce_lifecycle_boundary(
-                    false,
-                    cur_prof,
-                    true,
-                    paranoid_enabled,
-                );
+                displaced_agent_sessions = g.enforce_agent_boundary(false);
                 let _ = g.skycloak.emergency_stop_locked("offline_session_enforced");
                 "Offline Session enabled.".into()
             }
@@ -804,15 +787,7 @@ impl DesktopService {
                         "Connected Apps stopped on exit.",
                     ));
                     wait_agent_exit = true;
-                    let cur_prof = wire_to_profile(&g.meta.security_profile);
-                    let cur_off = g.meta.offline_session_enforced;
-                    let paranoid_enabled = g.door_gateway.is_paranoid_enabled();
-                    displaced_agent_sessions = g.workspace_agent.enforce_lifecycle_boundary(
-                        true,
-                        cur_prof,
-                        cur_off,
-                        paranoid_enabled,
-                    );
+                    displaced_agent_sessions = g.enforce_agent_boundary(true);
                     let _ = g.skycloak.emergency_stop_locked("preparing_for_exit");
                 }
                 if clipboard_cleared {
@@ -868,15 +843,7 @@ impl DesktopService {
                             let _ = worker.fence_session(new_gen);
                         }
                     }
-                    let cur_prof = wire_to_profile(&g.meta.security_profile);
-                    let cur_off = g.meta.offline_session_enforced;
-                    let paranoid_enabled = g.door_gateway.is_paranoid_enabled();
-                    displaced_agent_sessions = g.workspace_agent.enforce_lifecycle_boundary(
-                        true,
-                        cur_prof,
-                        cur_off,
-                        paranoid_enabled,
-                    );
+                    displaced_agent_sessions = g.enforce_agent_boundary(true);
                     let _ = g.skycloak.emergency_stop_locked("hard_lock_teardown");
                 }
                 // Still stop active work and notify every window if storage is unavailable.
@@ -940,38 +907,39 @@ impl DesktopService {
             if custody_clear_tor_cache {
                 self.clear_custody_cached_tor();
             }
-            if restrict_services || wait_agent_exit {
-                let cancel_seal =
-                    enforce_broker || custody_clear_tor_cache || custody_teardown_reason.is_some();
-                let teardown_mcp = enforce_broker
-                    || matches!(
-                        door_action,
-                        Some(
-                            DoorLifecycleAction::DoorPaused(true)
-                                | DoorLifecycleAction::HardSuspend(_)
-                        )
-                    );
-                std::thread::scope(|s| {
-                    if !displaced_agent_sessions.is_empty() {
-                        s.spawn(move || {
-                            self.dispose_agent_sessions(displaced_agent_sessions, wait_agent_exit);
-                        });
-                    }
-                    s.spawn(|| {
-                        if cancel_seal {
-                            let _ = cloak_core::seal_exec::cancel_active_executions(
-                                !locked && !cancel_seal_all,
-                            );
-                        }
-                        if let Some(reason) = custody_teardown_reason {
-                            self.teardown_custody_sidecars(reason);
-                            self.teardown_aztec_runtime(reason);
-                            self.teardown_zama_runtime(reason);
-                        } else if enforce_broker {
-                            self.teardown_aztec_runtime("session locked or offline");
-                            self.teardown_zama_runtime("session locked or offline");
-                        }
+            let cancel_seal =
+                enforce_broker || custody_clear_tor_cache || custody_teardown_reason.is_some();
+            let teardown_mcp = enforce_broker
+                || matches!(
+                    door_action,
+                    Some(
+                        DoorLifecycleAction::DoorPaused(true) | DoorLifecycleAction::HardSuspend(_)
+                    )
+                );
+            let teardown_peers = restrict_services || wait_agent_exit;
+            std::thread::scope(|s| {
+                if !displaced_agent_sessions.is_empty() {
+                    s.spawn(move || {
+                        self.dispose_agent_sessions(displaced_agent_sessions, wait_agent_exit);
                     });
+                }
+                if cancel_seal {
+                    s.spawn(|| {
+                        let _ = cloak_core::seal_exec::cancel_active_executions(
+                            !locked && !cancel_seal_all,
+                        );
+                    });
+                }
+                if let Some(reason) = custody_teardown_reason {
+                    s.spawn(|| self.teardown_custody_sidecars(reason));
+                }
+                if let Some(reason) = custody_teardown_reason
+                    .or(enforce_broker.then_some("session locked or offline"))
+                {
+                    s.spawn(|| self.teardown_aztec_runtime(reason));
+                    s.spawn(|| self.teardown_zama_runtime(reason));
+                }
+                if enforce_broker || teardown_mcp || teardown_peers {
                     s.spawn(|| {
                         if enforce_broker {
                             let _ = self.secrets_broker_enforce_policy_or_lock(
@@ -983,53 +951,32 @@ impl DesktopService {
                         if teardown_mcp {
                             self.external_mcp_teardown_all();
                         }
-                        #[cfg(feature = "pack-peer-bridge")]
-                        super::nanocode::delegation::stop_matching(self, None, None);
-                        self.teardown_peer_workers(
-                            "Stopped Gemini CLI subagents because security posture changed or Cloak locked.",
-                        );
+                        if teardown_peers {
+                            #[cfg(feature = "pack-peer-bridge")]
+                            super::nanocode::delegation::stop_matching(self, None, None);
+                            self.teardown_peer_workers(
+                                "Stopped Gemini CLI subagents because security posture changed or Cloak locked.",
+                            );
+                        }
                     });
-                    if restrict_services {
-                        let _ = self.voice_enforce_policy_teardown();
-                        cloak_core::visa::stop();
-                        self.stop_blackthorn_bridge();
-                        #[cfg(feature = "pack-p2p-serving")]
+                }
+                if restrict_services {
+                    #[cfg(feature = "pack-p2p-serving")]
+                    s.spawn(|| {
                         self.antseed_enforce_policy_teardown(
                             "Stopped Antseed and Colony because security posture changed or Cloak locked.",
                         );
-                        let gnosis_reason = if locked {
-                            "session_locked"
-                        } else if cur_offline {
-                            "offline_session_enforced"
-                        } else {
-                            "security_profile_restricted"
-                        };
-                        self.gnosis_vpn_enforce_policy_teardown_async(gnosis_reason);
-                    }
-                });
-            } else {
-                if !displaced_agent_sessions.is_empty() {
-                    self.dispose_agent_sessions(displaced_agent_sessions, wait_agent_exit);
+                    });
+                    let _ = self.voice_enforce_policy_teardown();
+                    cloak_core::visa::stop();
+                    self.stop_blackthorn_bridge();
+                    self.gnosis_vpn_enforce_policy_teardown_async(match (locked, cur_offline) {
+                        (true, _) => "session_locked",
+                        (false, true) => "offline_session_enforced",
+                        (false, false) => "security_profile_restricted",
+                    });
                 }
-                if enforce_broker || custody_clear_tor_cache || custody_teardown_reason.is_some() {
-                    let _ = cloak_core::seal_exec::cancel_active_executions(
-                        !locked && !cancel_seal_all,
-                    );
-                }
-                if let Some(reason) = custody_teardown_reason {
-                    self.teardown_custody_sidecars(reason);
-                    self.teardown_aztec_runtime(reason);
-                    self.teardown_zama_runtime(reason);
-                }
-                if matches!(
-                    door_action,
-                    Some(
-                        DoorLifecycleAction::DoorPaused(true) | DoorLifecycleAction::HardSuspend(_)
-                    )
-                ) {
-                    self.external_mcp_teardown_all();
-                }
-            }
+            });
             if sync_model_share {
                 self.model_share_enforce_policy_teardown_async(cur_profile, cur_offline);
             }
@@ -1065,7 +1012,7 @@ impl DesktopService {
         job_id: &str,
         estimated_bytes: u64,
     ) -> Result<ProverLeaseHandle, ServiceError> {
-        let mut g = self.inner.lock().expect("service lock");
+        let mut g = self.lock_inner();
         if let Some(active) = &g.active_prover {
             return Err(ServiceError::ProverBusy(format!(
                 "Prover job {} is already active (stop_pending={}); max 1 prover job allowed.",
@@ -1093,17 +1040,14 @@ impl DesktopService {
 
     /// Acknowledges prover quiescence for `lease_id`; ignores delayed/stale acks after a newer job starts!
     pub fn acknowledge_prover_quiescence(&self, lease_id: u64) -> bool {
-        let mut g = self.inner.lock().expect("service lock");
-        let matches_active = g
+        let mut g = self.lock_inner();
+        let active = g
             .active_prover
             .as_ref()
             .is_some_and(|a| a.lease_id == lease_id);
-        if !matches_active {
-            return false;
-        }
-        let released = g
-            .governor
-            .release_work_lease_with_token(WorkLeaseKind::Prover, Some(lease_id));
+        let released = active
+            && g.governor
+                .release_work_lease_with_token(WorkLeaseKind::Prover, Some(lease_id));
         if released {
             g.active_prover = None;
         }
@@ -1111,19 +1055,10 @@ impl DesktopService {
     }
 
     pub fn active_prover_lease(&self) -> Option<ProverLeaseHandle> {
-        self.inner
-            .lock()
-            .expect("service lock")
-            .active_prover
-            .clone()
+        self.lock_inner().active_prover.clone()
     }
 
     pub fn prover_reserved_bytes(&self) -> u64 {
-        self.inner
-            .lock()
-            .expect("service lock")
-            .governor
-            .snapshot()
-            .total_estimated_bytes
+        self.lock_inner().governor.snapshot().total_estimated_bytes
     }
 }

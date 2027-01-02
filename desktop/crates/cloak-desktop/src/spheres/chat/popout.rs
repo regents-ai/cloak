@@ -5,8 +5,8 @@
 
 use super::saved_work::SavedWork;
 use super::state::{
-    MessageLinks, TranscriptPosition, TranscriptScroller, banner, chat_activity_label,
-    render_message_card, render_message_scroller, render_running_activity_bar,
+    MarkdownCache, MessageLinks, TranscriptPosition, TranscriptScroller, banner,
+    chat_activity_label, render_message_card, render_message_scroller, render_running_activity_bar,
     render_work_trace_section, sent_files,
 };
 use crate::shared_shell::window_frame::{
@@ -26,6 +26,7 @@ use cloak_ui_kit::{
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -526,6 +527,7 @@ struct PopOutChatWindow {
     locked_flushed: bool,
     scroller: TranscriptScroller,
     expanded_traces: BTreeMap<u64, super::state::TraceOpen>,
+    markdown_cache: Rc<RefCell<MarkdownCache>>,
     hovered_link: Option<SharedString>,
     status_notice: Option<(Arc<ConversationThread>, &'static str)>,
     subscriber: Arc<Mutex<EventSubscriber>>,
@@ -671,6 +673,7 @@ impl PopOutChatWindow {
             locked_flushed: false,
             scroller,
             expanded_traces: BTreeMap::new(),
+            markdown_cache: Rc::default(),
             hovered_link: None,
             status_notice: None,
             subscriber,
@@ -708,12 +711,14 @@ impl PopOutChatWindow {
     fn mark_locked_flushed(&mut self, cx: &mut Context<Self>) {
         self.last_title = "Cloak".into();
         self.hovered_link = None;
+        self.markdown_cache.borrow_mut().clear();
         self.stream_notify_task = None;
         self.locked_flushed = true;
         cx.notify();
     }
     fn close_now(&mut self, w: &mut Window, cx: &mut App) {
         self.closed_cleanly = true;
+        self.markdown_cache.borrow_mut().clear();
         set_pending_dock(&self.thread_id, false, cx);
         self.stream_notify_task = None;
         self._stream_task = None;
@@ -721,6 +726,7 @@ impl PopOutChatWindow {
     }
     fn finish_close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.closed_cleanly = true;
+        self.markdown_cache.borrow_mut().clear();
         let frame = PersistedWindowFrame::capture_windowed(w, cx);
         let pos = self.scroller.position(cx);
         let my_id = w.window_handle().window_id();
@@ -984,6 +990,7 @@ impl PopOutChatWindow {
                     }
                 });
             }),
+            markdown_cache: self.markdown_cache.clone(),
         };
         let service = self.service.clone();
         area.child(render_message_scroller(
@@ -1050,6 +1057,7 @@ impl Render for PopOutChatWindow {
         if snap.as_ref().is_none_or(|s| s.locked) {
             self.status_notice = None;
             self.expanded_traces.clear();
+            self.markdown_cache.borrow_mut().clear();
             set_pending_dock(&self.thread_id, false, cx);
             if self.editor.read(cx).has_local_work(cx) {
                 if !self.locked_flushed || self.last_title != "Cloak" {

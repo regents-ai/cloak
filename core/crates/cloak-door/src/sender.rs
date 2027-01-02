@@ -257,6 +257,10 @@ impl Drop for ManagedSenderProcess {
 }
 pub struct SenderSidecarClient { opener: SenderStreamOpener, auth_token: Option<Arc<zeroize::Zeroizing<String>>>, _managed: Mutex<Option<ManagedSenderProcess>> }
 impl SenderSidecarClient {
+    pub(crate) fn is_alive(&self) -> bool {
+        let mut guard = self._managed.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.as_mut().is_none_or(|proc| matches!(proc.child.try_wait(), Ok(None)))
+    }
     pub fn with_opener(opener: SenderStreamOpener) -> Self { Self { opener, auth_token: None, _managed: Mutex::new(None) } }
     pub fn connect_tcp(addr: SocketAddr) -> Result<Self, DoorFailure> { if !addr.ip().is_loopback() { return Err(DoorFailure::invalid(HELPER_START_WORDS)
                 .with_detail(format!("refused a cloak-sender address off this device: {addr}"))); } Ok(Self::with_opener(tcp_opener(addr))) }
@@ -401,10 +405,7 @@ impl SenderSidecarClient {
             Arc::new(move || {
                 let stream = std::os::unix::net::UnixStream::connect(&path)
                     .map_err(|e| helper_unreachable(format!("connecting to the cloak-sender socket: {e}")))?;
-                let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
-                let peer = stream.try_clone().map_err(|e| helper_unreachable(format!("holding the cloak-sender socket: {e}")))?;
-                Ok(PayConnection { stream: Box::new(stream), hang_up: Box::new(move || { let _ = peer.shutdown(Shutdown::Both); }) })
+                Self::unix_connection(stream)
             })
         };
         let child = cleanup.child.take().unwrap();

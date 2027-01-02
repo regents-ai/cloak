@@ -68,6 +68,7 @@ impl Render for SettingsWindow {
             w.remove_window();
             return div();
         };
+        let door = parent.read(cx).service.door_gateway_snapshot();
         div()
             .size_full()
             .on_action(cx.listener(|this, _: &CloseWindow, w, cx| {
@@ -76,7 +77,7 @@ impl Render for SettingsWindow {
                 }
                 w.remove_window();
             }))
-            .child(SettingsSphereSurface { parent })
+            .child(SettingsSphereSurface { parent, door })
     }
 }
 

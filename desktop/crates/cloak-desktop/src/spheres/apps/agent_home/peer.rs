@@ -31,6 +31,18 @@ fn format_tokens(tokens: u64) -> String {
     }
 }
 
+fn worker_status_tone(w: &PeerCliWorkerSummary) -> Tone {
+    if w.active {
+        Tone::InfoBlue
+    } else if w.quota_exhausted || w.state_label == "Failed" || w.state_label == "Timed out" {
+        Tone::SecurityOrange
+    } else if w.state_label == "Completed" {
+        Tone::LiveGreen
+    } else {
+        Tone::Neutral
+    }
+}
+
 pub(super) fn rows<V: 'static>(
     summary: &PeerBridgeSummary,
     (peer_patch, live_epoch, selected): (&PeerPatchState, u64, Option<Uuid>),
@@ -231,15 +243,7 @@ pub(super) fn rows<V: 'static>(
     };
     for w in &summary.workers {
         let short = w.worker_id.simple().to_string();
-        let tone = if w.active {
-            Tone::InfoBlue
-        } else if w.quota_exhausted || w.state_label == "Failed" || w.state_label == "Timed out" {
-            Tone::SecurityOrange
-        } else if w.state_label == "Completed" {
-            Tone::LiveGreen
-        } else {
-            Tone::Neutral
-        };
+        let tone = worker_status_tone(w);
         let mut parts = vec![
             w.project_name.clone(),
             w.model.clone(),
@@ -564,15 +568,7 @@ pub(super) fn render_crown_cli_workers<V: 'static>(
 
     let rows = workers.iter().take(6).map(|w| {
         let short = w.worker_id.simple().to_string();
-        let tone = if w.active {
-            Tone::InfoBlue
-        } else if w.quota_exhausted || w.state_label == "Failed" || w.state_label == "Timed out" {
-            Tone::SecurityOrange
-        } else if w.state_label == "Completed" {
-            Tone::LiveGreen
-        } else {
-            Tone::Neutral
-        };
+        let tone = worker_status_tone(w);
         let mut meta = vec![w.model.clone(), format_elapsed(w.elapsed_secs)];
         if let Some(ref step) = w.active_step {
             meta.push(step.clone());

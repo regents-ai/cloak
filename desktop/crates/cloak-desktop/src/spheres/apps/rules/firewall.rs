@@ -4,6 +4,7 @@ use super::super::state::{AppsPostureStamp, AppsUiState, Slot};
 use crate::integration_shell::wipe_secret_string;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::privacy_shield::{PrivacyShield, PrivacyShieldPolicy, RedactionMap};
+use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_ui_kit::{
     BreakUiMode, Btn, FormPageBuilder, Format, InputCap, NoticeTone, StatusPill, UiSurface,
 };
@@ -73,8 +74,8 @@ impl WorkspaceWindow {
         &self,
         b: FormPageBuilder,
         ui: &AppsUiState,
-        stamp: AppsPostureStamp,
-        can_mut: bool,
+        door: &DoorGatewaySnapshot,
+        (stamp, can_mut): (AppsPostureStamp, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> FormPageBuilder {
@@ -87,8 +88,7 @@ impl WorkspaceWindow {
             return b.kv("Firewall preview", sub, val, cx);
         }
 
-        let door = self.service.door_gateway_snapshot();
-        let p = door.active_policy;
+        let p = &door.active_policy;
         let busy = ui.slot(Slot::Firewall).busy;
         let sig = (
             p.block_secrets,

@@ -8,7 +8,7 @@
 //! - Read-only snapshot access (zero mutation during listing/rendering)
 
 use crate::spheres::local::break_ui::{LocalInboxEntry, SnapshotRow};
-use crate::spheres::local::catalog::ModelCategoryTab;
+use crate::spheres::local::catalog::{ModelCategoryTab, ModelsCatalogCache};
 use crate::spheres::local::engines::{LocalEnginesInputs, LocalEnginesState};
 use crate::spheres::local::model_download::ActiveModelDownload;
 use crate::spheres::local::registry::{LocalPage, direct_downloads_allowed};
@@ -364,6 +364,7 @@ local_ui_state! {
     pub bench_pending_submit_preview: Option<BenchmarkSubmitPreview>,
     pub bench_scroll: VirtualListScrollHandle = VirtualListScrollHandle::new(),
     pub models_scroll: VirtualListScrollHandle = VirtualListScrollHandle::new(),
+    pub models_cache: std::cell::RefCell<ModelsCatalogCache>,
 
     // Swarm
     pub swarm_transport: SwarmTransportMode = SwarmTransportMode::ParallelHttps8x,

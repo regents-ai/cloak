@@ -1724,6 +1724,7 @@ fn render_virtualized_transcript(
                 }
             });
         }),
+        markdown_cache: vc.ui.read(cx).s.markdown_cache.clone(),
     };
     let tid = t.map(|t| t.id.clone()).unwrap_or_default();
     let (live, ctx) = (

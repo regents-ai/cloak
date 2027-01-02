@@ -1,5 +1,5 @@
 use super::*;
-use crate::spheres::local::catalog::HostHardwareSummary;
+use crate::spheres::local::catalog::{HostHardwareSummary, model_matches_category};
 
 pub(super) const MODELS_TOUR_STEPS: &[PageTourStep] = &[
     PageTourStep {

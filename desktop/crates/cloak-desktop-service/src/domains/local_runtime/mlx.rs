@@ -67,11 +67,12 @@ pub use managed::{
 ))]
 mod managed {
     use crate::LocalSpeculativeStrategy;
+    #[cfg(target_os = "macos")]
+    use crate::domains::local_runtime::engines::host_ram_gib;
+    use crate::domains::local_runtime::engines::{ErrCtx, estimate_model_ram_bytes};
     use crate::domains::local_runtime::{ManagedEngineClient, SpawnedLocalProcess, model_id};
     use crate::domains::runtime_packs::{find_spec, is_safe_rel_path, published_archive};
     use cloak_core::app_platform::read_bounded_json;
-    #[cfg(target_os = "macos")]
-    use cloak_core::models::detect_system_memory_gib;
     use cloak_core::sidecar_integrity::{
         locate_bundled_manifest, runtime_pack::RuntimeManifestDoc,
     };
@@ -88,6 +89,7 @@ mod managed {
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
 
     const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
     const HOMEBREW_CELLAR: &str = "/opt/homebrew/Cellar";
@@ -240,14 +242,10 @@ mod managed {
 
         fn bind_pack(&mut self, doc: &RuntimeManifestDoc, root: &Path) -> Result<(), String> {
             let (exe, companion) = match self.kind {
-                ManagedMlxKind::MlxServe => (
-                    "mlx_serve_bin",
-                    if cfg!(target_os = "macos") {
-                        "mlx_serve_metallib"
-                    } else {
-                        "mlx_serve_libmlx"
-                    },
-                ),
+                ManagedMlxKind::MlxServe if cfg!(target_os = "macos") => {
+                    ("mlx_serve_bin", "mlx_serve_metallib")
+                }
+                ManagedMlxKind::MlxServe => ("mlx_serve_bin", "mlx_serve_libmlx"),
                 ManagedMlxKind::TensorFold => ("tensorfold_native", "tensorfold_libtfgrammar"),
                 ManagedMlxKind::Omlx => return Err("oMLX is installed separately.".into()),
             };
@@ -302,15 +300,14 @@ mod managed {
         report: &mut MlxDetectionReport,
     ) -> bool {
         let bundle_dir = mp.parent();
-        let doc = if reject_symlink_path(mp).is_err() {
-            Err("Bundled manifest.json is a symlink and was refused.")
-        } else {
-            match read_bounded_json::<RuntimeManifestDoc>(mp, MAX_MANIFEST_BYTES) {
-                Ok(Some(doc)) => Ok(doc),
-                _ => Err("Cloak couldn’t read its runtime manifest."),
-            }
-        };
-        let doc = match doc {
+        let doc = match reject_symlink_path(mp)
+            .map_err(|_| "Bundled manifest.json is a symlink and was refused.")
+            .and_then(|()| {
+                read_bounded_json::<RuntimeManifestDoc>(mp, MAX_MANIFEST_BYTES)
+                    .ok()
+                    .flatten()
+                    .ok_or("Cloak couldn’t read its runtime manifest.")
+            }) {
             Ok(d) => d,
             Err(err) => {
                 for (kind, rel) in [
@@ -319,10 +316,10 @@ mod managed {
                         ManagedMlxKind::TensorFold,
                         "tensorfold/bin/tensorfold-native",
                     ),
-                ] {
-                    if !kind.supported_here() {
-                        continue;
-                    }
+                ]
+                .into_iter()
+                .filter(|(k, _)| k.supported_here())
+                {
                     seen.insert(kind);
                     let found = bundle_dir
                         .map(|d| d.join(rel))
@@ -461,17 +458,11 @@ mod managed {
         data: &str,
         port: u16,
     ) -> String {
-        let mut blocked: Vec<String> = [
-            "Library/Application Support/Regents Cloak",
-            ".ssh",
-            "Library/Keychains",
-            ".aws",
-            ".gnupg",
-            ".kube",
-            ".netrc",
-        ]
-        .map(|rel| format!("{home}/{rel}"))
-        .into();
+        let mut blocked: Vec<String> =
+            "Library/Application Support/Regents Cloak|.ssh|Library/Keychains|.aws|.gnupg|.kube|.netrc"
+                .split('|')
+                .map(|rel| format!("{home}/{rel}"))
+                .collect();
         if !blocked.iter().any(|b| b == data) {
             blocked.push(data.to_owned());
         }
@@ -495,6 +486,24 @@ mod managed {
         pub glp: Option<PathBuf>,
     }
 
+    type ServedKey = (ManagedMlxKind, bool, Option<PathBuf>);
+    type ServedClient = (
+        Weak<cloak_door::LocalLoopbackClient>,
+        u32,
+        u64,
+        Option<(ServedKey, String)>,
+    );
+
+    fn served_cache() -> std::sync::MutexGuard<'static, (u64, Vec<ServedClient>)> {
+        static CACHE: OnceLock<Mutex<(u64, Vec<ServedClient>)>> = OnceLock::new();
+        let mut c = CACHE
+            .get_or_init(|| Mutex::new((0, Vec::new())))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        c.1.retain(|e| e.0.strong_count() > 0);
+        c
+    }
+
     impl ManagedEngineClient {
         pub async fn served_model(
             &self,
@@ -502,6 +511,16 @@ mod managed {
             options: &MlxOptions,
         ) -> Result<String, String> {
             let client = self.0.upgrade().ok_or("The local engine stopped.")?;
+            let key: ServedKey = (kind, options.stream_experts, options.glp.clone());
+            let (pid, seq) = match served_cache()
+                .1
+                .iter()
+                .find(|e| Weak::ptr_eq(&e.0, &self.0))
+            {
+                Some((_, _, _, Some((k, id)))) if k == &key => return Ok(id.clone()),
+                Some(e) => (e.1, e.2),
+                None => (0, 0),
+            };
             let bytes =
                 tokio::time::timeout(std::time::Duration::from_secs(5), client.fetch_models())
                     .await
@@ -527,17 +546,31 @@ mod managed {
                 );
             }
             let id = model_id(base).ok_or("Missing local model name.")?;
-            if options.glp.is_none() {
-                return Ok(id.into());
+            let resolved = if options.glp.is_none() {
+                id.to_owned()
+            } else {
+                let variant = format!("{id}+glp");
+                rows.iter()
+                    .any(|r| loaded(r) && model_id(r) == Some(&variant))
+                    .then_some(variant)
+                    .ok_or(
+                        "This model did not load the GLP vector. Choose a compatible file or clear it.",
+                    )?
+            };
+            if Arc::strong_count(&client) <= 1 {
+                return Err("The local engine stopped.".into());
             }
-            let variant = format!("{id}+glp");
-            rows.iter()
-                .any(|r| loaded(r) && model_id(r) == Some(&variant))
-                .then_some(variant)
-                .ok_or_else(|| {
-                    "This model did not load the GLP vector. Choose a compatible file or clear it."
-                        .into()
-                })
+            let mut c = served_cache();
+            let entry = Some((key, resolved.clone()));
+            if let Some(e) =
+                c.1.iter_mut()
+                    .find(|e| Weak::ptr_eq(&e.0, &self.0) && e.1 == pid && e.2 == seq)
+            {
+                e.3 = entry;
+            } else {
+                c.1.push((self.0.clone(), pid, seq, entry));
+            }
+            Ok(resolved)
         }
     }
 
@@ -548,6 +581,7 @@ mod managed {
             port: u16,
             tmp: &Path,
             strategy: LocalSpeculativeStrategy,
+            governor_ceiling_gib: Option<u32>,
         ) -> Result<Vec<String>, String> {
             let mut args: Vec<String> = "--serve --host 127.0.0.1 --strict-model-ids \
                 --max-resident-models 1 --log-file off --shutdown-persist-secs 0 \
@@ -570,10 +604,12 @@ mod managed {
             args.extend(["--api-key-env".into(), "CLOAK_MLX_SESSION".into()]);
             #[cfg(target_os = "macos")]
             {
-                let ram = detect_system_memory_gib().unwrap_or(16);
-                let ceiling = ((ram as f64) * 0.75).round().clamp(4.0, 4096.0) as u32;
+                let base = ((host_ram_gib().saturating_mul(3) + 2) / 4).clamp(4, 4096) as u32;
+                let ceiling = governor_ceiling_gib.map_or(base, |cap| base.min(cap.max(4)));
                 args.extend(["--gpu-ceiling-gib".into(), ceiling.to_string()]);
             }
+            #[cfg(not(target_os = "macos"))]
+            let _ = governor_ceiling_gib;
 
             let config = Path::new(model).join("config.json");
             if reject_symlink_path(&config).is_ok()
@@ -595,7 +631,7 @@ mod managed {
                 let body = serde_json::json!({(model): {"stream_experts": true}});
                 make_owner_only_dir(&settings)
                     .and_then(|_| fs::write(settings.join("model-settings.json"), body.to_string()))
-                    .map_err(|e| format!("Could not set up expert streaming: {e}"))?;
+                    .ctx("Could not set up expert streaming")?;
             }
             if let Some(path) = &self.glp {
                 // The other engines never see the vector or its source folder. The
@@ -607,8 +643,7 @@ mod managed {
                     return Err("Choose a GLP vector up to 256 MB.".into());
                 }
                 let staged = tmp.join("vector.gguf");
-                fs::copy(path, &staged)
-                    .map_err(|e| format!("Could not read the GLP vector: {e}"))?;
+                fs::copy(path, &staged).ctx("Could not read the GLP vector")?;
                 args.extend(["--glp".into(), staged.display().to_string()]);
             }
             Ok(args)
@@ -623,9 +658,12 @@ mod managed {
         data_dir: &Path,
         cancel: &AtomicBool,
     ) -> Result<(SpawnedLocalProcess, u16), String> {
-        if cancel.load(Ordering::Acquire) {
-            return Err("Cancelled before launch.".into());
-        }
+        let check_cancel = || {
+            (!cancel.load(Ordering::Acquire))
+                .then_some(())
+                .ok_or_else(|| "Cancelled before launch.".to_owned())
+        };
+        check_cancel()?;
         let lbl = bin.kind.label();
         if let Some(err) = &bin.pin_error {
             return Err(format!("Refusing to launch {lbl}: {err}"));
@@ -637,11 +675,8 @@ mod managed {
         }
         bin.check_pins()
             .map_err(|e| format!("Refusing to launch {lbl}: {e}"))?;
-        if cancel.load(Ordering::Acquire) {
-            return Err("Cancelled before launch.".into());
-        }
-        let packs = data_dir.join("runtime-packs");
-        let sub = bin.kind.pack_id();
+        check_cancel()?;
+        let (packs, sub) = (data_dir.join("runtime-packs"), bin.kind.pack_id());
         let run_root = data_dir.join("runtime-sessions").join(sub);
         let run_lbl = format!("{sub} session folder");
         for (p, name) in [
@@ -655,9 +690,25 @@ mod managed {
         if !model_path.is_dir() {
             return Err("Choose a local model folder first.".into());
         }
+        let name = model_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("model");
+        let mlx_model_id = format!("mlx:{sub}:{name}");
+        let glp_b = options
+            .glp
+            .as_deref()
+            .and_then(|p| fs::metadata(p).ok())
+            .map_or(0, |m| m.len());
+        let est_b = estimate_model_ram_bytes(model_path, glp_b, 0)
+            / if options.stream_experts { 3 } else { 1 };
+        let mlx_lease =
+            crate::domains::door_gateway::mlx_gov::acquire(data_dir, &mlx_model_id, est_b)?;
+        let governor_ceiling = mlx_lease.as_ref().and_then(|(_, cap)| *cap);
+        check_cancel()?;
         let tmp_dir = run_root.join(format!(".run-{}", &uuid::Uuid::new_v4().to_string()[..8]));
-        make_owner_only_dir(&tmp_dir)
-            .map_err(|e| format!("Could not create isolated runtime temp dir: {e}"))?;
+        make_owner_only_dir(&tmp_dir).ctx("Could not create isolated runtime temp dir")?;
 
         let cleanup = |msg: String| {
             let _ = fs::remove_dir_all(&tmp_dir);
@@ -696,7 +747,7 @@ mod managed {
         let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         let engine_args = match bin.kind {
             ManagedMlxKind::MlxServe => options
-                .args(&model_c, port, tmp, strategy)
+                .args(&model_c, port, tmp, strategy, governor_ceiling)
                 .map_err(cleanup)?,
             #[cfg(unix)]
             ManagedMlxKind::TensorFold => {
@@ -818,7 +869,7 @@ mod managed {
                     let prefix = if tf { "cloak[inference]: " } else { "" };
                     cloak_core::storage::create_new_owner_only_file(&key_path)
                         .and_then(|mut file| writeln!(file, "{prefix}{key}"))
-                        .map_err(|e| format!("Cannot create the private inference key: {e}"))?;
+                        .ctx("Cannot create the private inference key")?;
                 }
                 // The publisher's key-file mode requires POSIX ownership checks.
                 #[cfg(windows)]
@@ -832,11 +883,27 @@ mod managed {
         };
         let child =
             spawn_managed_child(cmd).map_err(|e| cleanup(format!("Failed to spawn {lbl}: {e}")))?;
+        let tmp_for_watch = tmp_dir.clone();
         let mut proc = SpawnedLocalProcess::new(child, Some(tmp_dir));
+        if let Some(ref client) = client {
+            let mut c = served_cache();
+            c.0 = c.0.wrapping_add(1).max(1);
+            let seq = c.0;
+            c.1.push((Arc::downgrade(client), proc.pid(), seq, None));
+        }
         proc.client = client;
         if cancel.load(Ordering::Acquire) {
             drop(proc);
             return Err("Cancelled before launch.".into());
+        }
+        if let Some((mut guard, _)) = mlx_lease {
+            crate::domains::door_gateway::mlx_gov::register(
+                data_dir,
+                mlx_model_id,
+                proc.managed_client().map(|c| c.0),
+                tmp_for_watch,
+            );
+            guard.mark_loaded();
         }
         Ok((proc, port))
     }

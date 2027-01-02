@@ -3122,20 +3122,20 @@ impl WorkspaceWindow {
         match self.active_sphere {
             CloakSphere::Chat => self.render_quill_sphere(window, pane_w, door, cx),
             CloakSphere::Local => self
-                .render_local_sphere_with_tabs(window, pane_w, cx)
+                .render_local_sphere_with_tabs(window, pane_w, door, cx)
                 .into_any_element(),
             CloakSphere::Cloud => self
-                .render_cloud_sphere(door.cover_traffic.tor_available, pane_w, cx)
+                .render_cloud_sphere(door, pane_w, cx)
                 .into_any_element(),
             CloakSphere::Apps => self
-                .render_apps_and_review(window, pane_w, cx)
+                .render_apps_and_review(window, pane_w, door, cx)
                 .into_any_element(),
             CloakSphere::PrivateFunds => self
                 .render_private_funds_sphere(window, cx)
                 .into_any_element(),
             CloakSphere::Work => self.render_work_sphere(cx).into_any_element(),
             CloakSphere::Regents => self.render_regents_sphere(window, cx).into_any_element(),
-            CloakSphere::Settings => self.render_settings_sphere(cx).into_any_element(),
+            CloakSphere::Settings => self.render_settings_sphere(door, cx).into_any_element(),
         }
     }
 }

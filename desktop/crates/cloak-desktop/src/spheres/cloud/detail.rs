@@ -865,42 +865,27 @@ async fn probe_provider_health_inner(
             };
             return Ok(ctx.ok(summary, Some(detail)));
         }
-        CloudProviderKey::Fireworks => {
-            return match super::fireworks::probe_fireworks_live(
-                ctx.via_tor,
-                ctx.tor_proxy.clone(),
-                &ctx.base_url,
-                api_key.as_deref().map(String::as_str),
-                via,
-            )
-            .await
-            {
-                Ok((summary, detail)) => Ok(ctx.ok(summary, detail)),
-                Err((summary, detail)) => Err(ctx.fail(summary, detail)),
+        CloudProviderKey::Fireworks | CloudProviderKey::Lutheos | CloudProviderKey::Morph => {
+            use super::abliterated_providers::{CatalogProbeTarget, probe_catalog_provider};
+            let key = api_key.as_deref().map(String::as_str);
+            let res = if ctx.key == CloudProviderKey::Fireworks {
+                super::fireworks::probe_fireworks_live(
+                    ctx.via_tor,
+                    ctx.tor_proxy.clone(),
+                    &ctx.base_url,
+                    key,
+                    via,
+                )
+                .await
+            } else {
+                let target = if ctx.key == CloudProviderKey::Lutheos {
+                    CatalogProbeTarget::Lutheos
+                } else {
+                    CatalogProbeTarget::Morph
+                };
+                probe_catalog_provider(target, ctx.via_tor, ctx.tor_proxy.clone(), key, via).await
             };
-        }
-        CloudProviderKey::Lutheos => {
-            return match super::abliterated_providers::probe_lutheos_live(
-                ctx.via_tor,
-                ctx.tor_proxy.clone(),
-                api_key.as_deref().map(String::as_str),
-                via,
-            )
-            .await
-            {
-                Ok((summary, detail)) => Ok(ctx.ok(summary, detail)),
-                Err((summary, detail)) => Err(ctx.fail(summary, detail)),
-            };
-        }
-        CloudProviderKey::Morph => {
-            return match super::abliterated_providers::probe_morph_live(
-                ctx.via_tor,
-                ctx.tor_proxy.clone(),
-                api_key.as_deref().map(String::as_str),
-                via,
-            )
-            .await
-            {
+            return match res {
                 Ok((summary, detail)) => Ok(ctx.ok(summary, detail)),
                 Err((summary, detail)) => Err(ctx.fail(summary, detail)),
             };
@@ -975,6 +960,7 @@ pub(super) struct ProviderPanel<'a> {
     definition: Option<&'a ProviderDefinition>,
     pub(super) ui: &'a CloudUiState,
     pub(super) stamp: CloudPostureStamp,
+    zkapi_ready: bool,
 }
 
 fn split_policy_source(raw: &str) -> (Option<&str>, Option<&str>) {
@@ -1739,7 +1725,7 @@ impl WorkspaceWindow {
             panel.schema.key,
             panel.ui,
             panel.stamp,
-            panel.schema.tor_ready,
+            (panel.schema.tor_ready, panel.zkapi_ready),
             cx,
         )
     }
@@ -1749,7 +1735,7 @@ impl WorkspaceWindow {
         key: CloudProviderKey,
         ui: &CloudUiState,
         stamp: CloudPostureStamp,
-        tor_ready: bool,
+        (tor_ready, zkapi_ready): (bool, bool),
         cx: &App,
     ) -> Readiness {
         let route = key.active_route_id(ui);
@@ -1801,9 +1787,7 @@ impl WorkspaceWindow {
         if ui.provider_uses_tor(key, stamp.effective_profile) && !tor_ready {
             return TOR_DISCONNECTED;
         }
-        if key == CloudProviderKey::Zkapi
-            && !self.service.door_gateway_snapshot().paranoid.zkapi_ready
-        {
+        if key == CloudProviderKey::Zkapi && !zkapi_ready {
             return PAYMENT_STOPPED;
         }
         Readiness::Ready
@@ -1824,14 +1808,10 @@ impl WorkspaceWindow {
         if ui.active_tab != CloudTab::Provider(key) || ui.provider_health_busy.is_some() {
             return;
         }
-        let tor_ready = live.tor_available
-            && self
-                .service
-                .door_gateway_snapshot()
-                .cover_traffic
-                .tor_available;
+        let door = self.service.door_gateway_snapshot();
+        let tor_ready = live.tor_available && door.cover_traffic.tor_available;
         if let Readiness::Blocked(reason, _) =
-            self.check_provider_access(key, &ui, live, tor_ready, cx)
+            self.check_provider_access(key, &ui, live, (tor_ready, door.paranoid.zkapi_ready), cx)
         {
             return self.update_cloud_ui(cx, |st| st.set_notice(reason, live));
         }
@@ -2787,6 +2767,7 @@ impl WorkspaceWindow {
         schema: &CloudProviderSchema,
         taxonomy: &EvaluatedPrivacyTaxonomy,
         stamp: CloudPostureStamp,
+        zkapi_ready: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.ensure_cloud_session_observer(cx);
@@ -2807,6 +2788,7 @@ impl WorkspaceWindow {
             definition: def_opt,
             ui,
             stamp,
+            zkapi_ready,
         };
         let cooldowns = self.door_cooldowns_for_posture(stamp, cx);
         let (cooldown_pill, busy_models) = super::overview::resolve_detail_cooldown(

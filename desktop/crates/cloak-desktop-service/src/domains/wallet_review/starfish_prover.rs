@@ -4,6 +4,7 @@
 
 use super::confined_worker::{ConfinedStdioChild, ConfinedWorkerSpec, spawn_confined_prover};
 use super::{DesktopService, wire_to_profile};
+use crate::service::BoundedPathCache;
 use chrono::Utc;
 use cloak_core::sidecar_integrity::{
     expected_sidecar_sha256, locate_bundled_manifest, verify_sidecar_against_manifest,
@@ -26,7 +27,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 // contracts/starfish/programs/pins.json. The host executable has a separate
 // platform-specific SHA-256 in Cloak's bundled manifest.
@@ -57,14 +58,46 @@ fn io_error(e: io::Error) -> String {
     format!("Could not access the local prover files ({:?}).", e.kind())
 }
 
-fn checked_file(path: &Path, limit: u64) -> Result<fs::File, String> {
+fn checked_file(path: &Path, limit: u64) -> Result<(fs::File, fs::Metadata), String> {
     let (file, meta) = open_regular_file_no_follow(path, "Starfish file")
         .map_err(io_error)?
         .ok_or("File missing.")?;
     if meta.len() == 0 || meta.len() > limit {
         return Err("File is empty or too large.".into());
     }
-    Ok(file)
+    Ok((file, meta))
+}
+
+fn feed_meta(h: &mut Sha256, m: &fs::Metadata) -> Option<()> {
+    let t = m
+        .modified()
+        .ok()?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?;
+    h.update(m.len().to_le_bytes());
+    h.update(t.as_secs().to_le_bytes());
+    h.update(t.subsec_nanos().to_le_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        h.update(m.dev().to_le_bytes());
+        h.update(m.ino().to_le_bytes());
+        h.update(m.ctime().to_le_bytes());
+        h.update(m.ctime_nsec().to_le_bytes());
+        h.update(m.mode().to_le_bytes());
+    }
+    Some(())
+}
+
+fn feed_path(h: &mut Sha256, path: &Path) -> Option<()> {
+    reject_symlink_path(path).ok()?;
+    let m = fs::symlink_metadata(path).ok()?;
+    if !m.file_type().is_file() {
+        return None;
+    }
+    h.update(path.as_os_str().as_encoded_bytes());
+    h.update([0]);
+    feed_meta(h, &m)
 }
 
 struct Host {
@@ -88,21 +121,50 @@ impl Host {
         })
     }
 
+    fn stamp(&self, bin_meta: &fs::Metadata) -> Option<[u8; 32]> {
+        let mut h = Sha256::new();
+        h.update(b"starfish-prover-v1\0");
+        feed_meta(&mut h, bin_meta)?;
+        feed_path(&mut h, &self.manifest)?;
+        let bundled = std::env::current_exe()
+            .ok()
+            .and_then(|e| locate_bundled_manifest(Some(&e)));
+        h.update([u8::from(bundled.is_some())]);
+        if let Some(m) = bundled {
+            feed_path(&mut h, &m)?;
+        }
+        h.update(self.digest.as_bytes());
+        Some(h.finalize().into())
+    }
+
     fn verify(&self, path: &Path) -> Result<(), String> {
-        let file = checked_file(path, MAX_BINARY)?;
+        let (file, meta) = checked_file(path, MAX_BINARY)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if file.metadata().map_err(io_error)?.permissions().mode() & 0o777 != 0o700 {
+            if meta.permissions().mode() & 0o777 != 0o700 {
                 return Err("Reinstall the prover to restore owner-only access.".into());
             }
         }
         drop(file);
+        static CACHE: BoundedPathCache<[u8; 32]> = BoundedPathCache::new();
+        let pre = self.stamp(&meta);
+        if pre.is_some_and(|cur| CACHE.get(path) == Some(cur)) {
+            return Ok(());
+        }
         verify_sidecar_against_manifest(path, &self.manifest)
             .and_then(|()| verify_sidecar_before_spawn(path))
             .map_err(|_| "This file does not match the trusted Starfish prover.".to_owned())?;
         if sha256_file_hex(path).map_err(io_error)? != self.digest {
             return Err("The prover changed during verification.".into());
+        }
+        if let Some(cur) = pre
+            && reject_symlink_path(path).is_ok()
+            && let Ok(post) = fs::symlink_metadata(path)
+            && post.file_type().is_file()
+            && self.stamp(&post) == Some(cur)
+        {
+            CACHE.insert(path.to_path_buf(), cur);
         }
         Ok(())
     }
@@ -112,7 +174,7 @@ impl Host {
         source: &Path,
         approve: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        let src = checked_file(source, MAX_BINARY)?;
+        let (src, _) = checked_file(source, MAX_BINARY)?;
         let dir = self.path.parent().ok_or("Missing install folder.")?;
         reject_symlink_path(&self.path).map_err(io_error)?;
         make_owner_only_dir(dir).map_err(io_error)?;

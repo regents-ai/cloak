@@ -232,28 +232,37 @@ impl NearSidecarClient {
         let answer = self.exchange(DoorRoute::Phala, &req).await.map_err(|b| PhalaAskStop { failure: b.failure, sent: b.delivered })?;
         parse_phala_ask_answer(&answer, route.via_tor())
     }
-    fn take_or_start_helper(&self, slot: &mut Option<RunningHelper>, service: DoorRoute) -> Result<RunningHelper, DoorFailure> {
+    async fn take_or_start_helper(&self, slot: &mut Option<RunningHelper>, service: DoorRoute) -> Result<RunningHelper, DoorFailure> {
         let kept = slot.take().filter(|k| k.path == self.sidecar_path)
             .and_then(|mut k| matches!(k.child.try_wait(), Ok(None)).then_some(k));
-        match kept { Some(h) => Ok(h), None => self.start(service) }
+        match kept { Some(h) => Ok(h), None => self.start(service).await }
     }
     async fn acquire_helper(&self, service: DoorRoute) -> Result<RunningHelper, DoorFailure> {
         let mut slot = NEAR_HELPER.lock().await;
-        self.take_or_start_helper(&mut slot, service)
+        self.take_or_start_helper(&mut slot, service).await
+    }
+    pub(crate) async fn warm_helper(&self, service: DoorRoute) -> Result<(), DoorFailure> {
+        let mut slot = NEAR_HELPER.lock().await;
+        let helper = self.take_or_start_helper(&mut slot, service).await?;
+        *slot = Some(helper);
+        Ok(())
     }
     async fn exchange(&self, service: DoorRoute, request: &Value) -> Result<Value, HelperBroke> {
         let line = encode_helper_request(request).map_err(|failure| HelperBroke { failure, delivered: false })?;
         let mut slot = NEAR_HELPER.lock().await;
-        let mut helper = self.take_or_start_helper(&mut slot, service).map_err(|failure| HelperBroke { failure, delivered: false })?;
+        let mut helper = self.take_or_start_helper(&mut slot, service).await
+            .map_err(|failure| HelperBroke { failure, delivered: false })?;
         let outcome = send_helper_line(&mut helper, service, &line).await.map(|(v, _)| v);
         if outcome.is_ok() { *slot = Some(helper); }
         outcome
     }
-    fn start(&self, service: DoorRoute) -> Result<RunningHelper, DoorFailure> {
+    async fn start(&self, service: DoorRoute) -> Result<RunningHelper, DoorFailure> {
         let start_words = helper_words(service, "didn't start. Install Cloak again, then try again.");
-        cloak_core::verify_sidecar_before_spawn(&self.sidecar_path).map_err(|e| {
-            DoorFailure::unavailable("near_sidecar_integrity_failed", start_words.clone()).with_detail(e.to_string())
-        })?;
+        let verify_path = self.sidecar_path.clone();
+        tokio::task::spawn_blocking(move || cloak_core::verify_sidecar_before_spawn(&verify_path))
+            .await
+            .map_err(|e| DoorFailure::unavailable("near_sidecar_integrity_failed", start_words.clone()).with_detail(e.to_string()))?
+            .map_err(|e| DoorFailure::unavailable("near_sidecar_integrity_failed", start_words.clone()).with_detail(e.to_string()))?;
         let io_err = |w: &str| {
             DoorFailure::internal("near_sidecar_io", start_words.clone()).with_detail(format!("no {w} pipe to cloak-near"))
         };
@@ -546,47 +555,24 @@ impl VeniceClient {
     /// privacy tier (`Private` contractual ZDR vs `Anonymized`), finite USD pricing, and spend
     /// policy per-call cap before any paid chat dispatch or wallet signature.
     pub async fn verify_chat_before_dispatch(
-        &self,
-        api_key: Option<&str>,
-        model_id: &str,
-        settings: &CloudRouteSettings,
-        body_bytes: usize,
+        &self, api_key: Option<&str>, model_id: &str, settings: &CloudRouteSettings, body_bytes: usize,
     ) -> Result<VeniceCatalogModel, DoorFailure> {
         self.verify_model_before_dispatch(VeniceDispatchCheck {
-            api_key,
-            model_id,
-            all_tiers: settings.venice_all_tiers,
-            expected_tier: None,
-            spend_policy: Some(&settings.spend_policy),
-            body_bytes,
-            max_output_tokens: 4_096,
-        })
-        .await
+            api_key, model_id, all_tiers: settings.venice_all_tiers, expected_tier: None,
+            spend_policy: Some(&settings.spend_policy), body_bytes, max_output_tokens: 4_096,
+        }).await
     }
-    pub async fn verify_model_before_dispatch(
-        &self,
-        check: VeniceDispatchCheck<'_>,
-    ) -> Result<VeniceCatalogModel, DoorFailure> {
+    pub async fn verify_model_before_dispatch(&self, check: VeniceDispatchCheck<'_>) -> Result<VeniceCatalogModel, DoorFailure> {
         let raw = self.fetch_text_models_for(check.api_key).await?;
         let models = parse_venice_text_catalog(&raw)?;
-        let spec = validate_venice_model_admission(
-            &models,
-            check.model_id,
-            check.all_tiers,
-            check.expected_tier,
-            None,
-            None,
-        )?;
+        let spec = validate_venice_model_admission(&models, check.model_id, check.all_tiers, check.expected_tier, None, None)?;
         if let Some(policy) = check.spend_policy.filter(|p| p.enabled) {
-            let est_in_tokens = (check.body_bytes as u64).div_ceil(3).max(1);
-            let est_out_tokens = check.max_output_tokens.max(64);
-            let est_micro = ((est_in_tokens as f64) * spec.input_usd_per_mtok
-                + (est_out_tokens as f64) * spec.output_usd_per_mtok)
-                .ceil() as u64;
+            let est_in = (check.body_bytes as u64).div_ceil(3).max(1) as f64;
+            let est_out = check.max_output_tokens.max(64) as f64;
+            let est_micro = (est_in * spec.input_usd_per_mtok + est_out * spec.output_usd_per_mtok).ceil() as u64;
             if est_micro > policy.per_call_limit_micro_usd {
                 return Err(DoorFailure::new(
-                    StatusCode::PAYMENT_REQUIRED,
-                    "budget_limit_exceeded",
+                    StatusCode::PAYMENT_REQUIRED, "budget_limit_exceeded",
                     format!(
                         "Venice live price for '{}' (${:.4}/M in, ${:.4}/M out) exceeds per-call spend cap. Review cap before sending.",
                         spec.id, spec.input_usd_per_mtok, spec.output_usd_per_mtok
@@ -1006,38 +992,22 @@ fn parse_surplus_catalog(models_body: &[u8], markets: Option<&Value>) -> Vec<Sur
             context_length: item.get("context_length").and_then(Value::as_u64), id, }) }).collect() }
 fn parse_surplus_providers(body: &[u8]) -> Result<SurplusProviderCatalog, DoorFailure> {
     let root: Value = serde_json::from_slice(body).map_err(|_| DoorFailure::invalid_upstream())?;
-    if !root.is_object() && !root.is_array() {
-        return Err(DoorFailure::invalid_upstream());
-    }
-    let providers: Vec<SurplusUpstreamProvider> = root
-        .get("providers")
-        .or_else(|| root.get("data"))
-        .or(Some(&root))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    if !root.is_object() && !root.is_array() { return Err(DoorFailure::invalid_upstream()); }
+    let providers: Vec<SurplusUpstreamProvider> = root.get("providers").or_else(|| root.get("data"))
+        .or(Some(&root)).and_then(Value::as_array).into_iter().flatten()
         .filter_map(|i| {
             let id = i.get("id").and_then(Value::as_str)?;
-            let zdr_models = i
-                .get("zdr_models")
-                .or_else(|| i.get("zdrModels"))
-                .and_then(Value::as_array)
-                .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                .unwrap_or_default();
+            let zdr_models = i.get("zdr_models").or_else(|| i.get("zdrModels")).and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
             Some(SurplusUpstreamProvider {
-                id: id.into(),
-                name: i.get("name").and_then(Value::as_str).unwrap_or(id).into(),
+                id: id.into(), name: i.get("name").and_then(Value::as_str).unwrap_or(id).into(),
                 trusted: i.get("trusted").and_then(Value::as_bool).unwrap_or(false),
                 zdr: i.get("zdr").and_then(Value::as_bool).unwrap_or(false),
-                privacy_level: i
-                    .get("privacy_level")
-                    .or_else(|| i.get("privacyLevel"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
+                privacy_level: i.get("privacy_level").or_else(|| i.get("privacyLevel"))
+                    .and_then(Value::as_str).map(str::to_string),
                 zdr_models,
             })
-        })
-        .collect();
+        }).collect();
     Ok(SurplusProviderCatalog {
         zdr_routing_available: root.get("zdr_routing_available").and_then(Value::as_bool).unwrap_or(false),
         min_privacy_available: root.get("min_privacy_available").and_then(Value::as_bool).unwrap_or(false),
@@ -1237,29 +1207,19 @@ pub fn validate_venice_model_admission<'a>(
             ),
         ));
     }
-    if let Some(max_in) = max_input_usd_per_mtok
-        && spec.input_usd_per_mtok > max_in
-    {
-        return Err(DoorFailure::new(
-            StatusCode::PAYMENT_REQUIRED,
-            "venice_price_missing",
-            format!(
-                "Venice input price for '{target}' increased to ${:.4}/M (above reviewed ${max_in:.4}/M). Review pricing before sending.",
-                spec.input_usd_per_mtok
-            ),
-        ));
-    }
-    if let Some(max_out) = max_output_usd_per_mtok
-        && spec.output_usd_per_mtok > max_out
-    {
-        return Err(DoorFailure::new(
-            StatusCode::PAYMENT_REQUIRED,
-            "venice_price_missing",
-            format!(
-                "Venice output price for '{target}' increased to ${:.4}/M (above reviewed ${max_out:.4}/M). Review pricing before sending.",
-                spec.output_usd_per_mtok
-            ),
-        ));
+    for (label, live, reviewed) in [
+        ("input", spec.input_usd_per_mtok, max_input_usd_per_mtok),
+        ("output", spec.output_usd_per_mtok, max_output_usd_per_mtok),
+    ] {
+        if let Some(max_p) = reviewed && live > max_p {
+            return Err(DoorFailure::new(
+                StatusCode::PAYMENT_REQUIRED, "venice_price_missing",
+                format!(
+                    "Venice {label} price for '{target}' increased to ${live:.4}/M \
+                     (above reviewed ${max_p:.4}/M). Review pricing before sending."
+                ),
+            ));
+        }
     }
     Ok(spec)
 }
@@ -1510,15 +1470,23 @@ pub type SenderClientSource = Arc<dyn Fn() -> BoxFuture<'static, Result<Arc<Send
 pub type CloakTorSource = Arc<dyn Fn() -> Option<SocketAddr> + Send + Sync>;
 pub type SurplusGuardReader = Arc<dyn Fn() -> Option<SurplusPaymentGuard> + Send + Sync>;
 pub type SurplusGuardWriter = Arc<dyn Fn(Option<SurplusPaymentGuard>) -> Result<(), String> + Send + Sync>;
+type CachedSenderSlot = (u64, Option<SocketAddr>, Arc<SenderSidecarClient>);
 pub struct CompositeUpstreamAdapter { local: Arc<LoopbackUpstreamAdapter>, credentials: Arc<Mutex<EncryptedCredentialStore>>, settings: Arc<Mutex<CloudRouteSettings>>,
     near_client: Option<NearClientSource>, cloak_tor: Option<CloakTorSource>, helper_sender: Option<SenderClientSource>, vm_sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
     data_dir: Option<PathBuf>, tempo_deposit_path: Option<PathBuf>, tempo_gate: Arc<tokio::sync::Mutex<()>>, surplus_gate: Arc<tokio::sync::Mutex<()>>,
-    surplus_guard_reader: Mutex<Option<SurplusGuardReader>>, surplus_guard_writer: Mutex<Option<SurplusGuardWriter>>, zkapi_client: Mutex<Option<Arc<ZkApiClient>>>, }
+    surplus_guard_reader: Mutex<Option<SurplusGuardReader>>,
+    surplus_guard_writer: Mutex<Option<SurplusGuardWriter>>,
+    zkapi_client: Mutex<Option<Arc<ZkApiClient>>>,
+    spawned_sender: tokio::sync::Mutex<Option<CachedSenderSlot>>,
+    sender_gen: std::sync::atomic::AtomicU64,
+}
 impl CompositeUpstreamAdapter {
     pub fn new(local: Arc<LoopbackUpstreamAdapter>, credentials: Arc<Mutex<EncryptedCredentialStore>>, settings: Arc<Mutex<CloudRouteSettings>>) -> Self { Self {
             local, credentials, settings, near_client: None, cloak_tor: None, helper_sender: None, vm_sender_client: Mutex::new(None), data_dir: None, tempo_deposit_path: None,
             tempo_gate: Arc::new(tokio::sync::Mutex::new(())), surplus_gate: Arc::new(tokio::sync::Mutex::new(())),
-            surplus_guard_reader: Mutex::new(None), surplus_guard_writer: Mutex::new(None), zkapi_client: Mutex::new(None), } }
+            surplus_guard_reader: Mutex::new(None), surplus_guard_writer: Mutex::new(None), zkapi_client: Mutex::new(None),
+            spawned_sender: tokio::sync::Mutex::new(None), sender_gen: std::sync::atomic::AtomicU64::new(0),
+        } }
     pub fn with_near_client(mut self, source: NearClientSource) -> Self { self.near_client = Some(source); self }
     pub fn with_cloak_tor(mut self, source: CloakTorSource) -> Self { self.cloak_tor = Some(source); self }
     pub fn with_helper_sender(mut self, source: SenderClientSource) -> Self { self.helper_sender = Some(source); self }
@@ -1533,7 +1501,16 @@ impl CompositeUpstreamAdapter {
     pub fn vm_sender_client(&self) -> Option<Arc<SenderSidecarClient>> { self.vm_sender_client.lock().ok().and_then(|g| g.clone()) }
     pub fn set_zkapi_client(&self, client: Option<Arc<ZkApiClient>>) { if let Ok(mut g) = self.zkapi_client.lock() { *g = client; } }
     pub fn zkapi_client(&self) -> Option<Arc<ZkApiClient>> { self.zkapi_client.lock().ok().and_then(|g| g.clone()) }
-    pub fn sync_from_config(&self, cfg: &CloakConfig) { if let Ok(mut g) = self.settings.lock() { *g = CloudRouteSettings::from_config(cfg); } }
+    fn drop_spawned_sender(&self) {
+        self.sender_gen.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if let Ok(mut slot) = self.spawned_sender.try_lock() { *slot = None; }
+    }
+    pub fn sync_from_config(&self, cfg: &CloakConfig) {
+        if let Ok(mut g) = self.settings.lock() { *g = CloudRouteSettings::from_config(cfg); }
+        if cfg.offline_session_enforced || cfg.effective_security_profile() == SecurityProfile::LocalOnly {
+            self.drop_spawned_sender();
+        }
+    }
     fn current_settings(&self) -> CloudRouteSettings { self.settings.lock().map(|g| g.clone()).unwrap_or_default() }
     async fn build_near_client(&self, service: DoorRoute) -> Result<NearSidecarClient, DoorFailure> { match &self.near_client { Some(s) => s(service).await, None => NearSidecarClient::discover(service) } }
     fn proof_route(&self, service: DoorRoute, tor: bool) -> Result<NearRoute, DoorFailure> { let words = match (service, self.cloak_tor.is_some()) {
@@ -1643,18 +1620,33 @@ impl CompositeUpstreamAdapter {
             }
             None
         };
+        let mut slot = self.spawned_sender.lock().await;
+        let epoch = self.sender_gen.load(std::sync::atomic::Ordering::Acquire);
+        let reusable = slot.as_ref().and_then(|(cached_epoch, cached_tor, client)| {
+            (*cached_epoch == epoch && *cached_tor == tor_addr && client.is_alive())
+                .then(|| Arc::clone(client))
+        });
+        if let Some(client) = reusable {
+            return Ok(client);
+        }
+        *slot = None;
         let unavailable = || DoorFailure::new(
             StatusCode::SERVICE_UNAVAILABLE, "sender_sidecar_unavailable", "The cloud sender is unavailable. Reopen Cloak.",
         );
         let dir = self.data_dir.clone().ok_or_else(unavailable)?;
-        tokio::task::spawn_blocking(move || {
+        let client = tokio::task::spawn_blocking(move || {
             let bin = locate_sender_sidecar().ok_or_else(unavailable)?;
             let client = match tor_addr {
                 Some(addr) => SenderSidecarClient::spawn_with_tor(&bin, &dir, Some(addr)),
                 None => SenderSidecarClient::spawn(&bin, &dir),
             };
             client.map(Arc::new)
-        }).await.map_err(|_| unavailable())?
+        }).await.map_err(|_| unavailable())??;
+        if self.sender_gen.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            return Err(cloak_stopped());
+        }
+        *slot = Some((epoch, tor_addr, Arc::clone(&client)));
+        Ok(client)
     }
     pub(crate) fn boundless_payer(&self) -> Result<String, DoorFailure> {
         self.wallet_address(WalletKind::Tempo)
@@ -1724,6 +1716,23 @@ impl CompositeUpstreamAdapter {
                 format!("Add your {} API key in Private Cloud.", route.provider_name()),
             ))
     }
+    fn route_uses_tor(route: DoorRoute, s: &CloudRouteSettings) -> bool {
+        use DoorRoute as R;
+        match route {
+            R::Local | R::Antseed => false,
+            R::Zkapi => true,
+            R::Near => s.near_tor,
+            R::PrimeInference => s.prime_tor,
+            R::Pearl => s.pearl_tor,
+            R::Gray => s.gray_via_tor,
+            R::Blackthorn => s.blackthorn_tor,
+            R::OrbioGateway | R::OrbioIncognito => s.orbio_tor,
+            R::Venice | R::Tempo | R::Surplus | R::BoundlessX402 | R::BoundlessKey | R::OpenRouter
+            | R::Engy | R::DeepInfra | R::AkashMl | R::Malibu | R::Chutes | R::OpenGradientPrivate
+            | R::OpenGradientVerified | R::Phala | R::Dolphin | R::Fireworks | R::Lutheos | R::Morph
+            | R::Fluence | R::OffRouter => s.token_tor,
+        }
+    }
     async fn compat_transport(
         &self, route: DoorRoute, s: &CloudRouteSettings, identity: &str,
     ) -> Result<crate::openai_compat::CompatTransport, DoorFailure> {
@@ -1733,14 +1742,7 @@ impl CompositeUpstreamAdapter {
         {
             return crate::openai_compat::CompatTransport::direct();
         }
-        let via_tor = match route {
-            DoorRoute::PrimeInference => s.prime_tor,
-            DoorRoute::Pearl => s.pearl_tor,
-            DoorRoute::Gray => s.gray_via_tor,
-            DoorRoute::Blackthorn => s.blackthorn_tor,
-            DoorRoute::OrbioGateway | DoorRoute::OrbioIncognito => s.orbio_tor,
-            _ => s.token_tor,
-        };
+        let via_tor = Self::route_uses_tor(route, s);
         if matches!(route, DoorRoute::Fluence | DoorRoute::OffRouter) {
             if !via_tor {
                 return crate::openai_compat::CompatTransport::direct();
@@ -2040,18 +2042,44 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     let (s, key, transport) = self.prepare_compat(route, identity, route != DoorRoute::Antseed).await?;
                     crate::providers::compat_stream(route, &s, &key.unwrap_or_default(), openai_body, redaction_map, transport).await
                 }
-                DoorRoute::Tempo => {
-                    let model = json_model_field(&openai_body);
+                _ => {
+                    let model = (route == DoorRoute::Tempo).then(|| json_model_field(&openai_body)).flatten();
                     let raw = self.complete(route, openai_body, identity).await?;
                     crate::provider_stream::completion_stream(raw, route.destination_host(), model, redaction_map)
-                }
-                _ => {
-                    let raw = self.complete(route, openai_body, identity).await?;
-                    crate::provider_stream::completion_stream(raw, route.destination_host(), None, redaction_map)
                 }
             }
         })
     }
+    fn warm_transport<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            use DoorRoute as R;
+            let s = self.current_settings();
+            match route {
+                R::Near | R::Phala => {
+                    let tor = Self::route_uses_tor(route, &s);
+                    if self.proof_route(route, tor).is_ok()
+                        && let Ok(client) = self.build_near_client(route).await
+                    {
+                        let _ = client.warm_helper(route).await;
+                    }
+                }
+                R::Venice | R::Tempo | R::Surplus | R::BoundlessX402 | R::PrimeInference
+                | R::BoundlessKey | R::OpenRouter | R::Engy | R::DeepInfra | R::AkashMl | R::Dolphin
+                | R::Fireworks | R::Lutheos | R::Morph | R::Malibu | R::Chutes | R::OrbioGateway
+                | R::Pearl | R::Gray => {
+                    let _ = self.provider_sender(Self::route_uses_tor(route, &s)).await;
+                }
+                R::Blackthorn
+                    if s.blackthorn_connection_mode == cloak_core::BlackthornConnectionMode::DirectCvm =>
+                {
+                    let _ = self.provider_sender(s.blackthorn_tor).await;
+                }
+                R::Local | R::Blackthorn | R::Zkapi | R::Antseed | R::Fluence | R::OffRouter
+                | R::OrbioIncognito | R::OpenGradientPrivate | R::OpenGradientVerified => {}
+            }
+        })
+    }
+    fn teardown_cloud_transports(&self) { self.drop_spawned_sender(); }
     fn embeddings<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         self.local.embeddings(route, openai_body)
     }

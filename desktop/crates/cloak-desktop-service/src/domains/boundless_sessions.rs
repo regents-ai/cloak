@@ -9,24 +9,28 @@
 //! - Owner presence verification never holds `ServiceInner`'s mutex and revalidates
 //!   `(service_generation, policy_epoch, spend_policy_fingerprint)` before committing.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use cloak_core::boundless::PROTOCOL_MAX_MICRO_USD;
-use cloak_core::security_profile::DoorRoute;
+use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_core::spend_guard::{SpendPolicy, SpendSnapshot, format_micro_usd};
 use cloak_core::vault::WalletKind;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
-use crate::domains::door_gateway::load_readonly_cloak_config as load_readonly_config;
+use crate::domains::lifecycle::read_legacy_config_with_readonly as load_readonly_config;
 use crate::domains::types::{ConnectedAppSpendLimits, ServiceError, ServiceEventKind};
 use crate::domains::workspace_agent::runtime::{
     load_provider_api_key_readonly, load_provider_wallet_readonly,
 };
 use crate::service::{DesktopService, ServiceInner, broadcast_workspace_update, wire_to_profile};
+
+fn blocked(msg: impl Into<String>) -> ServiceError {
+    ServiceError::ExecutionBlocked(msg.into())
+}
 
 pub const BOUNDLESS_SESSION_DURATION_SECS: u64 = 3600;
 pub const BOUNDLESS_MIN_QUOTE_MICRO_USD: u64 = 1_000;
@@ -40,12 +44,7 @@ pub const BOUNDLESS_BASE_PRESET_CAPS: &[u64] = &[
     25_000_000, // $25.00
 ];
 
-pub const BOUNDLESS_TEMPO_PRESET_CAPS: &[u64] = &[
-    1_000_000,  // $1.00
-    5_000_000,  // $5.00
-    10_000_000, // $10.00
-    25_000_000, // $25.00
-];
+pub const BOUNDLESS_TEMPO_PRESET_CAPS: &[u64] = &[1_000_000, 5_000_000, 10_000_000, 25_000_000];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -390,10 +389,7 @@ pub fn cloud_route_next_in_cycle(route: DoorRoute) -> DoorRoute {
     TRAY_CYCLE_CLOUD_ROUTES[idx]
 }
 
-pub(super) fn next_allowed_route(
-    current: DoorRoute,
-    profile: cloak_core::security_profile::SecurityProfile,
-) -> DoorRoute {
+pub(super) fn next_allowed_route(current: DoorRoute, profile: SecurityProfile) -> DoorRoute {
     let mut next = current;
     for _ in TRAY_CYCLE_CLOUD_ROUTES {
         next = cloud_route_next_in_cycle(next);
@@ -497,7 +493,7 @@ pub struct CloudAgentRoutingSnapshot {
     pub token_tor: bool,
     pub tor_available: bool,
     pub can_toggle_tor: bool,
-    pub security_profile: cloak_core::security_profile::SecurityProfile,
+    pub security_profile: SecurityProfile,
     pub offline: bool,
     pub paranoid: bool,
     pub blocked: bool,
@@ -554,31 +550,29 @@ impl BoundlessRuntimeState {
 /// Checked pure-integer USD parser (up to 6 fractional digits, optional leading `$` and
 /// thousands commas). Rejects empty, negative, `NaN`, `Inf`, zero, >6 decimals, and overflow.
 pub fn parse_usd_micros_checked(raw: &str) -> Result<u64, String> {
-    let mut s = raw.trim();
-    if let Some(rest) = s.strip_prefix('$') {
-        s = rest.trim();
-    }
+    const BAD: &str = "Enter a valid USD amount (up to 6 decimals).";
+    const BIG: &str = "USD amount is too large.";
+    let s = raw.trim().strip_prefix('$').unwrap_or(raw.trim()).trim();
     if s.is_empty() {
         return Err("Enter a USD amount greater than $0.".into());
     }
-    if s.starts_with('-') || s.starts_with('+') {
+    if s.starts_with(['-', '+']) {
         return Err("Enter a positive USD amount (up to 6 decimals).".into());
     }
     let mut parts = s.split('.');
-    let raw_whole = parts.next().unwrap_or("");
-    let raw_frac = parts.next();
+    let (raw_whole, raw_frac) = (parts.next().unwrap_or(""), parts.next());
     if parts.next().is_some() {
         return Err("Enter a valid USD amount with at most one decimal point.".into());
     }
     let whole_clean = if raw_whole.contains(',') {
         let groups: Vec<&str> = raw_whole.split(',').collect();
-        if groups.len() < 2
-            || !(1..=3).contains(&groups[0].len())
-            || !groups[0].bytes().all(|b| b.is_ascii_digit())
-            || !groups[1..]
+        let ok = groups.len() >= 2
+            && (1..=3).contains(&groups[0].len())
+            && groups[0].bytes().all(|b| b.is_ascii_digit())
+            && groups[1..]
                 .iter()
-                .all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
-        {
+                .all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()));
+        if !ok {
             return Err("Enter a valid USD amount (e.g. 5.00 or 25.50).".into());
         }
         groups.concat()
@@ -593,31 +587,26 @@ pub fn parse_usd_micros_checked(raw: &str) -> Result<u64, String> {
         || !frac_str.bytes().all(|b| b.is_ascii_digit())
         || frac_str.len() > 6
     {
-        return Err("Enter a valid USD amount (up to 6 decimals).".into());
+        return Err(BAD.into());
     }
-    let whole: u64 = whole_clean
-        .parse()
-        .map_err(|_| "USD amount is too large.".to_owned())?;
-    let scaled = whole
-        .checked_mul(1_000_000)
-        .ok_or_else(|| "USD amount is too large.".to_owned())?;
-    let frac: u64 = if frac_str.is_empty() {
+    let scaled = whole_clean
+        .parse::<u64>()
+        .ok()
+        .and_then(|w| w.checked_mul(1_000_000))
+        .ok_or(BIG)?;
+    let frac = if frac_str.is_empty() {
         0
     } else {
-        let parsed: u64 = frac_str
-            .parse()
-            .map_err(|_| "Enter a valid USD amount (up to 6 decimals).".to_owned())?;
-        parsed
+        frac_str
+            .parse::<u64>()
+            .map_err(|_| BAD)?
             .checked_mul(10u64.pow((6 - frac_str.len()) as u32))
-            .ok_or_else(|| "USD amount is too large.".to_owned())?
+            .ok_or(BIG)?
     };
-    let total = scaled
-        .checked_add(frac)
-        .ok_or_else(|| "USD amount is too large.".to_owned())?;
-    if total == 0 {
-        return Err("Enter a USD amount greater than $0.".into());
-    }
-    Ok(total)
+    let total = scaled.checked_add(frac).ok_or(BIG)?;
+    (total > 0)
+        .then_some(total)
+        .ok_or_else(|| "Enter a USD amount greater than $0.".into())
 }
 
 /// Per-request ceiling derived from `SpendPolicy.per_call_limit_micro_usd` when Spend Guard is
@@ -639,20 +628,15 @@ pub fn max_boundless_session_budget_micro_usd(
     if !policy.enabled {
         return None;
     }
-    let Some(snap) = snapshot else {
-        let mut cap = policy.daily_limit_micro_usd;
-        if let Some(m) = policy.monthly_limit_micro_usd {
-            cap = cap.min(m);
-        }
-        return Some(cap);
-    };
-    if snap.corruption.is_some() {
+    if snapshot.is_some_and(|s| s.corruption.is_some()) {
         return Some(0);
     }
-    let mut cap = snap.remaining_today_micro_usd(policy.daily_limit_micro_usd);
-    if let Some(m) = policy.monthly_limit_micro_usd {
-        cap = cap.min(snap.remaining_this_month_micro_usd(m));
-    }
+    let daily = snapshot.map_or(policy.daily_limit_micro_usd, |s| {
+        s.remaining_today_micro_usd(policy.daily_limit_micro_usd)
+    });
+    let cap = policy.monthly_limit_micro_usd.map_or(daily, |m| {
+        daily.min(snapshot.map_or(m, |s| s.remaining_this_month_micro_usd(m)))
+    });
     Some(cap)
 }
 
@@ -691,18 +675,15 @@ pub fn validate_boundless_session_budget(
 }
 
 pub(crate) fn spend_policy_fingerprint(policy: &SpendPolicy) -> String {
-    let raw = serde_json::to_vec(policy).unwrap_or_default();
-    let mut hasher = Sha256::new();
-    hasher.update(&raw);
-    hex::encode(hasher.finalize())
+    hex::encode(Sha256::digest(
+        serde_json::to_vec(policy).unwrap_or_default(),
+    ))
 }
 
 impl DesktopService {
     pub(crate) fn live_spend_policy_and_snapshot(&self) -> (SpendPolicy, Option<SpendSnapshot>) {
         if let Some(door) = self.door_spend_sink() {
-            let policy = door.config().spend_policy;
-            let snap = door.spend_snapshot();
-            return (policy, Some(snap));
+            return (door.config().spend_policy, Some(door.spend_snapshot()));
         }
         let (ws_root, ro) = {
             let g = self.lock_inner();
@@ -711,8 +692,10 @@ impl DesktopService {
                 g.readonly_host_dir.clone(),
             )
         };
-        let cfg = load_readonly_config(&ws_root, ro.as_deref());
-        (cfg.spend_policy, None)
+        (
+            load_readonly_config(&ws_root, ro.as_deref()).spend_policy,
+            None,
+        )
     }
 
     fn boundless_token_tor(
@@ -749,16 +732,19 @@ impl DesktopService {
             )
         };
         let token_tor = self.boundless_token_tor(&ws_root, ro.as_deref());
-        let payer_address =
-            load_provider_wallet_readonly(WalletKind::Tempo, &ws_root, ro.as_deref())
-                .ok()
-                .flatten()
-                .map(|(addr, _)| addr);
-        let api_key_ready =
-            load_provider_api_key_readonly("boundless_key", &ws_root, ro.as_deref())
+        let (payer_address, api_key_ready) = std::thread::scope(|s| {
+            let wallet = s.spawn(|| {
+                load_provider_wallet_readonly(WalletKind::Tempo, &ws_root, ro.as_deref())
+                    .ok()
+                    .flatten()
+                    .map(|(addr, _)| addr)
+            });
+            let key_ok = load_provider_api_key_readonly("boundless_key", &ws_root, ro.as_deref())
                 .ok()
                 .flatten()
                 .is_some();
+            (wallet.join().unwrap_or(None), key_ok)
+        });
         let wallet_ready = payer_address.is_some();
 
         BoundlessServiceSnapshot {
@@ -794,14 +780,14 @@ impl DesktopService {
         let (policy, spend_snap) = self.live_spend_policy_and_snapshot();
         let spend_fp = spend_policy_fingerprint(&policy);
         if policy.enabled && rail.requires_wallet_payment() {
-            use cloak_core::spend_guard::PaymentNetworkId;
+            use cloak_core::spend_guard::PaymentNetworkId::{Base, Tempo};
             let network = if rail == BoundlessRailKind::Tempo {
-                PaymentNetworkId::Tempo
+                Tempo
             } else {
-                PaymentNetworkId::Base
+                Base
             };
             if !policy.allowed_networks.contains(&network) {
-                return Err(ServiceError::ExecutionBlocked(format!(
+                return Err(blocked(format!(
                     "{} is disabled in spending settings.",
                     rail.label()
                 )));
@@ -811,25 +797,23 @@ impl DesktopService {
         let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
 
         let resolved_budget: Option<u64> = match (rail, custom_usd_input, budget_micro_usd) {
-            (BoundlessRailKind::ApiKey, _, _) => None,
-            (_, Some(raw), _) => {
-                let parsed =
-                    parse_usd_micros_checked(raw).map_err(ServiceError::ExecutionBlocked)?;
-                let validated = validate_boundless_session_budget(rail, parsed, 0, max_allowed)
-                    .map_err(ServiceError::ExecutionBlocked)?;
-                Some(validated)
-            }
-            (_, None, Some(micros)) => {
-                let validated = validate_boundless_session_budget(rail, micros, 0, max_allowed)
-                    .map_err(ServiceError::ExecutionBlocked)?;
-                Some(validated)
-            }
+            (BoundlessRailKind::ApiKey | BoundlessRailKind::Tempo, None, None)
+            | (BoundlessRailKind::ApiKey, _, _) => None,
             (BoundlessRailKind::BaseX402, None, None) => {
-                return Err(ServiceError::ExecutionBlocked(
-                    "Choose a preset or enter a custom 1-hour Base x402 spending cap.".into(),
+                return Err(blocked(
+                    "Choose a preset or enter a custom 1-hour Base x402 spending cap.",
                 ));
             }
-            (BoundlessRailKind::Tempo, None, None) => None,
+            (_, raw, micros) => {
+                let amount = match raw {
+                    Some(s) => parse_usd_micros_checked(s).map_err(blocked)?,
+                    None => micros.unwrap_or(0),
+                };
+                Some(
+                    validate_boundless_session_budget(rail, amount, 0, max_allowed)
+                        .map_err(blocked)?,
+                )
+            }
         };
 
         let (ws_root, ro, fixture_mode, policy_epoch, service_gen, auth_gen) = {
@@ -840,19 +824,18 @@ impl DesktopService {
                 ));
             }
             if g.meta.offline_session_enforced {
-                return Err(ServiceError::ExecutionBlocked(
-                    "Boundless sessions are unavailable while Offline Session is active.".into(),
+                return Err(blocked(
+                    "Boundless sessions are unavailable while Offline Session is active.",
                 ));
             }
-            let profile = wire_to_profile(&g.meta.security_profile);
-            if !profile.allows_token_inference() {
-                return Err(ServiceError::ExecutionBlocked(
-                    "Switch Allowed connections to Private Cloud to authorize Boundless.".into(),
+            if !wire_to_profile(&g.meta.security_profile).allows_token_inference() {
+                return Err(blocked(
+                    "Switch Allowed connections to Private Cloud to authorize Boundless.",
                 ));
             }
             if g.meta.apps_paused {
-                return Err(ServiceError::ExecutionBlocked(
-                    "Resume Connected Apps before granting a Boundless session.".into(),
+                return Err(blocked(
+                    "Resume Connected Apps before granting a Boundless session.",
                 ));
             }
             (
@@ -866,65 +849,46 @@ impl DesktopService {
         };
 
         let token_tor = self.boundless_token_tor(&ws_root, ro.as_deref());
-        let transport = if token_tor {
-            "tor".to_owned()
-        } else {
-            "direct".to_owned()
-        };
+        let transport = if token_tor { "tor" } else { "direct" }.to_owned();
         let payer = if rail.requires_wallet_payment() {
-            let wallet = load_provider_wallet_readonly(WalletKind::Tempo, &ws_root, ro.as_deref())
-                .map_err(ServiceError::Runtime)?;
-            let Some((addr, _)) = wallet else {
-                return Err(ServiceError::ExecutionBlocked(
-                    "Create or fund your Boundless wallet in Cloud & Credits first.".into(),
-                ));
-            };
+            let (addr, _) =
+                load_provider_wallet_readonly(WalletKind::Tempo, &ws_root, ro.as_deref())
+                    .map_err(ServiceError::Runtime)?
+                    .ok_or_else(|| {
+                        blocked("Create or fund your Boundless wallet in Cloud & Credits first.")
+                    })?;
             Some(addr)
         } else {
-            let key = load_provider_api_key_readonly("boundless_key", &ws_root, ro.as_deref())
-                .map_err(ServiceError::Runtime)?;
-            if key.is_none() {
-                return Err(ServiceError::ExecutionBlocked(
-                    "Add your Boundless API key in Cloud & Credits first.".into(),
-                ));
-            }
+            load_provider_api_key_readonly("boundless_key", &ws_root, ro.as_deref())
+                .map_err(ServiceError::Runtime)?
+                .ok_or_else(|| blocked("Add your Boundless API key in Cloud & Credits first."))?;
             None
         };
 
         let trimmed_model = model.trim().to_owned();
         if rail.requires_wallet_payment() && !fixture_mode {
             let model_label = if trimmed_model.is_empty() {
-                "selected Boundless model".to_owned()
+                "selected Boundless model"
             } else {
-                trimmed_model.clone()
+                &trimmed_model
             };
-            let cap_phrase = match resolved_budget {
-                Some(b) => format!("up to {}", format_micro_usd(b)),
-                None => "under your active Spend Guard limits".into(),
-            };
+            let cap_phrase = resolved_budget.map_or_else(
+                || "under your active Spend Guard limits".into(),
+                |b| format!("up to {}", format_micro_usd(b)),
+            );
             let reason = format!(
-                "allow {} to spend {} on {} for Boundless · {} for 1 hour",
+                "allow {} to spend {cap_phrase} on {} for Boundless · {model_label} for 1 hour",
                 scope.label(),
-                cap_phrase,
                 rail.label(),
-                model_label
             );
             self.owner_presence_auth
                 .verify_presence(&reason, auth_gen)
-                .map_err(|e| {
-                    ServiceError::ExecutionBlocked(format!(
-                        "Owner authentication cancelled or failed: {e}"
-                    ))
-                })?;
+                .map_err(|e| blocked(format!("Owner authentication cancelled or failed: {e}")))?;
         }
 
         let (live_policy, _) = self.live_spend_policy_and_snapshot();
         let live_fp = spend_policy_fingerprint(&live_policy);
         let now = Instant::now();
-        let expires_at = now + Duration::from_secs(BOUNDLESS_SESSION_DURATION_SECS);
-        let expires_at_unix = Utc::now().timestamp() + BOUNDLESS_SESSION_DURATION_SECS as i64;
-        let effective_per_call = resolved_budget.map_or(per_call, |b| per_call.min(b));
-
         let mut g = self.lock_inner();
         if g.meta.locked
             || g.meta.offline_session_enforced
@@ -933,9 +897,8 @@ impl DesktopService {
             || g.meta.service_generation != service_gen
             || live_fp != spend_fp
         {
-            return Err(ServiceError::ExecutionBlocked(
-                "Security posture or spending rules changed during approval. Review and try again."
-                    .into(),
+            return Err(blocked(
+                "Security posture or spending rules changed during approval. Review and try again.",
             ));
         }
 
@@ -949,11 +912,11 @@ impl DesktopService {
             policy_epoch,
             service_generation: service_gen,
             spend_policy_fingerprint: spend_fp,
-            per_call_cap_micro_usd: effective_per_call,
+            per_call_cap_micro_usd: resolved_budget.map_or(per_call, |b| per_call.min(b)),
             budget_micro_usd: resolved_budget,
             used_micro_usd: 0,
-            expires_at,
-            expires_at_unix,
+            expires_at: now + Duration::from_secs(BOUNDLESS_SESSION_DURATION_SECS),
+            expires_at_unix: Utc::now().timestamp() + BOUNDLESS_SESSION_DURATION_SECS as i64,
         };
         let snap = session.snapshot(now);
         replace_session(&mut g, Some(session));
@@ -987,31 +950,28 @@ impl DesktopService {
         nanocode: bool,
     ) -> Result<(Option<Uuid>, u64), String> {
         let (spend_fp, per_call) = spend;
-        if nanocode {
-            if g.meta.locked {
-                return Err("Unlock Cloak before running Nanocode in the cloud.".into());
-            }
-            if g.meta.offline_session_enforced {
-                return Err(
-                    "Nanocode in the cloud is paused while Offline Session is active.".into(),
-                );
-            }
-            if g.meta.apps_paused {
-                return Err("Resume Connected Apps before running Nanocode in the cloud.".into());
-            }
-            if !wire_to_profile(&g.meta.security_profile).allows_token_inference() {
-                return Err(
-                    "Switch Allowed connections to Private Cloud to run Nanocode in the cloud."
-                        .into(),
-                );
-            }
-        } else if g.meta.locked {
-            return Err("Unlock Cloak before sending to Boundless.".into());
-        } else if g.meta.offline_session_enforced {
-            return Err("End the offline session before sending to Boundless.".into());
-        } else if g.meta.apps_paused {
+        let pick = |nc: &str, plain: &str| if nanocode { nc } else { plain }.to_owned();
+        if g.meta.locked {
+            return Err(pick(
+                "Unlock Cloak before running Nanocode in the cloud.",
+                "Unlock Cloak before sending to Boundless.",
+            ));
+        }
+        if g.meta.offline_session_enforced {
+            return Err(pick(
+                "Nanocode in the cloud is paused while Offline Session is active.",
+                "End the offline session before sending to Boundless.",
+            ));
+        }
+        if g.meta.apps_paused {
+            return Err(pick(
+                "Resume Connected Apps before running Nanocode in the cloud.",
+                "Connected Apps is paused. Review app access before resuming in Apps.",
+            ));
+        }
+        if nanocode && !wire_to_profile(&g.meta.security_profile).allows_token_inference() {
             return Err(
-                "Connected Apps is paused. Review app access before resuming in Apps.".into(),
+                "Switch Allowed connections to Private Cloud to run Nanocode in the cloud.".into(),
             );
         }
         // A provider key never draws from another provider's wallet session.
@@ -1030,6 +990,11 @@ impl DesktopService {
                 g.meta.apps_paused,
             ) && s.matches_request(rail, model, transport, payer)
         });
+        let auth_err = |rail_name, cap_desc, tail| {
+            format!(
+                "Authorize a 1-hour {rail_name} session ({cap_desc}) above the composer or in Cloud → Boundless before {tail}."
+            )
+        };
         match (rail, session) {
             (BoundlessRailKind::BaseX402 | BoundlessRailKind::Tempo, Some(s)) => {
                 let rem = s.remaining_micro_usd().unwrap_or(u64::MAX);
@@ -1038,21 +1003,20 @@ impl DesktopService {
                     per_call.min(s.per_call_cap_micro_usd).min(rem),
                 ))
             }
-            (BoundlessRailKind::BaseX402, None) if nanocode => Err(
-                "Authorize a 1-hour Base x402 session (preset or custom USD cap) above the \
-                 composer or in Cloud → Boundless before running Nanocode on Base x402."
-                    .into(),
-            ),
-            (BoundlessRailKind::BaseX402, None) => Err(
-                "Authorize a 1-hour Base x402 session (preset or custom USD cap) above the \
-                 composer or in Cloud → Boundless before paying on Base."
-                    .into(),
-            ),
-            (BoundlessRailKind::Tempo, None) if nanocode => Err(
-                "Authorize a 1-hour Tempo session (standard limits or custom USD cap) above the \
-                 composer or in Cloud → Boundless before running Nanocode on Tempo."
-                    .into(),
-            ),
+            (BoundlessRailKind::BaseX402, None) => Err(auth_err(
+                "Base x402",
+                "preset or custom USD cap",
+                if nanocode {
+                    "running Nanocode on Base x402"
+                } else {
+                    "paying on Base"
+                },
+            )),
+            (BoundlessRailKind::Tempo, None) if nanocode => Err(auth_err(
+                "Tempo",
+                "standard limits or custom USD cap",
+                "running Nanocode on Tempo",
+            )),
             (BoundlessRailKind::Tempo, None) => Ok((None, per_call)),
             (BoundlessRailKind::ApiKey, maybe_s) => Ok((maybe_s.map(|s| s.session_id), per_call)),
         }
@@ -1084,9 +1048,8 @@ impl DesktopService {
         payer: Option<&str>,
     ) -> Result<u64, String> {
         let (spend_fp, per_call) = self.live_cloud_limits(false);
-        let g = self.lock_inner();
         Self::resolve_cloud_session(
-            &g,
+            &self.lock_inner(),
             (&spend_fp, per_call),
             route,
             model,
@@ -1172,34 +1135,31 @@ impl DesktopService {
         {
             return Err("Project folder access was revoked.".into());
         }
-        if let Some(sid) = pass.session_id {
-            let Some(session) = g
-                .boundless
-                .active_session
-                .as_ref()
-                .filter(|s| s.session_id == sid)
-            else {
-                return Err("The 1-hour Boundless session ended.".into());
-            };
-            if !session.is_live(
-                now,
-                g.meta.policy_epoch,
-                g.meta.service_generation,
-                &spend_fp,
-                g.meta.apps_paused,
-            ) || !session.matches_request(
-                BoundlessRailKind::from_route_id(pass.route.as_str())
-                    .ok_or("The payment method changed.")?,
-                &pass.model,
-                &pass.transport,
-                pass.payer.as_deref(),
-            ) {
-                return Err("The 1-hour Boundless session expired or reached its budget.".into());
-            }
-            let rem = session.remaining_micro_usd().unwrap_or(per_call);
-            return Ok(per_call.min(session.per_call_cap_micro_usd).min(rem));
+        let Some(sid) = pass.session_id else {
+            return Ok(per_call);
+        };
+        let Some(session) = g
+            .boundless
+            .active_session
+            .as_ref()
+            .filter(|s| s.session_id == sid)
+        else {
+            return Err("The 1-hour Boundless session ended.".into());
+        };
+        let rail = BoundlessRailKind::from_route_id(pass.route.as_str())
+            .ok_or("The payment method changed.")?;
+        if !session.is_live(
+            now,
+            g.meta.policy_epoch,
+            g.meta.service_generation,
+            &spend_fp,
+            g.meta.apps_paused,
+        ) || !session.matches_request(rail, &pass.model, &pass.transport, pass.payer.as_deref())
+        {
+            return Err("The 1-hour Boundless session expired or reached its budget.".into());
         }
-        Ok(per_call)
+        let rem = session.remaining_micro_usd().unwrap_or(per_call);
+        Ok(per_call.min(session.per_call_cap_micro_usd).min(rem))
     }
 
     /// Checks active 1-hour Base x402 / Tempo session for an Ask turn (without an `AgentPass`)
@@ -1213,9 +1173,8 @@ impl DesktopService {
         reserved: bool,
     ) -> Result<(Option<Uuid>, u64), String> {
         let (spend_fp, per_call) = self.live_cloud_limits(reserved);
-        let g = self.lock_inner();
         Self::resolve_cloud_session(
-            &g,
+            &self.lock_inner(),
             (&spend_fp, per_call),
             rail.door_route(),
             model,
@@ -1257,20 +1216,19 @@ impl DesktopService {
             broadcast_workspace_update(&mut g, None);
             return Err("The 1-hour Boundless session expired or policy changed.".into());
         }
+        let quote = format_micro_usd(amount_micro_usd);
         if amount_micro_usd > session.per_call_cap_micro_usd {
+            let cap = format_micro_usd(session.per_call_cap_micro_usd);
             return Err(format!(
-                "Quote ({}) exceeds the per-request cap ({}).",
-                format_micro_usd(amount_micro_usd),
-                format_micro_usd(session.per_call_cap_micro_usd)
+                "Quote ({quote}) exceeds the per-request cap ({cap})."
             ));
         }
         if let Some(rem) = session.remaining_micro_usd()
             && amount_micro_usd > rem
         {
+            let rem_s = format_micro_usd(rem);
             return Err(format!(
-                "Quote ({}) exceeds remaining 1-hour session budget ({}).",
-                format_micro_usd(amount_micro_usd),
-                format_micro_usd(rem)
+                "Quote ({quote}) exceeds remaining 1-hour session budget ({rem_s})."
             ));
         }
         session.used_micro_usd = session.used_micro_usd.saturating_add(amount_micro_usd);
@@ -1319,39 +1277,43 @@ impl DesktopService {
     pub fn cloud_routing_snapshot(&self) -> CloudAgentRoutingSnapshot {
         let door = self.door_gateway_snapshot();
         let (app_states, _) = self.connected_app_snapshot();
-        let rt = self.lock_inner().door_gateway.get();
-        let (default, suspended) = rt
-            .as_ref()
-            .map(|r| r.door_state.connected_app_route())
-            .unwrap_or((DoorRoute::Local, true));
-        let cfg = rt
-            .as_ref()
-            .map(|r| r.door_state.config())
-            .unwrap_or_default();
-        let spend_fp = spend_policy_fingerprint(&cfg.spend_policy);
-        let per_call_cap_micro_usd = effective_boundless_per_call_cap_micro_usd(&cfg.spend_policy);
-        let (selected_route, profile, offline, locked, apps_paused, tor_available, session) = {
+        let (default, suspended, cfg, selected_route, profile, flags, session) = {
             let g = self.lock_inner();
-            let choice = door.active_policy.selected_route(default, suspended);
+            let (default, suspended, cfg) = g.door_gateway.get().map_or_else(
+                || (DoorRoute::Local, true, Default::default()),
+                |r| {
+                    let (d, s) = r.door_state.connected_app_route();
+                    (d, s, r.door_state.config())
+                },
+            );
+            let spend_fp = spend_policy_fingerprint(&cfg.spend_policy);
             (
-                choice,
+                default,
+                suspended,
+                cfg,
+                door.active_policy.selected_route(default, suspended),
                 wire_to_profile(&g.meta.security_profile),
-                g.meta.offline_session_enforced,
-                g.meta.locked,
-                g.meta.apps_paused,
-                g.meta.tor_available,
+                (
+                    g.meta.offline_session_enforced,
+                    g.meta.locked,
+                    g.meta.apps_paused,
+                    g.meta.tor_available,
+                    g.has_external_readonly_host(),
+                ),
                 current_session(&g, &spend_fp),
             )
         };
+        let per_call_cap_micro_usd = effective_boundless_per_call_cap_micro_usd(&cfg.spend_policy);
+        let (offline, locked, apps_paused, tor_available, has_external_ro) = flags;
         let effective_profile = if offline {
-            cloak_core::security_profile::SecurityProfile::LocalOnly
+            SecurityProfile::LocalOnly
         } else {
             profile
         };
         let paranoid = door.paranoid.enabled;
         let route_allowed = effective_profile.route_refusal(selected_route).is_none();
         let mut routed_agent_count = 0usize;
-        let mut daily_caps = std::collections::BTreeSet::new();
+        let mut daily_caps = BTreeSet::new();
         let mut skipped_local_only_apps = Vec::new();
         let mut skipped_paused_apps = Vec::new();
         let mut incompatible_apps = Vec::new();
@@ -1391,18 +1353,13 @@ impl DesktopService {
             && route_allowed
             && (default.is_cloud() || routed_agent_count > 0);
         let blocked = locked || offline || apps_paused || !route_allowed;
-        let token_tor = if selected_route == DoorRoute::Zkapi {
-            true
-        } else if cloud_route_uses_tor_toggle(selected_route) {
-            cfg.firewall_snapshot.token_tor
-        } else {
-            false
-        };
+        let token_tor = selected_route == DoorRoute::Zkapi
+            || (cloud_route_uses_tor_toggle(selected_route) && cfg.firewall_snapshot.token_tor);
         let can_toggle_tor = !locked
             && !offline
             && !paranoid
             && !effective_profile.enforces_tor_and_cover()
-            && !self.has_external_readonly_host()
+            && !has_external_ro
             && cloud_route_uses_tor_toggle(selected_route);
         let active_session_label = session.as_ref().map(|s| {
             let rem = s
@@ -1468,6 +1425,14 @@ impl DesktopService {
         }
     }
 
+    fn apply_cloud_route(
+        &self,
+        change: CloudRouteChange,
+    ) -> Result<CloudAgentRoutingSnapshot, ServiceError> {
+        self.change_connected_app_route(change)?;
+        Ok(self.cloud_routing_snapshot())
+    }
+
     /// Toggles Cloud Agent Routing ON or OFF for ANY cloud `DoorRoute` through Door's
     /// single revision-aware Connected Apps gateway.
     /// Explicit per-app `local_only` and `is_paused` rules are never silently overridden,
@@ -1477,12 +1442,11 @@ impl DesktopService {
         enable: bool,
         route: Option<DoorRoute>,
     ) -> Result<CloudAgentRoutingSnapshot, ServiceError> {
-        self.change_connected_app_route(if enable {
+        self.apply_cloud_route(if enable {
             CloudRouteChange::Enable(route)
         } else {
             CloudRouteChange::Disable
-        })?;
-        Ok(self.cloud_routing_snapshot())
+        })
     }
 
     /// Changing the provider never turns Cloud on or overrides an explicit app route.
@@ -1490,31 +1454,27 @@ impl DesktopService {
         &self,
         route: DoorRoute,
     ) -> Result<CloudAgentRoutingSnapshot, ServiceError> {
-        self.change_connected_app_route(if route.is_cloud() {
+        self.apply_cloud_route(if route.is_cloud() {
             CloudRouteChange::Select(route)
         } else {
             CloudRouteChange::Disable
-        })?;
-        Ok(self.cloud_routing_snapshot())
+        })
     }
 
     pub fn cloud_routing_cycle_route(&self) -> Result<CloudAgentRoutingSnapshot, ServiceError> {
-        self.change_connected_app_route(CloudRouteChange::Cycle)?;
-        Ok(self.cloud_routing_snapshot())
+        self.apply_cloud_route(CloudRouteChange::Cycle)
     }
 
     pub fn cloud_routing_set_tor(
         &self,
         use_tor: bool,
     ) -> Result<CloudAgentRoutingSnapshot, ServiceError> {
-        let snap = self.cloud_routing_snapshot();
-        if !snap.can_toggle_tor {
-            return Err(ServiceError::ExecutionBlocked(
-                "Transport mode cannot be toggled for this provider or posture.".into(),
+        if !self.cloud_routing_snapshot().can_toggle_tor {
+            return Err(blocked(
+                "Transport mode cannot be toggled for this provider or posture.",
             ));
         }
-        self.door_gateway_set_token_tor(use_tor)
-            .map_err(ServiceError::ExecutionBlocked)?;
+        self.door_gateway_set_token_tor(use_tor).map_err(blocked)?;
         Ok(self.cloud_routing_snapshot())
     }
 
@@ -1529,40 +1489,34 @@ impl DesktopService {
         let rt = {
             let g = self.lock_inner();
             if g.meta.locked {
-                return Err(ServiceError::ExecutionBlocked(
-                    "Unlock Cloak before updating spending caps.".into(),
-                ));
+                return Err(blocked("Unlock Cloak before updating spending caps."));
             }
             if g.meta.service_generation != generation {
-                return Err(ServiceError::ExecutionBlocked(
-                    "Session changed. Reopen Connected Apps before updating spending caps.".into(),
+                return Err(blocked(
+                    "Session changed. Reopen Connected Apps before updating spending caps.",
                 ));
             }
-            g.door_gateway.get().ok_or_else(|| {
-                ServiceError::ExecutionBlocked("App rules are unavailable.".into())
-            })?
+            g.door_gateway
+                .get()
+                .ok_or_else(|| blocked("App rules are unavailable."))?
         };
         if rt.is_readonly_or_closed() {
-            return Err(ServiceError::ExecutionBlocked(
-                "App rules are read-only in this session.".into(),
-            ));
+            return Err(blocked("App rules are read-only in this session."));
         }
         let (apps, read_err) = rt.door_state.file_app_states();
         if let Some(err) = read_err {
-            return Err(ServiceError::ExecutionBlocked(format!(
-                "Could not read Connected Apps: {err}"
-            )));
+            return Err(blocked(format!("Could not read Connected Apps: {err}")));
         }
         let (default, suspended) = rt.door_state.connected_app_route();
         let mut eligible = 0;
         let mut changes = Vec::new();
         for app in apps {
-            let Some(mut policy) = app.effective else {
+            let Some(mut policy) = app
+                .effective
+                .filter(|p| !suspended && uses_cloud_route(p, default))
+            else {
                 continue;
             };
-            if suspended || !uses_cloud_route(&policy, default) {
-                continue;
-            }
             eligible += 1;
             if policy.daily_limit_micro_usd == daily_limit_micro_usd {
                 continue;
@@ -1573,15 +1527,15 @@ impl DesktopService {
                 per_request_limit_micro_usd: policy.per_request_limit_micro_usd,
             }
             .validate()
-            .map_err(|reason| {
-                ServiceError::ExecutionBlocked(format!(
-                    "{}: {reason} No caps changed.",
-                    app.saved.name
-                ))
-            })?;
+            .map_err(|reason| blocked(format!("{}: {reason} No caps changed.", app.saved.name)))?;
             policy.daily_limit_micro_usd = daily_limit_micro_usd;
             changes.push((app.saved, app.revision, policy));
         }
+        let notify = || {
+            let mut g = self.lock_inner();
+            g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
+            broadcast_workspace_update(&mut g, None);
+        };
         let total = changes.len();
         let mut written = 0usize;
         for (saved, revision, policy) in changes {
@@ -1589,10 +1543,8 @@ impl DesktopService {
                 .door_state
                 .edit_file_app(saved.id, revision, Some(policy))
             {
-                let mut g = self.lock_inner();
-                g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
-                broadcast_workspace_update(&mut g, None);
-                return Err(ServiceError::ExecutionBlocked(format!(
+                notify();
+                return Err(blocked(format!(
                     "Saved {written} of {total} changes. Check {} in Per-App Spend Caps: {e}",
                     saved.name
                 )));
@@ -1600,9 +1552,7 @@ impl DesktopService {
             written += 1;
         }
         if written != 0 {
-            let mut g = self.lock_inner();
-            g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
-            broadcast_workspace_update(&mut g, None);
+            notify();
         }
         Ok(BulkAllowanceOutcome {
             eligible,

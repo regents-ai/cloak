@@ -27,7 +27,7 @@ mod enabled {
     use cloak_core::security_profile::SecurityProfile;
     use cloak_core::{yukon as yk, yukon_ops as yko};
     use cloak_pack_work_markets::yukon as pack_yk;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use uuid::Uuid;
 
     use crate::domains::types::PresenceEvidence;
@@ -71,7 +71,10 @@ mod enabled {
     }
 
     impl DesktopService {
-        fn yukon_posture(&self, action: &str) -> Result<(SecurityProfile, bool, u64), YukonError> {
+        fn yukon_posture(
+            &self,
+            action: &str,
+        ) -> Result<(SecurityProfile, bool, u64, PathBuf), YukonError> {
             self.with_inner(|g| {
                 if g.meta.locked {
                     return Err(pack_yk::yerr(
@@ -83,6 +86,7 @@ mod enabled {
                     wire_to_profile(&g.meta.security_profile),
                     g.meta.offline_session_enforced,
                     g.meta.policy_epoch,
+                    g.data_dir(),
                 ))
             })
         }
@@ -92,16 +96,13 @@ mod enabled {
             action: &str,
             f: impl FnOnce(&Path) -> Result<T, YukonError>,
         ) -> Result<T, YukonError> {
-            self.yukon_posture(action)?;
-            f(&self.data_dir())
+            let (_, _, _, dir) = self.yukon_posture(action)?;
+            f(&dir)
         }
 
         fn extend_yukon_private_terms(&self, terms: &mut Vec<String>) {
-            let ro = self.with_inner(|g| g.readonly_host_dir.clone());
-            pack_yk::extend_private_terms_from_dirs(
-                std::iter::once(self.data_dir()).chain(ro),
-                terms,
-            );
+            let (dir, ro) = self.with_inner(|g| (g.data_dir(), g.readonly_host_dir.clone()));
+            pack_yk::extend_private_terms_from_dirs(std::iter::once(dir).chain(ro), terms);
         }
 
         pub fn yukon_load_offline_state(
@@ -109,21 +110,6 @@ mod enabled {
             selected_track_id: Option<Uuid>,
         ) -> YukonOfflineState {
             pack_yk::load_offline_state_readonly(&self.data_dir(), selected_track_id)
-        }
-
-        pub fn yukon_save_offline_cache(
-            &self,
-            cache: &YukonOfflineCache,
-        ) -> Result<(), YukonError> {
-            self.with_yukon_unlocked("saving Yukon offline cache", |d| {
-                pack_yk::save_offline_cache_in(d, cache)
-            })
-        }
-
-        pub fn yukon_clear_offline_data(&self, clear_ledger: bool) -> Result<usize, YukonError> {
-            self.with_yukon_unlocked("clearing Yukon offline data", |d| {
-                pack_yk::clear_offline_data_in(d, clear_ledger)
-            })
         }
 
         pub fn yukon_start_fetch(
@@ -134,7 +120,7 @@ mod enabled {
             tor_socks_proxy: Option<String>,
         ) -> Result<(ActiveYukonFetch, smol::channel::Receiver<YukonFetchEvent>), YukonError>
         {
-            let (profile, offline, _) = self.yukon_posture("fetching live Yukon data")?;
+            let (profile, offline, _, _) = self.yukon_posture("fetching live Yukon data")?;
             pack_yk::validate_fetch_posture(profile, offline, via_tor, tor_socks_proxy.as_deref())?;
             let (id, req) = pack_yk::build_yukon_request(generation, kind);
             let (tx, rx) = smol::channel::bounded(1);
@@ -175,6 +161,10 @@ mod enabled {
         }
 
         yukon_unlocked_ops! {
+            pub fn yukon_save_offline_cache(&self, cache: &YukonOfflineCache) -> Result<(), YukonError>
+                ["saving Yukon offline cache"] |d| pack_yk::save_offline_cache_in(d, cache);
+            pub fn yukon_clear_offline_data(&self, clear_ledger: bool) -> Result<usize, YukonError>
+                ["clearing Yukon offline data"] |d| pack_yk::clear_offline_data_in(d, clear_ledger);
             pub fn yukon_inspect_checkout(&self, req: YukonCheckoutInspectRequest)
                 -> Result<YukonCheckoutInspectReply, YukonError>
                 ["inspecting a Yukon checkout"] |_d| yk::inspect_checkout(req);
@@ -219,24 +209,25 @@ mod enabled {
             expected_epoch: u64,
             ttl_secs: i64,
         ) -> Result<YukonSubmissionOp, YukonError> {
+            let yerr = pack_yk::yerr;
             if expected_candidate_sha256.trim().is_empty() {
-                return Err(pack_yk::yerr(
+                return Err(yerr(
                     "invalid_params",
                     "Reviewed candidate digest is required before approving.",
                 ));
             }
-            let (profile, offline, epoch) = {
+            let (profile, offline, epoch, dir) = {
                 let mut g = self.lock_inner();
                 if g.meta.locked {
-                    return Err(pack_yk::yerr(
+                    return Err(yerr(
                         "yukon_locked",
                         "Cloak is locked; Yukon approval was not minted.",
                     ));
                 }
-                if g.meta.service_generation != expected_gen
-                    || g.meta.policy_epoch != expected_epoch
+                if (g.meta.service_generation, g.meta.policy_epoch)
+                    != (expected_gen, expected_epoch)
                 {
-                    return Err(pack_yk::yerr(
+                    return Err(yerr(
                         "yukon_posture_changed",
                         "Session or security posture changed during confirmation; Yukon approval was not minted.",
                     ));
@@ -247,7 +238,7 @@ mod enabled {
                     presence,
                     true,
                 ) {
-                    return Err(pack_yk::yerr(
+                    return Err(yerr(
                         "yukon_presence_required",
                         "Fresh verified OS owner presence is required before approving a Yukon submission.",
                     ));
@@ -256,27 +247,28 @@ mod enabled {
                     wire_to_profile(&g.meta.security_profile),
                     g.meta.offline_session_enforced,
                     g.meta.policy_epoch,
+                    g.data_dir(),
                 )
             };
             let policy = yko::policy_snapshot_from_posture(profile, offline, epoch, Utc::now())?;
-            let current = pack_yk::list_ops_readonly(&self.data_dir(), None)?
+            let current = pack_yk::list_ops_readonly(&dir, None)?
                 .into_iter()
                 .find(|op| op.op_id == op_id)
-                .ok_or_else(|| pack_yk::yerr("yukon_not_found", "Proposal not found."))?;
+                .ok_or_else(|| yerr("yukon_not_found", "Proposal not found."))?;
             if current.phase != YukonOpPhase::PendingOwnerApproval {
-                return Err(pack_yk::yerr(
+                return Err(yerr(
                     "yukon_invalid_phase",
                     "Proposal is no longer awaiting owner approval.",
                 ));
             }
             if current.candidate_sha256 != expected_candidate_sha256 {
-                return Err(pack_yk::yerr(
+                return Err(yerr(
                     "artifact_digest_mismatch",
                     "Proposal changed during confirmation. Review the updated proposal again.",
                 ));
             }
             yko::approve_proposal(
-                &self.data_dir(),
+                &dir,
                 op_id,
                 &policy,
                 self.owner_principal_id,

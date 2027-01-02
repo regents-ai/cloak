@@ -20,7 +20,7 @@ use cloak_core::security_profile::SecurityProfile as SP;
 use cloak_core::state::{FreeMemory, ProofFreshness};
 use cloak_core::trust_bundle::{RECEIPT_SCHEMA_VERSION, formal_verification_catalog};
 use cloak_desktop_service::domains::door_gateway::{
-    CoverLogClear, DoorGatewayConfig, ModelPreferences,
+    CoverLogClear, DoorGatewayConfig, DoorGatewaySnapshot, ModelPreferences,
 };
 use cloak_desktop_service::domains::kv_cache::{KvCacheMode, KvCacheRuntimeSnapshot};
 use cloak_platform::chrome::{
@@ -536,6 +536,7 @@ impl WorkspaceWindow {
     pub(super) fn render_tab_status_proofs(
         &self,
         narrow: bool,
+        door: &DoorGatewaySnapshot,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let sess = self.session.read(cx).clone();
@@ -551,7 +552,6 @@ impl WorkspaceWindow {
             Some(("security", t)) => t.clone(),
             _ => "Send a sample alert without changing your proofs or expiry dates.".into(),
         };
-        let door = self.service.door_gateway_snapshot();
         let port = door.bound_port.unwrap_or(door.configured_port);
         let caps = PlatformCapabilities::current();
         let expiry_dis =
@@ -715,7 +715,7 @@ impl WorkspaceWindow {
                     (
                         "CloakDoor Loopback",
                         format!("localhost:{port}"),
-                        door_gateway_short_status(&door).to_owned(),
+                        door_gateway_short_status(door).to_owned(),
                     ),
                     (
                         "Policy Epoch / Gen",
@@ -1064,6 +1064,7 @@ impl WorkspaceWindow {
     pub(super) fn render_tab_advanced(
         &self,
         narrow: bool,
+        door: &DoorGatewaySnapshot,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let sess = self.session.read(cx).clone();
@@ -1077,7 +1078,6 @@ impl WorkspaceWindow {
             st.restore_confirm_open,
         );
         let in_break = break_mode != BM::Normal;
-        let door = self.service.door_gateway_snapshot();
         let active_port = door.bound_port.unwrap_or(door.configured_port);
         let policy = sess.pack_policy();
         let readonly = in_break || sess.locked || self.service.has_external_readonly_host();
@@ -1301,7 +1301,7 @@ impl WorkspaceWindow {
         };
         let door_sub = format!(
             "localhost:{active_port} · {} · {} handled (loopback 127.0.0.1 only).",
-            door_gateway_short_status(&door),
+            door_gateway_short_status(door),
             Format::plural(door.requests_handled as usize, "request", "requests")
         );
         let door_bar = UiSurface::row_wrap().gap_1().children(self.door_btns(
@@ -1316,7 +1316,7 @@ impl WorkspaceWindow {
             Some(A::SpendGuard),
         );
         p.srow("CloakDoor Gateway", door_sub, door_bar);
-        p.door_extras(&door, readonly, true);
+        p.door_extras(door, readonly, true);
         let spend_sub = format!(
             "Daily cap: {} · Monthly: {} · Per-call: {}",
             Format::usd_micros(eff_daily),
@@ -1667,6 +1667,7 @@ impl WorkspaceWindow {
     pub(super) fn render_tab_developer(
         &self,
         narrow: bool,
+        door: &DoorGatewaySnapshot,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let sess = self.session.read(cx).clone();
@@ -1697,15 +1698,15 @@ impl WorkspaceWindow {
             st.tripwire_hud.generation(),
         );
         let hidden = prefs.hidden_spheres.clone();
-        let door = self.service.door_gateway_snapshot();
         let port = door.bound_port.unwrap_or(door.configured_port);
         let door_status = if door.running {
             DoorStatusKind::Open
-        } else if let Some(e) = door.last_error {
+        } else if let Some(e) = door.last_error.clone() {
             DoorStatusKind::Refused(e)
         } else {
             DoorStatusKind::Closed
         };
+        let ws = self.service.workspace_agent_snapshot();
         let pending = self.inbox.read(cx).pending_count();
         let tray = TrayPanelModel::build(TrayPanelInput {
             door_paused: door.paused,
@@ -1731,7 +1732,7 @@ impl WorkspaceWindow {
             &CommandWheelContext {
                 profile: from_core_profile(sess.security_profile),
                 offline_session_enforced: sess.offline_session_enforced,
-                local_ready: !self.service.workspace_agent_snapshot().missing_local_model,
+                local_ready: !ws.missing_local_model,
                 connected_apps_count: if break_mode == BM::One { 1 } else { 3 },
                 apps_paused: sess.apps_paused,
                 pending_proposals_count: pending,
@@ -1798,11 +1799,7 @@ impl WorkspaceWindow {
         };
         let staged = helpers.iter().filter(|(_, _, p)| p.is_some()).count();
         let chunks = self.chat.read(cx).replay.total_chunks_emitted;
-        let threads = self
-            .service
-            .workspace_agent_snapshot()
-            .thread_summaries
-            .len();
+        let threads = ws.thread_summaries.len();
         let mut p = Page::with_act(
             self,
             "settings-pane-developer",

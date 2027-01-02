@@ -19,10 +19,14 @@ use cloak_desktop_service::domains::workspace_agent::execution_guest::{
     ExecutionBackendDescriptor, ExecutionHostBackendKind, current_host_has_execution_backend,
 };
 use cloak_desktop_service::{LocalPickerModel, ModelInventoryEntry};
-use cloak_ui_kit::Format;
+use cloak_ui_kit::{BreakUiMode, Format};
 use serde::Deserialize;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum ModelCategoryTab {
@@ -281,16 +285,20 @@ pub(crate) fn friendly_os_name(os: &str) -> &'static str {
 }
 
 pub(crate) fn detect_host_hardware() -> HostHardwareSummary {
-    let ram = detect_system_memory_gib().unwrap_or(16);
-    HostHardwareSummary {
-        ram_gib: ram.min(u32::MAX as u64) as u32,
-        gpu_backend: detect_gpu_backend().label().to_owned(),
-        os_label: format!(
-            "{} ({})",
-            friendly_os_name(std::env::consts::OS),
-            std::env::consts::ARCH
-        ),
-    }
+    static HW: std::sync::OnceLock<HostHardwareSummary> = std::sync::OnceLock::new();
+    HW.get_or_init(|| {
+        let ram = detect_system_memory_gib().unwrap_or(16);
+        HostHardwareSummary {
+            ram_gib: ram.min(u32::MAX as u64) as u32,
+            gpu_backend: detect_gpu_backend().label().to_owned(),
+            os_label: format!(
+                "{} ({})",
+                friendly_os_name(std::env::consts::OS),
+                std::env::consts::ARCH
+            ),
+        }
+    })
+    .clone()
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -462,6 +470,28 @@ pub(crate) fn build_local_model_catalog(
     build_local_model_catalog_with_space(host_installed, observed_statuses, hw, None)
 }
 
+fn curated_catalog_with_fallbacks()
+-> &'static (Vec<CatalogModelSpec>, BTreeMap<String, CatalogModelSpec>) {
+    static CACHE: std::sync::OnceLock<(Vec<CatalogModelSpec>, BTreeMap<String, CatalogModelSpec>)> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        let list = load_curated_catalog(None).unwrap_or_default();
+        let by_name: BTreeSet<&str> = list.iter().map(|s| s.manifest_name.as_str()).collect();
+        let mut fallbacks = BTreeMap::new();
+        for raw in tested_models() {
+            if !by_name.contains(raw.id.as_str())
+                && let Some(name) = raw.built_in_model_name.as_deref()
+                && !by_name.contains(name)
+                && !fallbacks.contains_key(name)
+                && let Ok(spec) = find_curated_model(name, None)
+            {
+                fallbacks.insert(name.to_owned(), spec);
+            }
+        }
+        (list, fallbacks)
+    })
+}
+
 pub(crate) fn build_local_model_catalog_with_space(
     host_installed: &[ModelInventoryEntry],
     observed_statuses: &BTreeMap<String, InstalledModelStatus>,
@@ -469,7 +499,7 @@ pub(crate) fn build_local_model_catalog_with_space(
     free: Option<u64>,
 ) -> Vec<LocalModelEntry> {
     let (mut entries, mut seen_keys) = (Vec::new(), BTreeSet::new());
-    let curated_list = load_curated_catalog(None).unwrap_or_default();
+    let (curated_list, fallbacks) = curated_catalog_with_fallbacks();
     let curated_by_manifest: BTreeMap<_, _> = curated_list
         .iter()
         .map(|s| (s.manifest_name.as_str(), s))
@@ -480,18 +510,11 @@ pub(crate) fn build_local_model_catalog_with_space(
             continue;
         }
         let manifest = raw.built_in_model_name.as_deref();
-        let fallback_spec;
-        let curated = match curated_by_manifest
+        let curated = curated_by_manifest
             .get(raw.id.as_str())
             .or_else(|| manifest.and_then(|n| curated_by_manifest.get(n)))
             .copied()
-        {
-            Some(spec) => Some(spec),
-            None => {
-                fallback_spec = manifest.and_then(|n| find_curated_model(n, None).ok());
-                fallback_spec.as_ref()
-            }
-        };
+            .or_else(|| manifest.and_then(|n| fallbacks.get(n)));
         seen_keys.insert(raw.id.clone());
         seen_keys.extend(raw.built_in_model_name.clone());
         seen_keys.extend(curated.map(|s| s.id.clone()));
@@ -528,7 +551,7 @@ pub(crate) fn build_local_model_catalog_with_space(
         ));
     }
 
-    for spec in &curated_list {
+    for spec in curated_list {
         if seen_keys.contains(&spec.id)
             || seen_keys.contains(&spec.manifest_name)
             || !is_model_runnable_on_host(&spec.id, &spec.engine, hw.is_apple_silicon())
@@ -641,6 +664,122 @@ pub(crate) fn append_adopted_local_models(
             highlight_tag: Some("Swarm / Local Adopted".into()),
             ..Default::default()
         });
+    }
+}
+
+pub(crate) fn is_model_selected(m: &LocalModelEntry, selected_id: Option<&str>) -> bool {
+    selected_id.is_some_and(|sel| sel == m.id || m.pinned_catalog_id.as_deref() == Some(sel))
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ModelsCatalogView {
+    pub all_models: Arc<Vec<LocalModelEntry>>,
+    pub cat_models: Arc<Vec<LocalModelEntry>>,
+    pub observed_rc: Rc<BTreeMap<String, InstalledModelStatus>>,
+    pub search_hit: Option<&'static str>,
+    pub recommended_ix: Option<usize>,
+    pub rec_in_cat: bool,
+    pub installed_count: usize,
+    pub fit_count: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct ModelsCatalogCache {
+    all_key: Option<u64>,
+    cat_key: Option<u64>,
+    view: ModelsCatalogView,
+}
+
+impl ModelsCatalogCache {
+    pub(crate) fn resolve(
+        &mut self,
+        (host_installed, observed, adopted, hw): (
+            &[ModelInventoryEntry],
+            &BTreeMap<String, InstalledModelStatus>,
+            &[LocalPickerModel],
+            &HostHardwareSummary,
+        ),
+        (free, break_mode, active_cat): (Option<u64>, BreakUiMode, ModelCategoryTab),
+        (search_model, selected_model, active_dl): (
+            Option<&'static str>,
+            Option<&str>,
+            Option<&crate::spheres::local::model_download::ActiveDownloadView>,
+        ),
+    ) -> ModelsCatalogView {
+        let mut h = DefaultHasher::new();
+        std::mem::discriminant(&break_mode).hash(&mut h);
+        (free, host_installed.len(), observed.len()).hash(&mut h);
+        for m in host_installed {
+            (&m.id, m.installed, m.has_partials).hash(&mut h);
+        }
+        for (k, s) in observed {
+            (k, &s.spec.id, &s.spec.manifest_name, s.installed).hash(&mut h);
+            (s.has_partials, s.installed_bytes, s.partial_bytes).hash(&mut h);
+        }
+        for m in adopted.iter().filter(|m| m.imported && m.installed) {
+            (&m.model_id, &m.display_name, &m.manifest_name, &m.engine).hash(&mut h);
+            (m.total_bytes, m.context_tokens, m.runnable_on_host).hash(&mut h);
+        }
+        let all_key = h.finish();
+        if self.all_key != Some(all_key) {
+            let mut live = build_local_model_catalog_with_space(host_installed, observed, hw, free);
+            append_adopted_local_models(&mut live, adopted);
+            let all = crate::spheres::local::break_ui::apply_models_break_ui(live, break_mode);
+            self.view.installed_count = all.iter().filter(|m| m.installed).count();
+            self.view.recommended_ix = all.iter().position(|m| m.recommended_for_host);
+            self.view.all_models = Arc::new(all);
+            self.view.observed_rc = Rc::new(observed.clone());
+            self.all_key = Some(all_key);
+            self.cat_key = None;
+        }
+        let mut ch = DefaultHasher::new();
+        let dl_key = active_dl.map(|d| (&d.catalog_key, &d.spec_id, &d.manifest_name));
+        (all_key, active_cat, search_model, selected_model, dl_key).hash(&mut ch);
+        let cat_key = ch.finish();
+        if self.cat_key != Some(cat_key) {
+            let (ram, best_id) = (hw.ram_gib, best_fit_orcarouter_mlx_id(hw));
+            let result = search_model.filter(|id| self.view.all_models.iter().any(|m| m.id == *id));
+            let mut cat: Vec<_> = self
+                .view
+                .all_models
+                .iter()
+                .filter(|m| {
+                    result.map_or_else(|| model_matches_category(m, active_cat), |id| m.id == id)
+                })
+                .cloned()
+                .collect();
+            let unc = active_cat == ModelCategoryTab::UncensoredAbliterated;
+            let rank = |m: &LocalModelEntry| {
+                let dl = active_dl
+                    .is_some_and(|d| d.matches_model(&m.id, m.pinned_catalog_id.as_deref()));
+                let best = unc && best_id == Some(m.id.as_str()) && ram >= m.min_ram_gib;
+                (
+                    m.installed,
+                    is_model_selected(m, selected_model),
+                    dl,
+                    m.has_partials,
+                    m.min_ram_gib <= ram,
+                    m.recommended_for_host,
+                    best,
+                )
+            };
+            cat.sort_by(|a, b| match rank(b).cmp(&rank(a)) {
+                std::cmp::Ordering::Equal if unc => {
+                    b.working_memory_gb.total_cmp(&a.working_memory_gb)
+                }
+                ord => ord,
+            });
+            self.view.search_hit = result;
+            self.view.fit_count = cat.iter().filter(|m| m.min_ram_gib <= ram).count();
+            self.view.rec_in_cat = self
+                .view
+                .recommended_ix
+                .and_then(|ix| self.view.all_models.get(ix))
+                .is_some_and(|r| cat.iter().any(|m| m.id == r.id));
+            self.view.cat_models = Arc::new(cat);
+            self.cat_key = Some(cat_key);
+        }
+        self.view.clone()
     }
 }
 

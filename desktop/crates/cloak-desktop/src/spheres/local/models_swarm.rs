@@ -2,11 +2,10 @@
 
 mod model_row;
 
-use crate::spheres::local::break_ui::apply_models_break_ui;
 use crate::spheres::local::catalog::{
-    LocalModelEntry, ModelCategoryTab, append_adopted_local_models, best_fit_orcarouter_mlx_id,
-    build_local_model_catalog_with_space, detect_host_hardware, external_decision_launch_commands,
-    inspect_kv_cache_readonly, is_orcarouter_abliterated_mlx, model_matches_category,
+    LocalModelEntry, ModelCategoryTab, best_fit_orcarouter_mlx_id, detect_host_hardware,
+    external_decision_launch_commands, inspect_kv_cache_readonly, is_model_selected,
+    is_orcarouter_abliterated_mlx,
 };
 use crate::spheres::local::content_tools::read_input_trimmed;
 use crate::spheres::local::model_download::{
@@ -72,6 +71,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 const DOWNLOAD_CANCEL_GRACE: Duration = Duration::from_millis(2_500);
@@ -728,52 +728,26 @@ impl WorkspaceWindow {
             .or_else(|| ui.selected_model_id.clone());
         let models_dir = self.local_models_dir();
         let free = agent_snap.missing_model_guidance.available_disk_bytes;
-        let mut live_models = build_local_model_catalog_with_space(
-            &host.local_models,
-            &ui.observed_model_statuses,
-            &hw,
-            free,
-        );
-        append_adopted_local_models(&mut live_models, &agent_snap.local_models);
-        let all_models = apply_models_break_ui(live_models, break_mode);
-        let result = ui
-            .search_model
-            .filter(|id| all_models.iter().any(|m| m.id == *id));
-        let mut cat_models: Vec<LocalModelEntry> = all_models
-            .iter()
-            .filter(|m| {
-                result.map_or_else(|| model_matches_category(m, active_cat), |id| m.id == id)
-            })
-            .cloned()
-            .collect();
-        let is_dl = |m: &LocalModelEntry| {
-            active_dl
-                .as_ref()
-                .is_some_and(|d| d.matches_model(&m.id, m.pinned_catalog_id.as_deref()))
-        };
-        let uncensored = active_cat == ModelCategoryTab::UncensoredAbliterated;
-        let rank = |m: &LocalModelEntry| {
+        let cached = ui.models_cache.borrow_mut().resolve(
             (
-                m.installed,
-                is_model_selected(m, selected_model.as_deref()),
-                is_dl(m),
-                m.has_partials,
-                m.min_ram_gib <= ram,
-                m.recommended_for_host,
-                uncensored && is_best_fit(m),
-            )
-        };
-        cat_models.sort_by(|a, b| {
-            let ord = rank(b).cmp(&rank(a));
-            if ord.is_eq() && uncensored {
-                b.working_memory_gb.total_cmp(&a.working_memory_gb)
-            } else {
-                ord
-            }
-        });
-        let recommended = all_models.iter().find(|m| m.recommended_for_host);
-        let rec_in_cat = recommended.is_some_and(|r| cat_models.iter().any(|m| m.id == r.id));
-        let installed_count = all_models.iter().filter(|m| m.installed).count();
+                &host.local_models,
+                &ui.observed_model_statuses,
+                &agent_snap.local_models,
+                &hw,
+            ),
+            (free, break_mode, active_cat),
+            (
+                ui.search_model,
+                selected_model.as_deref(),
+                active_dl.as_ref(),
+            ),
+        );
+        let all_models = cached.all_models;
+        let cat_models = cached.cat_models;
+        let result = cached.search_hit;
+        let recommended = cached.recommended_ix.and_then(|ix| all_models.get(ix));
+        let rec_in_cat = cached.rec_in_cat;
+        let installed_count = cached.installed_count;
         let (mode_label, posture_tone) = download_mode(profile, offline);
         let posture_label = if online_ok {
             "Direct HTTPS downloads enabled".into()
@@ -791,7 +765,7 @@ impl WorkspaceWindow {
             )
         });
         let blocked_label = ui.blocked_download_label.clone();
-        let observed_models = ui.observed_model_statuses.clone();
+        let observed_models = cached.observed_rc;
         let models_scroll = ui.models_scroll.clone();
         let hero_zone = self.render_models_hero_zone(
             model_row::ModelsHeroSpec {
@@ -811,7 +785,7 @@ impl WorkspaceWindow {
             cx,
         );
         let tour_banner = self.render_models_tour_banner(tour_step, sess.locked, cx);
-        let fit_count = cat_models.iter().filter(|m| m.min_ram_gib <= ram).count();
+        let fit_count = cached.fit_count;
         let cat_zone = self.render_models_category_zone(
             &all_models,
             active_cat,
@@ -898,19 +872,20 @@ impl WorkspaceWindow {
                     cx,
                 )
             };
-            if break_mode == BreakUiMode::Huge || cat_models.len() > 40 {
-                let (decisions, rows): (Vec<_>, Vec<_>) =
-                    cat_models.into_iter().partition(|m| m.is_external_decision);
+            if break_mode == BreakUiMode::Huge || (tour_step != Some(2) && cat_models.len() > 16) {
+                let (dec_ix, row_ix): (Vec<usize>, Vec<usize>) =
+                    (0..cat_models.len()).partition(|&i| cat_models[i].is_external_decision);
+                let rows = Arc::clone(&cat_models);
                 UiSurface::col()
-                    .children(decisions.iter().map(|m| render_card(m, cx)))
+                    .children(dec_ix.into_iter().map(|i| render_card(&cat_models[i], cx)))
                     .child(render_virtual_rows(
                         "models-virtual-list",
-                        rows.len(),
+                        row_ix.len(),
                         if narrow_320 { 264.0 } else { 208.0 },
                         520.0,
                         &models_scroll,
                         cx,
-                        move |_, ix, _, cx| render_card(&rows[ix], cx),
+                        move |_, ix, _, cx| render_card(&rows[row_ix[ix]], cx),
                     ))
                     .into_any_element()
             } else {
@@ -3700,10 +3675,6 @@ fn download_mode(profile: SecurityProfile, offline: bool) -> (&'static str, Priv
         (false, SecurityProfile::AnonCloud) => ("Anon cloud", PrivacyBadgeTone::AnonymousTor),
         (false, SecurityProfile::LocalOnly) => ("Local only", PrivacyBadgeTone::LocalOnly),
     }
-}
-
-fn is_model_selected(m: &LocalModelEntry, selected_id: Option<&str>) -> bool {
-    selected_id.is_some_and(|sel| sel == m.id || m.pinned_catalog_id.as_deref() == Some(sel))
 }
 
 fn render_model_source_row(

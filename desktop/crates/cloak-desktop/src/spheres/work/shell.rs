@@ -80,8 +80,7 @@ impl Render for WorkWorkbenchView {
         let break_mode = self.break_ui_mode(cx);
         let spec = self.active_tab.spec();
         let blockers = self.active_blockers(&sess, cx);
-        let filtered = self.filtered_rows(cx);
-        let (shown, total) = (filtered.len(), self.total_tab_row_count());
+        let total = self.total_tab_row_count();
         let caps = self.service.platform_capabilities();
         let honesty = platform_honesty_notice(self.active_tab, &caps);
         let vp = window.viewport_size();
@@ -126,6 +125,12 @@ impl Render for WorkWorkbenchView {
         let yukon = self.active_tab == WorkTabId::Yukon && live;
         let full_panel =
             visa || yukon || self.active_tab == WorkTabId::Imd || db_non_host || (live && !pack_on);
+        let filtered = if full_panel {
+            Vec::new()
+        } else {
+            self.filtered_rows(cx)
+        };
+        let shown = filtered.len();
         let has_row_list =
             !live || !matches!(self.active_tab, WorkTabId::Overview | WorkTabId::Antseed);
         let has_filter = !self.filter_query.trim().is_empty() || self.active_facet != "All";

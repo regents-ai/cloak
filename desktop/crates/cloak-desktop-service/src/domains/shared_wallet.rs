@@ -160,21 +160,34 @@ fn registration(row: &cloak_core::state::ConnectedAppRecord) -> [u8; 32] {
 }
 
 impl DesktopService {
-    fn shared_session(&self) -> Result<(u64, u64), String> {
+    fn shared_session_state(&self) -> Result<((u64, u64), bool, PathBuf), String> {
         let g = self.lock_inner();
         if g.meta.locked || g.fixture_mode || g.has_external_readonly_host() {
             return Err("Unlock a writable Cloak profile to manage wallets.".into());
         }
-        Ok((g.meta.service_generation, g.meta.policy_epoch))
+        Ok((
+            (g.meta.service_generation, g.meta.policy_epoch),
+            g.meta.apps_paused,
+            g.data_dir(),
+        ))
+    }
+
+    fn shared_session(&self) -> Result<(u64, u64), String> {
+        self.shared_session_state().map(|(session, _, _)| session)
     }
 
     fn read_wallets(&self) -> Result<(Snapshot, u64), String> {
-        let session = self.shared_session()?;
-        let dir = self.data_dir();
-        let view = shared_wallet::snapshot(&dir)?;
-        let access = WalletAccess::at(&dir);
-        let (grants, pending) = access.owner_snapshot()?;
-        let (apps, err) = self.connected_app_rules();
+        let (session, _, dir) = self.shared_session_state()?;
+        let (view, (grants, pending), (apps, err)) = std::thread::scope(|s| {
+            let v = s.spawn(|| shared_wallet::snapshot(&dir));
+            let a = s.spawn(|| WalletAccess::at(&dir).owner_snapshot());
+            let rules = self.connected_app_rules();
+            Ok::<_, String>((
+                v.join().map_err(|_| "Wallet read interrupted.")??,
+                a.join().map_err(|_| "Wallet access read interrupted.")??,
+                rules,
+            ))
+        })?;
         let mut agents = Vec::new();
         let mut registrations = std::collections::BTreeMap::new();
         let mut digest = Sha256::new();
@@ -191,7 +204,11 @@ impl DesktopService {
             digest.update(grant.expires_at.to_rfc3339());
             digest.update([u8::from(grant.access == Access::Propose)]);
         }
-        if err.is_none() && !self.lock_inner().meta.apps_paused {
+        let (live_session, apps_paused, _) = self.shared_session_state()?;
+        if live_session != session {
+            return Err(STALE.into());
+        }
+        if err.is_none() && !apps_paused {
             for row in apps {
                 if row.effective.as_ref().is_some_and(|p| !p.is_paused) {
                     let key = registration(&row.saved);
@@ -200,9 +217,6 @@ impl DesktopService {
                     agents.push((row.saved.id, row.saved.name));
                 }
             }
-        }
-        if self.shared_session()? != session {
-            return Err(STALE.into());
         }
         let revision = u64::from_le_bytes(digest.finalize()[..8].try_into().expect("SHA-256"));
         Ok((
@@ -222,20 +236,17 @@ impl DesktopService {
         self.read_wallets().map(|s| s.0)
     }
     pub fn shared_wallet_apply(&self, revision: u64, action: Action) -> Result<Snapshot, String> {
-        let session = self.shared_session()?;
+        let (session, _, dir) = self.shared_session_state()?;
         let check = || {
-            if self.shared_session()? == session {
-                Ok(())
-            } else {
-                Err(STALE.to_owned())
-            }
+            (self.shared_session()? == session)
+                .then_some(())
+                .ok_or_else(|| STALE.to_owned())
         };
         let before = self.shared_wallet_snapshot()?;
         if before.revision != revision {
             return Err(STALE.into());
         }
         self.verify_wallet_owner(session.0, &action.reason(&before)?)?;
-        let dir = self.data_dir();
         let access = WalletAccess::at(&dir);
         let (after, version) = self.read_wallets()?;
         if after.revision != revision {

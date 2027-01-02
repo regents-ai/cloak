@@ -185,15 +185,6 @@ fn safe_report_filename(title: &str, ext: &str) -> String {
     format!("{base}-report.{ext}")
 }
 
-fn banner(
-    tone: NoticeTone,
-    title: impl Into<SharedString>,
-    body: impl Into<SharedString>,
-    cx: &App,
-) -> Div {
-    PostureBanner::new(tone, title).body(body).render(cx)
-}
-
 impl LocalUiState {
     fn recipe_selected(&self, col: Option<&str>, rec: &str) -> bool {
         self.recipes_selected_collection_id.as_deref() == col && self.recipes_selected_id == rec
@@ -1241,7 +1232,7 @@ impl WorkspaceWindow {
                 "Documents Missing Matching Clauses ({})",
                 cmp.missing_clause_docs.len()
             );
-            el.child(banner(
+            el.child(PostureBanner::note(
                 NoticeTone::SecurityOrange,
                 h,
                 cmp.missing_clause_docs.join(" · "),
@@ -1322,7 +1313,7 @@ impl WorkspaceWindow {
         ];
         UiSurface::col()
             .child(MetricStrip::tuples(metrics, cx))
-            .children(empty.map(|(t, d)| banner(NoticeTone::Neutral, t, d, cx)))
+            .children(empty.map(|(t, d)| PostureBanner::note(NoticeTone::Neutral, t, d, cx)))
             .children(visible.enumerate().map(|(dix, doc)| {
                 let doc_title = format!(
                     "{} · {}",
@@ -1483,7 +1474,7 @@ impl WorkspaceWindow {
         if has_secrets {
             let list = secret_kinds.into_iter().collect::<Vec<_>>().join(", ");
             let msg = format!("Remove {list} from this brief before previewing or sending.");
-            col = col.child(banner(
+            col = col.child(PostureBanner::note(
                 NoticeTone::ErrorRed,
                 "Secret Detected in Brief",
                 msg,
@@ -1491,7 +1482,7 @@ impl WorkspaceWindow {
             ));
         }
         if let Some(m) = blocked {
-            col = col.child(banner(
+            col = col.child(PostureBanner::note(
                 NoticeTone::Neutral,
                 "Cloud Recipe Drafting Paused",
                 m,
@@ -1500,7 +1491,7 @@ impl WorkspaceWindow {
         }
         col = col.child(draft_btns);
         if let Some(e) = cloud_err {
-            col = col.child(banner(
+            col = col.child(PostureBanner::note(
                 NoticeTone::SecurityOrange,
                 "Cloud Brief Preview Blocked",
                 e,
@@ -1665,7 +1656,7 @@ impl WorkspaceWindow {
                 "Inspected local threads for {} (0 with messages). Start a chat first.",
                 res.format
             );
-            return banner(
+            return PostureBanner::note(
                 NoticeTone::InfoBlue,
                 "No Local Conversation Turns to Export",
                 body,

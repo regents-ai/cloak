@@ -52,6 +52,7 @@ use std::path::Path;
 #[derive(IntoElement)]
 struct SettingsSphereSurface {
     parent: Entity<WorkspaceWindow>,
+    door: DoorGatewaySnapshot,
 }
 
 impl RenderOnce for SettingsSphereSurface {
@@ -73,7 +74,7 @@ impl RenderOnce for SettingsSphereSurface {
             cx,
         );
         self.parent
-            .update(cx, |this, cx| this.render_settings_body(w, cx))
+            .update(cx, |this, cx| this.render_settings_body(&self.door, w, cx))
     }
 }
 
@@ -575,13 +576,23 @@ impl WorkspaceWindow {
             .into_any_element()
     }
 
-    pub(crate) fn render_settings_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_settings_sphere(
+        &self,
+        door: &DoorGatewaySnapshot,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         SettingsSphereSurface {
             parent: cx.entity(),
+            door: door.clone(),
         }
     }
 
-    fn render_settings_body(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_settings_body(
+        &self,
+        door: &DoorGatewaySnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let sess = self.session.read(cx).clone();
         let db = self.service.db_path();
         let break_mode = self.break_ui_mode(cx);
@@ -610,7 +621,6 @@ impl WorkspaceWindow {
             !sess.locked && prefs.show_agent_tooltips,
             !prefs.shortcuts_seen,
         );
-        let door = self.service.door_gateway_snapshot();
 
         let (sid, sph, _) = SettingsInputField::Search.spec();
         let search_box = match inputs.as_ref() {
@@ -629,15 +639,15 @@ impl WorkspaceWindow {
             None
         } else {
             Some(match active_tab {
-                SettingsTab::General => self.render_tab_general(narrow, cx),
+                SettingsTab::General => self.render_tab_general(narrow, door, cx),
                 SettingsTab::RemoteHosts => self.render_tab_remote_hosts(narrow, window, cx),
                 SettingsTab::Interface => self.render_tab_interface(narrow, cx),
                 SettingsTab::Themes => self.render_tab_themes(cx),
                 SettingsTab::Shortcuts => self.render_tab_shortcuts(narrow, cx),
                 SettingsTab::Notifications => self.render_tab_notifications(cx),
-                SettingsTab::StatusAndProofs => self.render_tab_status_proofs(narrow, cx),
-                SettingsTab::Advanced => self.render_tab_advanced(narrow, cx),
-                SettingsTab::Developer => self.render_tab_developer(narrow, cx),
+                SettingsTab::StatusAndProofs => self.render_tab_status_proofs(narrow, door, cx),
+                SettingsTab::Advanced => self.render_tab_advanced(narrow, door, cx),
+                SettingsTab::Developer => self.render_tab_developer(narrow, door, cx),
                 SettingsTab::Feedback => self.render_tab_feedback(narrow, cx),
             })
         };
@@ -772,7 +782,7 @@ impl WorkspaceWindow {
             )
             .when(detached && width >= px(420.), |el| {
                 el.child(
-                    self.render_network_traffic_sigil(&sess, &door, width < px(780.), cx)
+                    self.render_network_traffic_sigil(&sess, door, width < px(780.), cx)
                         .tooltip("Connections")
                         .on_click(cx.listener(|t, _, _, cx| {
                             t.update_settings_ui(cx, |ui| ui.reveal(SettingsAnchor::Connections));
@@ -962,7 +972,7 @@ impl WorkspaceWindow {
                     .child("Cloak Engine"),
             )
             .child(
-                muted(10., engine_subtitle(&sess, &door), cx)
+                muted(10., engine_subtitle(&sess, door), cx)
                     .truncate()
                     .line_height(px(12.)),
             );
