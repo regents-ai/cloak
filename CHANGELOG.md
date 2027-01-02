@@ -4,21 +4,18 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- On Mac, interrupt a local Quill reply or correct a question while the mic stays on. Quill can start reading the first sentence while the next one is still being written.
-- Ask Quill which tools are available, point to a visible control or give Nanocode a task in your open local project. Changes still need your review.
-- In **Quill → Agents → Agent controls**, start **Live Screen** to press named buttons in one Mac window. Say “Cancel” to drop a pending press or “Stop” to finish.
-- In **Money**, the welcome screen is centered. Gallery actions stay visible and Monerium opens without a second tooltip.
-  **Coinbase** shows the next step for the selected profile. Mac users can check balances and spending limits from Cloak opened in Finder.
-- Ask **Quill** what you can do in the current window, then choose by name or position. Quill highlights your choice. You click it yourself unless you start voice control separately.
-  Connected agents can search for tools in English or Spanish and see which actions need your approval.
-- On Apple silicon, share a running **Nanocode Offline** model between Terminal and Quill. Start the separately installed engine with
-  `nanocode --model offline`, then approve it in **Local → Models → Engines** and choose **Use in Chat**.
-- Quill keeps typed edits and punctuation as dictation finishes. Choose sounds for new chats, pins and switches in **Settings → Notifications**.
-- Local Qwen chats now follow your selected reasoning limit so there’s time to answer.
-- In **Regents → Predictions**, switch between Coinbase Markets and **Cloak {Predict}** without losing your search. You can browse public Kalshi markets without connecting Coinbase and compare a question with evidence from Chainagent.
-- Choose which chats to match. Set separate limits for your words and model replies, try the H100 example on your device and review paper estimates based on current offers. Predict places no orders.
+## v0.12.0-beta.9 (macOS Beta) — 2027-01-02
 
-- The welcome window stays the same size when you switch modes. Hover over a row or tab to its button to see **Use** or **Selected**.
+- Quill can read the first sentence of a local reply while it writes the rest. Say “Wait” to interrupt, then ask your follow-up. Say “Stop listening” to end the call.
+- Ask Quill which tools it can use. Choose a control by name or position to highlight it. Connected agents can search for tools in English or Spanish and see which actions need approval.
+- Give Nanocode a spoken task in your open, approved project and ask for a local second opinion. You still review changes.
+- On macOS 26 or later, open **Quill → Agents → Agent controls → Start voice control** to press named buttons in one window. Say “Cancel” to drop a pending action or “Stop” to end control.
+- On Apple silicon, share a local Nanocode model between Terminal and Quill. Start the separately installed engine with `nanocode --model offline`, approve it in **Local → Models → Engines** and choose **Use in Chat**.
+- In **Regents → Predictions**, switch between Coinbase Markets and **Cloak {Predict}** without losing your search. Browse public Kalshi markets without a Coinbase account and compare evidence from Chainagent.
+- Choose which chats to match and set separate limits for your words and model replies. Try the H100 example and review estimates based on current offers. Predict places no orders.
+- In **Money**, gallery actions stay visible and Coinbase shows the next step for your profile. You can check balances and spending limits when you open Cloak from Finder.
+- Quill keeps typed edits and punctuation as dictation finishes. Local Qwen chats respect the selected reasoning limit. Choose sounds for new chats, pins and switches in **Settings → Notifications**.
+- The welcome window keeps its size when you change modes. Hover over a row or tab to its button to see **Use** or **Selected**. In Money, the welcome screen is centered and Monerium shows one tooltip.
 
 ## v0.12.0-beta.8 (macOS Beta) — 2027-01-01
 
