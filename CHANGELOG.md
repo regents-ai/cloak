@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- In **Money → Coinbase** and the agent inbox, you see requests for the selected profile. Switch profiles to review, approve or decline a request for another account.
+
 ## v0.12.0-beta.9 (macOS Beta) — 2027-01-02
 
 - Quill can read the first sentence of a local reply while it writes the rest. Say “Wait” to interrupt, then ask your follow-up. Say “Stop listening” to end the call.

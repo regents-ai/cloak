@@ -8,9 +8,9 @@ use std::path::Path;
 
 use chrono::Utc;
 use cloak_core::coinbase_cli::{
-    CoinbaseAuthState, CoinbasePosture, CoinbaseWorkspaceSnapshot, dismiss_coinbase_proposal,
-    execute_coinbase_proposal, inspect_coinbase_workspace, logout_coinbase_env,
-    set_coinbase_active_env,
+    CoinbaseAuthState, CoinbasePosture, CoinbaseProposalStatus, CoinbaseWorkspaceSnapshot,
+    dismiss_coinbase_proposal, execute_coinbase_proposal, inspect_coinbase_workspace,
+    logout_coinbase_env, set_coinbase_active_env,
 };
 use cloak_core::security_profile::SecurityProfile;
 
@@ -159,29 +159,24 @@ impl DesktopService {
             expected_policy_epoch: epoch,
         };
         let dir = self.data_dir();
-        let mut notice: Option<String> = None;
-        let mut fetch_live = false;
-
-        match job {
-            CoinbaseJob::Refresh { fetch_live: live } => {
-                fetch_live = live;
-            }
+        let (notice, fetch_live) = match job {
+            CoinbaseJob::Refresh { fetch_live } => (None, fetch_live),
             CoinbaseJob::SetEnv(raw_env) => {
                 self.with_inner(|g| check_posture(&g.meta, Some(scope), false))?;
                 let saved = set_coinbase_active_env(&dir, &raw_env).map_err(ExecutionBlocked)?;
                 self.forget_prediction_connection();
-                notice = Some(format!("Switched Coinbase CLI environment to `{saved}`."));
+                let summary = format!("Switched Coinbase profile to {saved}.");
+                self.emit_agent_home_updated(generation, summary);
+                (None, false)
             }
             CoinbaseJob::DismissProposal(id) => {
                 self.with_agent_home_gate(|d| {
                     self.with_inner(|g| check_posture(&g.meta, Some(scope), false))?;
                     dismiss_coinbase_proposal(d, &id, None).map_err(ExecutionBlocked)
                 })?;
-                self.emit_agent_home_updated(
-                    scope.expected_generation,
-                    "Declined Coinbase proposal.".into(),
-                );
-                notice = Some("Declined Coinbase proposal.".into());
+                let summary = String::from("Declined Coinbase proposal.");
+                self.emit_agent_home_updated(generation, summary.clone());
+                (Some(summary), false)
             }
             CoinbaseJob::ExecuteProposal {
                 proposal_id,
@@ -204,14 +199,13 @@ impl DesktopService {
                     )
                     .map_err(ExecutionBlocked)
                 })?;
-                let summary = format!("Executed {}", executed.action.title());
+                let summary = format!("Executed {}", executed.review_title());
                 let _ = self.with_inner(|g| {
                     g.ledger
                         .record_audit("private_funds", 0, "coinbase_executed", &summary)
                 });
-                self.emit_agent_home_updated(scope.expected_generation, summary.clone());
-                notice = Some(summary);
-                fetch_live = true;
+                self.emit_agent_home_updated(generation, summary.clone());
+                (Some(summary), true)
             }
             CoinbaseJob::Logout { forget_local } => {
                 let label = if forget_local {
@@ -236,12 +230,12 @@ impl DesktopService {
                     g.ledger
                         .record_audit("private_funds", 0, "coinbase_logout", &msg)
                 });
-                notice = Some(msg);
+                (Some(msg), false)
             }
-        }
+        };
 
         let posture = self.with_inner(|g| check_posture(&g.meta, None, false))?;
-        let snapshot = inspect_coinbase_workspace(
+        let mut snapshot = inspect_coinbase_workspace(
             &dir,
             None,
             posture,
@@ -249,6 +243,11 @@ impl DesktopService {
             Utc::now(),
         )
         .map_err(ExecutionBlocked)?;
+        // Show open requests first, newest first within each group.
+        snapshot.proposals.reverse();
+        snapshot
+            .proposals
+            .sort_by_key(|p| p.status != CoinbaseProposalStatus::PendingOwnerApproval);
         Ok(CoinbaseJobOutcome { snapshot, notice })
     }
 }

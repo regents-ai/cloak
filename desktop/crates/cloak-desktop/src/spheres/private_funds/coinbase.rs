@@ -1,10 +1,12 @@
 //! Coinbase in Money. Show the next setup action for the selected profile.
 //! Keep account details separate from balances, limits and pending approvals.
 
+use std::rc::Rc;
+
 use chrono::Utc;
 use cloak_core::coinbase_cli::{
     COINBASE_CONNECTIONS_URL, COINBASE_DOCS_URL, COINBASE_INSTALL_CMD, CoinbaseAuthState,
-    CoinbaseProposalStatus, CoinbaseWorkspaceSnapshot,
+    CoinbaseProposalStatus as Status, CoinbaseWorkspaceSnapshot,
 };
 use cloak_desktop_service::domains::coinbase::CoinbaseJob;
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::PrivateFundsRailId;
@@ -23,7 +25,7 @@ use super::state::{PrivateFundsUiState as State, with_window_state};
 
 #[derive(Clone, Default)]
 pub(super) struct CoinbasePanelState {
-    pub snapshot: Option<CoinbaseWorkspaceSnapshot>,
+    snapshot: Option<(Rc<CoinbaseWorkspaceSnapshot>, ListState)>,
     pub snapshot_requested: bool,
     pub status_seq: Option<u64>,
     pub action_seq: Option<u64>,
@@ -34,6 +36,10 @@ pub(super) struct CoinbasePanelState {
 }
 
 impl CoinbasePanelState {
+    pub(super) fn live_fetched(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|(s, _)| s.live_fetched)
+    }
+
     pub(super) fn cancel_in_flight(&mut self) {
         (self.status_seq, self.action_seq) = (None, None);
     }
@@ -45,7 +51,8 @@ impl CoinbasePanelState {
             *self = Self::default();
         } else {
             self.snapshot_requested = false;
-            if let Some(s) = &mut self.snapshot {
+            if let Some((account, _)) = &mut self.snapshot {
+                let s = Rc::make_mut(account);
                 s.balances.clear();
                 s.agent_controls = None;
                 s.live_fetched = false;
@@ -55,7 +62,7 @@ impl CoinbasePanelState {
 }
 
 pub(super) fn coinbase_balance_rows(st: &State, hidden: bool) -> Vec<PrivateListRow> {
-    let Some(snap) = st.coinbase.snapshot.as_ref() else {
+    let Some((snap, _)) = &st.coinbase.snapshot else {
         return Vec::new();
     };
     let mut rows = Vec::new();
@@ -82,23 +89,20 @@ pub(super) fn coinbase_balance_rows(st: &State, hidden: bool) -> Vec<PrivateList
     rows
 }
 
-fn proposal_badge(st: CoinbaseProposalStatus) -> (&'static str, NoticeTone) {
+fn proposal_badge(st: Status) -> (&'static str, NoticeTone) {
     match st {
-        CoinbaseProposalStatus::PendingOwnerApproval => {
-            ("Needs approval", NoticeTone::SecurityOrange)
-        }
-        CoinbaseProposalStatus::Executing => ("Executing", NoticeTone::InfoBlue),
-        CoinbaseProposalStatus::Executed => ("Executed", NoticeTone::LiveGreen),
-        CoinbaseProposalStatus::OutcomeUnknown => ("Outcome unknown", NoticeTone::ErrorRed),
-        CoinbaseProposalStatus::Failed => ("Rejected", NoticeTone::ErrorRed),
-        CoinbaseProposalStatus::Denied => ("Declined", NoticeTone::Neutral),
+        Status::PendingOwnerApproval => ("Needs approval", NoticeTone::SecurityOrange),
+        Status::Executing => ("Executing", NoticeTone::InfoBlue),
+        Status::Executed => ("Executed", NoticeTone::LiveGreen),
+        Status::OutcomeUnknown => ("Outcome unknown", NoticeTone::ErrorRed),
+        Status::Failed => ("Rejected", NoticeTone::ErrorRed),
+        Status::Denied => ("Declined", NoticeTone::Neutral),
     }
 }
 
 impl WorkspaceWindow {
     fn coinbase_job(&self, job: CoinbaseJob, cx: &mut Context<Self>) {
         let is_refresh = matches!(job, CoinbaseJob::Refresh { .. });
-        let changing_profile = matches!(job, CoinbaseJob::SetEnv(_));
         let require_online = matches!(
             job,
             CoinbaseJob::Refresh { fetch_live: true }
@@ -151,10 +155,9 @@ impl WorkspaceWindow {
                         Ok(out) => {
                             c.snapshot_requested = true;
                             c.last_error = out.snapshot.live_error.as_deref().map(clean);
-                            if !changing_profile {
-                                c.last_notice = out.notice.as_deref().map(clean);
-                            }
-                            c.snapshot = Some(out.snapshot);
+                            c.last_notice = out.notice.as_deref().map(clean);
+                            let scroll = ListState::new(0, ListAlignment::Top, px(80.));
+                            c.snapshot = Some((Rc::new(out.snapshot), scroll));
                         }
                     }
                 });
@@ -172,13 +175,8 @@ impl WorkspaceWindow {
         job: CoinbaseJob,
         cx: &Context<Self>,
     ) -> gpui_kit::component::button::Button {
-        Btn::of(
-            id,
-            label,
-            kind,
-            disabled,
-            cx.listener(move |w, _, _, cx| w.coinbase_job(job.clone(), cx)),
-        )
+        let run = cx.listener(move |w, _: &ClickEvent, _, cx| w.coinbase_job(job.clone(), cx));
+        Btn::of(id, label, kind, disabled, run)
     }
 
     pub(super) fn panel_coinbase_view(
@@ -229,7 +227,7 @@ impl WorkspaceWindow {
                 cx,
             )
         };
-        let Some(account) = c.snapshot.as_ref() else {
+        let Some((account, scroll)) = &c.snapshot else {
             let status = if locked {
                 "Locked"
             } else if preview {
@@ -247,23 +245,20 @@ impl WorkspaceWindow {
 
         let authed = account.auth_state.is_authenticated();
         let check_failed = matches!(account.auth_state, CoinbaseAuthState::Error { .. });
-        let profile = account.env_name.as_str();
-        let profiles = UiSurface::row_wrap().children(["live", "live-cloak"].map(|name| {
+        let mut profiles = UiSurface::row_wrap();
+        for name in &account.profiles {
             let id = format!("cb-env-{name}");
+            let target = name.clone();
             let select = cx.listener(move |w: &mut Self, _: &ClickEvent, _, cx| {
-                w.coinbase_job(CoinbaseJob::SetEnv(name.into()), cx)
+                w.coinbase_job(CoinbaseJob::SetEnv(target.clone()), cx)
             });
-            if name == profile {
-                Btn::icon_choice(id, LucideIcon::Check, name, true, select)
+            let button = if name == &account.env_name {
+                Btn::icon_choice(id, LucideIcon::Check, name.clone(), true, select)
             } else {
-                Btn::choice(id, name, false, select)
-            }
-            .disabled(busy)
-        }));
-        let title = match profile {
-            "live" | "live-cloak" => "Profile".to_owned(),
-            _ => format!("Profile · {profile}"),
-        };
+                Btn::choice(id, name.clone(), false, select)
+            };
+            profiles = profiles.child(button.disabled(busy));
+        }
         let status = match &account.auth_state {
             CoinbaseAuthState::CdpKeyActive { .. } => "API key configured",
             CoinbaseAuthState::DeviceLoginActive { .. } => "Signed in",
@@ -275,7 +270,7 @@ impl WorkspaceWindow {
         pg = pg
             .bare_section("coinbase-status-group", cx)
             .row(Row::custom(
-                title,
+                "Profile",
                 (!authed).then(|| status.into()),
                 profiles,
                 cx,
@@ -484,11 +479,13 @@ impl WorkspaceWindow {
                 .rows(ctrl_rows);
         }
 
-        // Pending & recent agent proposals
-        if !account.proposals.is_empty() {
-            let now = Utc::now();
-            let mut prop_rows = Vec::new();
-            for prop in account.proposals.iter().rev().take(12) {
+        let count = account.proposals.len();
+        if count > 0 {
+            let account = Rc::clone(account);
+            let can_approve = !busy && policy.network_allowed && authed;
+            let render = move |this: &Self, index: usize, cx: &Context<Self>| {
+                let prop = &account.proposals[index];
+                let epoch = account.policy_epoch;
                 let (badge_lbl, badge_tone) = proposal_badge(prop.status);
                 let mut detail_parts = vec![clean(&prop.action.summary())];
                 if let Some(prev) = prop.preview_summary.as_deref() {
@@ -502,15 +499,12 @@ impl WorkspaceWindow {
 
                 let mut trail =
                     UiSurface::row_wrap().child(StatusPill::label(badge_lbl, badge_tone, cx));
-                if prop.status == CoinbaseProposalStatus::PendingOwnerApproval {
-                    let expired = prop.expires_at <= now;
-                    let drifted = account.policy_epoch > 0
-                        && prop.policy_epoch > 0
-                        && prop.policy_epoch != account.policy_epoch;
-                    let can_exec =
-                        !busy && policy.network_allowed && authed && !expired && !drifted;
+                if prop.status == Status::PendingOwnerApproval {
+                    let expired = prop.expires_at <= Utc::now();
+                    let drifted = epoch > 0 && prop.policy_epoch > 0 && prop.policy_epoch != epoch;
+                    let can_exec = can_approve && !expired && !drifted;
                     trail = trail
-                        .child(self.cb_btn(
+                        .child(this.cb_btn(
                             format!("cb-approve-{}", prop.proposal_id),
                             "Approve & Execute",
                             Btn::Primary,
@@ -521,7 +515,7 @@ impl WorkspaceWindow {
                             },
                             cx,
                         ))
-                        .child(self.cb_btn(
+                        .child(this.cb_btn(
                             format!("cb-decline-{}", prop.proposal_id),
                             "Decline",
                             Btn::Ghost,
@@ -530,18 +524,21 @@ impl WorkspaceWindow {
                             cx,
                         ));
                 }
-                prop_rows.push(Row::sub(
-                    clean(&prop.action.title()),
-                    detail_parts.join(" · "),
-                    trail,
-                    cx,
-                ));
-            }
-            pg = pg
-                .bare_section("coinbase-proposals-group", cx)
-                .rows(prop_rows);
-        }
+                let title = clean(&prop.review_title());
+                Row::sub(title, detail_parts.join(" · "), trail, cx)
+            };
 
+            let group = "coinbase-proposals-group";
+            let requests = if count <= 5 {
+                // Let short queues wrap naturally at any text size.
+                UiSurface::group_rows(group, (0..count).map(|i| render(self, i, cx)), cx)
+            } else {
+                let row = cx.processor(move |this, i, _, cx| render(this, i, cx));
+                let panel = UiSurface::group_box(group, cx).h(rems(20.));
+                Self::quill_list(panel, scroll.clone(), count, px(80.), row)
+            };
+            pg = pg.standalone(requests, cx);
+        }
         pg.finish(cx)
     }
 }

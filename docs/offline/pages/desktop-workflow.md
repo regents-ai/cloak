@@ -12,7 +12,7 @@ This page and [Import earlier chats](/docs/cloak/legacy) cover the Cloak 0.12.0 
 - [Predict](cloak://quill/predict) lets you match your messages and model replies to markets. Each source is optional. Amounts are simulated.
 - [Research](cloak://quill/research) opens Yukon, Patchbay and Techtree.
 
-Open [Money](cloak://money) to find accounts, payments and privacy tools. The **Coinbase for Agents** card in Work opens the same [Coinbase account](cloak://money/coinbase). Review the amount and destination before approving a request.
+Open [Money](cloak://money) to find accounts, payments and privacy tools. The **Coinbase for Agents** card in Work opens the same [Coinbase account](cloak://money/coinbase). You see requests for the selected Coinbase profile. Check the profile, amount and destination before approving a request.
 
 ## Turn off cloud {#turn-off-cloud}
 

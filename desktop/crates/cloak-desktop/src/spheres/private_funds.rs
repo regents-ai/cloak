@@ -580,11 +580,7 @@ impl WorkspaceWindow {
         let show_list = !locked_or_off
             && (st.active_rail != PrivateFundsRailId::Coinbase
                 || mode != BreakUiMode::Normal
-                || st
-                    .coinbase
-                    .snapshot
-                    .as_ref()
-                    .is_some_and(|s| s.live_fetched));
+                || st.coinbase.live_fetched());
         let shared_list = spec.list_heading.filter(|_| show_list).map(|heading| {
             let outcomes = if mode == BreakUiMode::Normal {
                 self.service.list_clear_sign_outcomes()

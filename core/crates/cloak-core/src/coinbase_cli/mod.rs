@@ -16,10 +16,10 @@
 pub mod mcp;
 pub mod prediction;
 
-use std::io::Read;
+use std::collections::BTreeSet;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -33,7 +33,7 @@ use crate::diagnostics::redact_diagnostic_text;
 use crate::privacy_shield::PrivacyShield;
 use crate::security_profile::SecurityProfile;
 use crate::storage::{
-    make_owner_only_dir, read_bounded_regular_file_if_present, reject_symlink_path,
+    read_bounded_regular_file_if_present, reject_symlink_path, with_file_lock,
     write_owner_only_atomically,
 };
 use crate::trust_bundle::sha256_hex;
@@ -57,8 +57,6 @@ const MAX_CLI_OUTPUT_BYTES: usize = 512 * 1024;
 const LOCAL_CLI_TIMEOUT: Duration = Duration::from_secs(6);
 const NETWORK_CLI_TIMEOUT: Duration = Duration::from_secs(18);
 const MAX_PREVIEW_CHARS: usize = 2_400;
-
-static JOURNAL_WRITES: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoinbasePosture {
@@ -322,6 +320,12 @@ pub struct CoinbaseProposal {
     pub result_preview: Option<String>,
 }
 
+impl CoinbaseProposal {
+    pub fn review_title(&self) -> String {
+        format!("{} · {}", self.env_name, self.action.title())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoinbaseJournal {
@@ -329,6 +333,25 @@ pub struct CoinbaseJournal {
     pub active_env: String,
     #[serde(default)]
     pub proposals: Vec<CoinbaseProposal>,
+}
+
+impl CoinbaseJournal {
+    fn resolve_env(&self, requested: Option<&str>) -> Result<String, String> {
+        let requested = requested.map(str::trim).filter(|s| !s.is_empty());
+        validate_env_name(requested.unwrap_or(&self.active_env))
+    }
+
+    fn pending_mut(&mut self, id: &str) -> Result<&mut CoinbaseProposal, String> {
+        let proposal = self
+            .proposals
+            .iter_mut()
+            .find(|p| p.proposal_id == id && p.env_name == self.active_env)
+            .ok_or("Request unavailable in this Coinbase profile. Refresh and review again.")?;
+        if proposal.status != CoinbaseProposalStatus::PendingOwnerApproval {
+            return Err("Coinbase proposal is no longer pending.".into());
+        }
+        Ok(proposal)
+    }
 }
 
 fn default_env_name() -> String {
@@ -351,6 +374,8 @@ pub struct CoinbaseWorkspaceSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_version: Option<String>,
     pub env_name: String,
+    #[serde(default)]
+    pub profiles: BTreeSet<String>,
     pub login_command: String,
     pub auth_state: CoinbaseAuthState,
     pub network_allowed: bool,
@@ -628,30 +653,33 @@ pub fn load_coinbase_journal_read_only(data_dir: &Path) -> Result<CoinbaseJourna
     serde_json::from_slice(&bytes).map_err(|e| format!("Corrupt coinbase journal: {e}"))
 }
 
-fn write_journal(data_dir: &Path, journal: &CoinbaseJournal) -> Result<(), String> {
-    let dir = data_dir.join(COINBASE_DIR);
-    reject_symlink_path(&dir).map_err(|e| format!("Blocked symlink coinbase dir: {e}"))?;
-    make_owner_only_dir(&dir).map_err(|e| format!("Failed creating coinbase dir: {e}"))?;
-    let p = journal_path(data_dir);
-    reject_symlink_path(&p).map_err(|e| format!("Blocked symlink coinbase journal: {e}"))?;
-    let bytes = serde_json::to_vec_pretty(journal)
-        .map_err(|e| format!("Failed encoding coinbase journal: {e}"))?;
-    if bytes.len() as u64 > MAX_JOURNAL_BYTES {
-        return Err("Coinbase proposal storage limit reached.".into());
-    }
-    write_owner_only_atomically(&p, &bytes)
-        .map_err(|e| format!("Failed saving coinbase journal: {e}"))
+// Desktop windows and connected agents can be separate processes. Only hold the
+// shared lock for a journal change, never while waiting on the Coinbase CLI.
+fn update_journal<T>(
+    data_dir: &Path,
+    change: impl FnOnce(&mut CoinbaseJournal) -> Result<T, String>,
+) -> Result<T, String> {
+    let path = journal_path(data_dir);
+    with_file_lock(&path, || {
+        let mut journal = load_coinbase_journal_read_only(data_dir).map_err(io::Error::other)?;
+        let output = change(&mut journal).map_err(io::Error::other)?;
+        let bytes = serde_json::to_vec_pretty(&journal)?;
+        if bytes.len() as u64 > MAX_JOURNAL_BYTES {
+            return Err(io::Error::other("Coinbase proposal storage limit reached."));
+        }
+        reject_symlink_path(&path)?;
+        write_owner_only_atomically(&path, &bytes)?;
+        Ok(output)
+    })
+    .map_err(|e| e.to_string())
 }
 
 pub fn set_coinbase_active_env(data_dir: &Path, env_name: &str) -> Result<String, String> {
     let valid = validate_env_name(env_name)?;
-    let _w = JOURNAL_WRITES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut j = load_coinbase_journal_read_only(data_dir)?;
-    j.active_env = valid.clone();
-    write_journal(data_dir, &j)?;
-    Ok(valid)
+    update_journal(data_dir, |journal| {
+        journal.active_env = valid.clone();
+        Ok(valid)
+    })
 }
 
 pub fn proposal_payload_digest(env_name: &str, action: &CoinbaseActionKind) -> String {
@@ -817,11 +845,20 @@ pub fn inspect_coinbase_workspace(
     fetch_live: bool,
     now: DateTime<Utc>,
 ) -> Result<CoinbaseWorkspaceSnapshot, String> {
-    let journal = load_coinbase_journal_read_only(data_dir)?;
-    let env_name = match env_override.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => validate_env_name(raw)?,
-        None => validate_env_name(&journal.active_env).unwrap_or_else(|_| default_env_name()),
-    };
+    let mut journal = load_coinbase_journal_read_only(data_dir)?;
+    let env_name = journal.resolve_env(env_override)?;
+    let mut profiles = BTreeSet::from([
+        COINBASE_DEFAULT_ENV.into(),
+        "live-cloak".into(),
+        env_name.clone(),
+    ]);
+    profiles.extend(
+        journal
+            .proposals
+            .iter()
+            .filter_map(|p| validate_env_name(&p.env_name).ok()),
+    );
+    journal.proposals.retain(|p| p.env_name == env_name);
     let policy_epoch = current_policy_epoch(data_dir, now);
     let bin = locate_coinbase_binary();
     let (cli_installed, cli_version, auth_state) = match bin.as_deref() {
@@ -841,6 +878,7 @@ pub fn inspect_coinbase_workspace(
         cli_installed,
         cli_version,
         env_name: env_name.clone(),
+        profiles,
         login_command: device_login_command(&env_name),
         auth_state,
         network_allowed: posture.network_allowed(),
@@ -1128,49 +1166,44 @@ pub fn stage_coinbase_proposal(
     if !PrivacyShield::detect_secrets(clean_rationale).is_empty() {
         return Err("Blocked Coinbase proposal rationale containing detected secrets.".into());
     }
-    let _w = JOURNAL_WRITES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut journal = load_coinbase_journal_read_only(data_dir)?;
-    let env_name = match env_override.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => validate_env_name(raw)?,
-        None => validate_env_name(&journal.active_env).unwrap_or_else(|_| default_env_name()),
-    };
-    let policy_epoch = current_policy_epoch(data_dir, now);
-    let posture_hash = compute_posture_hash(
-        posture.profile,
-        posture.offline_session_enforced,
-        policy_epoch,
-    );
-    let ttl = ttl_seconds.clamp(60, 3600) as i64;
-    let digest = proposal_payload_digest(&env_name, &action);
-    let prop = CoinbaseProposal {
-        proposal_id: Uuid::new_v4().to_string(),
-        created_at: now,
-        expires_at: now + ChronoDuration::seconds(ttl),
-        env_name,
-        action,
-        rationale: clean_preview(clean_rationale, 240),
-        preview_summary: preview_summary.map(|s| clean_preview(&s, 280)),
-        proposed_by: clean_preview(proposed_by, 48),
-        payload_sha256: digest,
-        policy_epoch,
-        posture_hash,
-        status: CoinbaseProposalStatus::PendingOwnerApproval,
-        resolution_note: None,
-        result_preview: None,
-    };
-    journal.proposals.push(prop.clone());
-    if journal.proposals.len() > MAX_PROPOSALS_RETAINED {
-        let pos = journal
-            .proposals
-            .iter()
-            .position(|p| p.status != CoinbaseProposalStatus::PendingOwnerApproval)
-            .ok_or("Review outstanding Coinbase proposals before adding more.")?;
-        journal.proposals.remove(pos);
-    }
-    write_journal(data_dir, &journal)?;
-    Ok(prop)
+    update_journal(data_dir, |journal| {
+        let env_name = journal.resolve_env(env_override)?;
+        let policy_epoch = current_policy_epoch(data_dir, now);
+        let posture_hash = compute_posture_hash(
+            posture.profile,
+            posture.offline_session_enforced,
+            policy_epoch,
+        );
+        let ttl = ttl_seconds.clamp(60, 3600) as i64;
+        let digest = proposal_payload_digest(&env_name, &action);
+        let prop = CoinbaseProposal {
+            proposal_id: Uuid::new_v4().to_string(),
+            created_at: now,
+            expires_at: now + ChronoDuration::seconds(ttl),
+            env_name,
+            action,
+            rationale: clean_preview(clean_rationale, 240),
+            preview_summary: preview_summary.map(|s| clean_preview(&s, 280)),
+            proposed_by: clean_preview(proposed_by, 48),
+            payload_sha256: digest,
+            policy_epoch,
+            posture_hash,
+            status: CoinbaseProposalStatus::PendingOwnerApproval,
+            resolution_note: None,
+            result_preview: None,
+        };
+        journal.proposals.push(prop.clone());
+        if journal.proposals.len() > MAX_PROPOSALS_RETAINED {
+            use CoinbaseProposalStatus::{Executing, PendingOwnerApproval};
+            let pos = journal
+                .proposals
+                .iter()
+                .position(|p| !matches!(p.status, PendingOwnerApproval | Executing))
+                .ok_or("Review outstanding Coinbase proposals before adding more.")?;
+            journal.proposals.remove(pos);
+        }
+        Ok(prop)
+    })
 }
 
 /// Durably claims and executes an owner-approved Coinbase proposal with full revalidation.
@@ -1198,21 +1231,8 @@ pub fn execute_coinbase_proposal(
     );
 
     // Phase 1: Durable claim before spawning subprocess (prevents double execution).
-    let claimed = {
-        let _w = JOURNAL_WRITES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut journal = load_coinbase_journal_read_only(data_dir)?;
-        let Some(p) = journal
-            .proposals
-            .iter_mut()
-            .find(|p| p.proposal_id == proposal_id)
-        else {
-            return Err("Coinbase proposal not found.".into());
-        };
-        if p.status != CoinbaseProposalStatus::PendingOwnerApproval {
-            return Err("This Coinbase proposal has already been processed.".into());
-        }
+    let claimed = update_journal(data_dir, |journal| {
+        let p = journal.pending_mut(proposal_id)?;
         if p.expires_at <= now {
             return Err(
                 "Coinbase proposal expired. Prepare a fresh preview before approving.".into(),
@@ -1232,10 +1252,8 @@ pub fn execute_coinbase_proposal(
             return Err("Security posture hash drifted. Re-prepare before approving.".into());
         }
         p.status = CoinbaseProposalStatus::Executing;
-        let cloned = p.clone();
-        write_journal(data_dir, &journal)?;
-        cloned
-    };
+        Ok(p.clone())
+    })?;
 
     // Phase 2: Execute outside journal lock.
     let args = match &claimed.action {
@@ -1325,28 +1343,22 @@ pub fn execute_coinbase_proposal(
         ),
     };
 
-    // Phase 3: Persist terminal outcome durably.
-    let _w = JOURNAL_WRITES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut journal = load_coinbase_journal_read_only(data_dir)?;
-    if let Some(p) = journal
-        .proposals
-        .iter_mut()
-        .find(|p| p.proposal_id == proposal_id)
-    {
+    // Record the claimed request even if the owner switched profiles while the CLI ran.
+    let receipt = update_journal(data_dir, |journal| {
+        let p = journal
+            .proposals
+            .iter_mut()
+            .find(|p| p.proposal_id == proposal_id && p.env_name == claimed.env_name)
+            .ok_or("Coinbase proposal disappeared during execution.")?;
         p.status = new_status;
         p.resolution_note = Some(note.clone());
         p.result_preview = preview;
-        let out = p.clone();
-        write_journal(data_dir, &journal)?;
-        if new_status == CoinbaseProposalStatus::Executed {
-            Ok(out)
-        } else {
-            Err(note)
-        }
+        Ok(p.clone())
+    })?;
+    if new_status == CoinbaseProposalStatus::Executed {
+        Ok(receipt)
     } else {
-        Err("Coinbase proposal disappeared during execution.".into())
+        Err(note)
     }
 }
 
@@ -1355,23 +1367,12 @@ pub fn dismiss_coinbase_proposal(
     proposal_id: &str,
     reason: Option<&str>,
 ) -> Result<(), String> {
-    let _w = JOURNAL_WRITES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut journal = load_coinbase_journal_read_only(data_dir)?;
-    let Some(p) = journal
-        .proposals
-        .iter_mut()
-        .find(|p| p.proposal_id == proposal_id)
-    else {
-        return Err("Coinbase proposal not found.".into());
-    };
-    if p.status != CoinbaseProposalStatus::PendingOwnerApproval {
-        return Err("Coinbase proposal is no longer pending.".into());
-    }
-    p.status = CoinbaseProposalStatus::Denied;
-    p.resolution_note = Some(reason.unwrap_or("Declined by owner.").to_owned());
-    write_journal(data_dir, &journal)
+    update_journal(data_dir, |journal| {
+        let p = journal.pending_mut(proposal_id)?;
+        p.status = CoinbaseProposalStatus::Denied;
+        p.resolution_note = Some(reason.unwrap_or("Declined by owner.").to_owned());
+        Ok(())
+    })
 }
 
 /// Logs out of a Coinbase CLI Device Login session (`--logout` or `--forget-local`).
@@ -1421,11 +1422,9 @@ pub fn collect_coinbase_pending_proposals(
         return Vec::new();
     };
     let mut out = Vec::new();
-    for p in journal
-        .proposals
-        .into_iter()
-        .filter(|p| p.status == CoinbaseProposalStatus::PendingOwnerApproval)
-    {
+    for p in journal.proposals.into_iter().filter(|p| {
+        p.env_name == journal.active_env && p.status == CoinbaseProposalStatus::PendingOwnerApproval
+    }) {
         let stale = if p.expires_at <= now {
             Some("Coinbase proposal expired — ask the agent to prepare a fresh preview.".into())
         } else if private_cloud_blocked {
@@ -1450,8 +1449,8 @@ pub fn collect_coinbase_pending_proposals(
             domain_title: "Coinbase CLI".into(),
             sphere: "privateFunds".into(),
             tab_id: "coinbase".into(),
+            title: p.review_title(),
             target_id: Some(p.proposal_id),
-            title: p.action.title(),
             exact_effect: effect,
             proposed_by: p.proposed_by,
             status,
