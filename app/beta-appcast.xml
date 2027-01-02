@@ -3,6 +3,24 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.12.0-beta.10</title>
+            <pubDate>Fri, 01 Jan 2027 21:48:37 -0800</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2787</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.10</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.10 for Mac · Build 2787
+
+- Review Coinbase requests for the selected profile in Money or the agent inbox.
+- Requests from multiple agents stay in the queue. Receipts stay with the profile that approved them.
+- Scroll through long chats and model lists with less redrawing. Cloak can index several local files at once.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.10-2787/Regents-Cloak-0.12.0-beta.10-2787.dmg" length="148226626" type="application/octet-stream" sparkle:edSignature="+LWkMxbzqWC9unuF9yZDpwRk0FYW0u7/ZUb8d0ibkmJuk1h+Iu5sdv1QzFkkhiXeUSkonOZp9MIvZIZ4FPS7BA=="/>
+        </item>
+        <item>
             <title>0.12.0-beta.9</title>
             <pubDate>Fri, 01 Jan 2027 19:11:28 -0800</pubDate>
             <link>https://regents.sh/cloak</link>
