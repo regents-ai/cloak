@@ -91,7 +91,7 @@ pub async fn generate_diagnostic_report(app: AppHandle, runtime: State<'_, Arc<C
         Some(n) => (true, format!("File: {} ({} bytes, modified {})\nThe crash dump itself stays on this PC.", redact_diagnostic_text(&n.filename), n.size_bytes, n.modified_at)),
         None => (false, if cfg!(windows) { "None found in the Windows crash dumps folder." } else { "None found in the system crash store." }.into()),
     };
-    let text = format!(
+    let text = redact_diagnostic_text(&format!(
         "=== Regents Cloak Diagnostic Report ===\nGenerated: {now}\nTelemetry: none (local user-initiated export)\n\n\
         [System & App]\nRelease: {version} ({os_label})\nOS: {} ({})\nHardware: {cores} cores · {ram} · GPU backend: {}\n\
         Door: {door_word} on 127.0.0.1:{}\nBuilt-in Local Model: {local_model}\nTor: {:?} ({}%)\nSealed VM: {:?}\n\n\
@@ -102,7 +102,7 @@ pub async fn generate_diagnostic_report(app: AppHandle, runtime: State<'_, Arc<C
         std::env::consts::OS, std::env::consts::ARCH, detect_gpu_backend().label(), snap.door_port,
         tor.state, tor.bootstrap_percent, vm.state, snap.security_profile.short_title(), snap.firewall_level.title(),
         f.block_secrets, f.mask_entities, f.near_tor, f.token_tor, f.near_require_signature, f.clipboard_secret_guard,
-    );
+    ));
     Ok(DiagnosticReportDto { generated_at: now, has_crash, text })
 }
 

@@ -82,60 +82,30 @@ pub enum AntseedBuyerProbeOutcome {
 
 pub fn classify_antseed_buyer_http_error(status: u16, body: &[u8]) -> AntseedBuyerProbeOutcome {
     let b = &body[..body.len().min(4096)];
-    let detail = serde_json::from_slice::<Value>(b)
-        .ok()
-        .and_then(|v| {
-            v.pointer("/error/message")
-                .or_else(|| v.get("message"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| String::from_utf8_lossy(b).into_owned());
+    let parsed = serde_json::from_slice::<Value>(b).ok();
+    let detail = crate::antseed_mcp::extract_antseed_error_message(parsed.as_ref(), b, 4096);
     let clean = detail.trim();
     if matches!(status, 500 | 502 | 503) {
         if let Some((pinned, installed)) = parse_verifier_mismatch_error(clean) {
-            let detail = match &installed {
-                Some(i) => format!(
-                    "Verifier version conflict: {i} installed, {pinned} required by @antseed/cli."
-                ),
-                None => format!(
-                    "Pinned verifier @antseed/antseed-verifier@{pinned} is not prepared yet."
-                ),
-            };
-            return AntseedBuyerProbeOutcome::VerifierMismatch {
-                pinned: Some(pinned),
-                installed,
-                detail,
-            };
+            let detail = crate::antseed_mcp::format_verifier_mismatch_detail(&pinned, installed.as_deref());
+            return AntseedBuyerProbeOutcome::VerifierMismatch { pinned: Some(pinned), installed, detail };
         }
         if clean.contains("@antseed/antseed-verifier") && clean.contains("version-locked") {
             return AntseedBuyerProbeOutcome::VerifierMismatch {
                 pinned: None,
                 installed: None,
-                detail: "Antseed’s pinned verifier version changed. Prepare it and restart buyer."
-                    .into(),
-            };
-        }
-        if clean.contains("failed required verification") {
-            return AntseedBuyerProbeOutcome::VerificationFailed {
-                detail: "Antseed couldn’t verify the selected seller.".into(),
+                detail: "Antseed’s pinned verifier version changed. Prepare it and restart buyer.".into(),
             };
         }
         let low = clean.to_ascii_lowercase();
-        if status == 502
-            && ((low.contains("clock")
-                && (low.contains("sync") || low.contains("skew") || low.contains("time")))
-                || (low.contains("timestamp")
-                    && (low.contains("clock")
-                        || low.contains("sync")
-                        || low.contains("skew")
-                        || low.contains("metadata"))))
-        {
+        if let Some((_, msg)) = crate::antseed_mcp::classify_antseed_proof_or_receipt_error(&low) {
+            return AntseedBuyerProbeOutcome::VerificationFailed { detail: msg.into() };
+        }
+        if status == 502 && crate::antseed_mcp::is_antseed_clock_skew_error(&low) {
             let short: String = clean.chars().take(180).collect();
             return AntseedBuyerProbeOutcome::Offline {
                 reason: format!(
-                    "Antseed discovery rejected peer metadata timestamps. \
-                     Check your system clock sync and retry ({short})."
+                    "Antseed discovery rejected peer metadata timestamps. Check your system clock sync and retry ({short})."
                 ),
             };
         }
@@ -162,29 +132,18 @@ pub async fn probe_antseed_buyer_http() -> AntseedBuyerProbeOutcome {
     };
     let (st, ok) = (resp.status().as_u16(), resp.status().is_success());
     let lim = if ok { 2 * 1024 * 1024 } else { 4096 };
-    if resp.content_length().is_some_and(|n| n > lim as u64) {
+    let Ok(bytes) = crate::integration_kit::IntegrationHttp::read_bounded(&mut resp, lim).await
+    else {
         return unreach();
-    }
-    let mut bytes = Vec::new();
-    while let Ok(Some(ch)) = resp.chunk().await {
-        if bytes.len().saturating_add(ch.len()) > lim {
-            break;
-        }
-        bytes.extend_from_slice(&ch);
-    }
+    };
     if !ok {
         return classify_antseed_buyer_http_error(st, &bytes);
     }
     let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
         return off("Unreadable response from local buyer. Check status and retry.");
     };
-    if let Some(m) = body
-        .pointer("/error/message")
-        .or_else(|| body.get("message"))
-        .and_then(Value::as_str)
-        && m.contains("@antseed/antseed-verifier")
-        && m.contains("version-locked")
-    {
+    let m = crate::antseed_mcp::extract_antseed_error_message(Some(&body), &[], 0);
+    if m.contains("@antseed/antseed-verifier") && m.contains("version-locked") {
         return classify_antseed_buyer_http_error(502, &bytes);
     }
     let Some(ms) = [&body["data"], &body["models"], &body]

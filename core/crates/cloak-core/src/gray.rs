@@ -309,12 +309,30 @@ pub struct GrayProviderOffer {
     pub capabilities: Vec<String>,
     pub verification_status: String,
     pub compatibility_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_expires_at_ms: Option<u64>,
     pub pricing: GrayModelPricing,
+}
+
+fn canonical_gray_capability(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "structured_output" | "structured_outputs" | "response_format" => "structured_output".into(),
+        other => other.into(),
+    }
 }
 
 impl GrayProviderOffer {
     pub fn is_explicitly_unavailable(&self) -> bool {
         self.availability == GrayOfferAvailability::Unavailable
+    }
+
+    pub fn is_verification_failed_or_expired(&self, now_ms: u64) -> bool {
+        let failed = |s: &str| {
+            matches!(s.trim().to_ascii_lowercase().as_str(), "failed" | "rejected" | "expired")
+        };
+        failed(&self.verification_status)
+            || failed(&self.compatibility_status)
+            || self.verification_expires_at_ms.is_some_and(|exp| exp <= now_ms)
     }
 
     pub fn accepts_client(&self, client_id: &str) -> bool {
@@ -326,9 +344,10 @@ impl GrayProviderOffer {
     }
 
     pub fn supports_required_capabilities(&self, required: &[&str]) -> bool {
-        required
-            .iter()
-            .all(|req| self.capabilities.iter().any(|cap| cap.eq_ignore_ascii_case(req)))
+        required.iter().all(|req| {
+            let want = canonical_gray_capability(req);
+            self.capabilities.iter().any(|cap| canonical_gray_capability(cap) == want)
+        })
     }
 }
 
@@ -622,6 +641,10 @@ fn parse_provider_offer(p: &Value) -> Option<GrayProviderOffer> {
         capabilities: string_vec(p.get("capabilities")),
         verification_status: p.pointer("/verification/status").and_then(Value::as_str).unwrap_or("not_checked").to_string(),
         compatibility_status: p.pointer("/verification/compatibility").and_then(Value::as_str).unwrap_or("not_checked").to_string(),
+        verification_expires_at_ms: p
+            .pointer("/verification/expires_at")
+            .or_else(|| p.pointer("/verification/expires_at_ms"))
+            .and_then(Value::as_u64),
         pricing: p.get("pricing").map(parse_pricing_val).unwrap_or_default(),
     })
 }
@@ -1402,6 +1425,10 @@ fn cloak_chat_offer_ineligible_reason(p: &GrayProviderOffer, client_id: &str) ->
     if p.is_explicitly_unavailable() {
         return Some("offer is explicitly marked available:false".into());
     }
+    let now_ms = Utc::now().timestamp_millis().max(0) as u64;
+    if p.is_verification_failed_or_expired(now_ms) {
+        return Some("offer verification failed or expired".into());
+    }
     if !p.accepts_client(client_id) {
         let allowed: Vec<&str> = p.accepted_clients.iter().map(|c| c.id.as_str()).collect();
         return Some(format!(
@@ -1523,30 +1550,29 @@ pub fn validate_gray_chat_admission<'a>(
             format!("Gray model '{target}' has no OpenAI Chat provider offers.")
         });
     }
-    let mut eligible = Vec::new();
-    let mut reasons = Vec::new();
+    let now_ms = Utc::now().timestamp_millis().max(0) as u64;
+    let (mut eligible, mut reasons) = (Vec::new(), Vec::new());
     for offer in matching_proto {
-        if offer.is_explicitly_unavailable() {
-            reasons.push(format!("{} is unavailable", offer.supplier_label));
-            continue;
+        let reject = if offer.is_explicitly_unavailable() {
+            Some("is unavailable")
+        } else if offer.is_verification_failed_or_expired(now_ms) {
+            Some("verification failed or expired")
+        } else if !offer.accepts_client(req.client_id) {
+            Some("restricts accepted clients")
+        } else if req.require_confidential && !offer.confidential {
+            Some("is not confidential")
+        } else if req.require_native_endpoint && offer.translated == Some(true) {
+            Some("is translated")
+        } else if !offer.supports_required_capabilities(req.required_capabilities) {
+            Some("lacks required capability")
+        } else {
+            None
+        };
+        if let Some(why) = reject {
+            reasons.push(format!("{} {why}", offer.supplier_label));
+        } else {
+            eligible.push(offer);
         }
-        if !offer.accepts_client(req.client_id) {
-            reasons.push(format!("{} restricts accepted clients", offer.supplier_label));
-            continue;
-        }
-        if req.require_confidential && !offer.confidential {
-            reasons.push(format!("{} is not confidential", offer.supplier_label));
-            continue;
-        }
-        if req.require_native_endpoint && offer.translated == Some(true) {
-            reasons.push(format!("{} is translated", offer.supplier_label));
-            continue;
-        }
-        if !offer.supports_required_capabilities(req.required_capabilities) {
-            reasons.push(format!("{} lacks required capability", offer.supplier_label));
-            continue;
-        }
-        eligible.push(offer);
     }
     if eligible.is_empty() {
         return Err(format!(

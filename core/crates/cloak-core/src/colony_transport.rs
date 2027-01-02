@@ -488,19 +488,7 @@ pub async fn try_ask_antseed_buyer(
         Err(detail) => return AntseedTryAskOutcome::Failed { detail },
     };
     let parsed = serde_json::from_slice::<Value>(&bytes).ok();
-    let err_msg = parsed
-        .as_ref()
-        .and_then(|v| {
-            v.pointer("/error/message")
-                .or_else(|| v.get("message"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| {
-            String::from_utf8_lossy(&bytes[..bytes.len().min(512)])
-                .trim()
-                .to_owned()
-        });
+    let err_msg = crate::antseed_mcp::extract_antseed_error_message(parsed.as_ref(), &bytes, 512);
 
     if !(200..300).contains(&status) {
         return classify_buyer_error(status, &err_msg);
@@ -509,6 +497,9 @@ pub async fn try_ask_antseed_buyer(
     let Some(val) = parsed else {
         return fail("Unreadable JSON response from local buyer.");
     };
+    if val.get("error").is_some_and(|e| !e.is_null()) {
+        return classify_buyer_error(502, &err_msg);
+    }
     let content = val
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
@@ -533,21 +524,11 @@ pub async fn try_ask_antseed_buyer(
 
 fn classify_buyer_error(status: u16, err_msg: &str) -> AntseedTryAskOutcome {
     let fail = |detail: &str| AntseedTryAskOutcome::Failed { detail: detail.into() };
+    let low = err_msg.to_ascii_lowercase();
     if matches!(status, 500 | 502 | 503) {
         if let Some((pinned, installed)) = parse_verifier_mismatch_error(err_msg) {
-            let detail = match &installed {
-                Some(inst) => format!(
-                    "Verifier version conflict: {inst} installed, {pinned} required by @antseed/cli."
-                ),
-                None => format!(
-                    "Pinned verifier @antseed/antseed-verifier@{pinned} is not prepared yet."
-                ),
-            };
-            return AntseedTryAskOutcome::VerifierMismatch {
-                pinned: Some(pinned),
-                installed,
-                detail,
-            };
+            let detail = crate::antseed_mcp::format_verifier_mismatch_detail(&pinned, installed.as_deref());
+            return AntseedTryAskOutcome::VerifierMismatch { pinned: Some(pinned), installed, detail };
         }
         if err_msg.contains("@antseed/antseed-verifier") && err_msg.contains("version-locked") {
             return AntseedTryAskOutcome::VerifierMismatch {
@@ -556,13 +537,10 @@ fn classify_buyer_error(status: u16, err_msg: &str) -> AntseedTryAskOutcome {
                 detail: "Pinned verifier version conflict. Prepare the pinned verifier and restart buyer.".into(),
             };
         }
-        if err_msg.contains("failed required verification") {
-            return AntseedTryAskOutcome::VerificationFailed {
-                detail: "Antseed couldn’t verify the selected seller. Pick another verified offer.".into(),
-            };
+        if let Some((_, msg)) = crate::antseed_mcp::classify_antseed_proof_or_receipt_error(&low) {
+            return AntseedTryAskOutcome::VerificationFailed { detail: msg.into() };
         }
     }
-    let low = err_msg.to_ascii_lowercase();
     if status == 402 {
         let detail = if low.contains("spend_limit_reached") {
             "Gateway spend limit reached. Top-ups only add credits and never raise spend limits."

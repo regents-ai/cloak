@@ -7,15 +7,6 @@ use crate::{error::DoorFailure, openai_compat::OpenAiCompatHooks};
 
 pub const ANTSEED_BUYER_API_BASE: &str = "http://127.0.0.1:8377/v1";
 
-fn is_clock_sync_discovery_error(low: &str) -> bool {
-    (low.contains("clock") && (low.contains("sync") || low.contains("skew") || low.contains("time")))
-        || (low.contains("timestamp")
-            && (low.contains("clock")
-                || low.contains("sync")
-                || low.contains("skew")
-                || low.contains("metadata")))
-}
-
 fn is_endpoint_not_served_error(low: &str) -> bool {
     low.contains("endpoint_not_served")
         || low.contains("endpoint not served")
@@ -92,10 +83,12 @@ impl OpenAiCompatHooks for AntseedHooks {
             };
             return DoorFailure::bad_gateway("antseed_verifier_mismatch", msg);
         }
-        if matches!(status, 500 | 502 | 503) && detail.contains("failed required verification") {
-            return DoorFailure::bad_gateway("antseed_verification_failed", "Antseed couldn’t verify the selected seller.");
-        }
         let low = detail.to_ascii_lowercase();
+        if matches!(status, 500 | 502 | 503)
+            && let Some((code, msg)) = cloak_core::antseed_mcp::classify_antseed_proof_or_receipt_error(&low)
+        {
+            return DoorFailure::bad_gateway(code, msg);
+        }
         if status == 400
             && (low.contains("context_length")
                 || low.contains("context length")
@@ -157,7 +150,7 @@ impl OpenAiCompatHooks for AntseedHooks {
                 format!("Pinned Antseed peer is at full concurrency. Pick another offer with spare capacity.{suf}")),
             501 if low.contains("topup_unavailable") => (StatusCode::NOT_IMPLEMENTED, "antseed_topup_unavailable",
                 format!("Antseed gateway x402 top-ups are off or require @antseed/cli 0.1.289+.{suf}")),
-            502 if is_clock_sync_discovery_error(&low) => (
+            502 if cloak_core::antseed_mcp::is_antseed_clock_skew_error(&low) => (
                 StatusCode::BAD_GATEWAY,
                 "antseed_clock_skew",
                 format!(

@@ -91,6 +91,61 @@ pub fn parse_verifier_mismatch_error(message: &str) -> Option<(String, Option<St
     Some((pinned, installed))
 }
 
+pub fn format_verifier_mismatch_detail(pinned: &str, installed: Option<&str>) -> String {
+    match installed {
+        Some(i) => format!("Verifier version conflict: {i} installed, {pinned} required by @antseed/cli."),
+        None => format!("Pinned verifier @antseed/antseed-verifier@{pinned} is not prepared yet."),
+    }
+}
+
+pub fn extract_antseed_error_message(parsed: Option<&Value>, bytes: &[u8], cap: usize) -> String {
+    parsed
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .or_else(|| v.get("message"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| {
+            String::from_utf8_lossy(&bytes[..bytes.len().min(cap)])
+                .trim()
+                .to_owned()
+        })
+}
+
+pub fn is_antseed_clock_skew_error(low: &str) -> bool {
+    (low.contains("clock") && (low.contains("sync") || low.contains("skew") || low.contains("time")))
+        || (low.contains("timestamp")
+            && (low.contains("clock") || low.contains("sync") || low.contains("skew") || low.contains("metadata")))
+}
+
+/// Classifies Antseed `0.1.295+` buyer-side signed usage receipt and worker proof-challenge
+/// rejections into `(error_code, plain_english_message)`.
+pub fn classify_antseed_proof_or_receipt_error(low: &str) -> Option<(&'static str, &'static str)> {
+    const RECEIPT_TERMS: &[&str] = &[
+        "spark_receipt", "usage receipt", "missing receipt", "invalid receipt",
+        "receipt signature", "receipt mismatch", "receipt digest", "replayed receipt",
+    ];
+    if RECEIPT_TERMS.iter().any(|k| low.contains(k)) {
+        return Some((
+            "antseed_receipt_verification_failed",
+            concat!(
+                "Antseed buyer blocked settlement because the seller's signed usage receipt was ",
+                "missing or invalid. Pick another verified offer.",
+            ),
+        ));
+    }
+    const PROOF_TERMS: &[&str] = &[
+        "failed required verification", "proof challenge", "proof expired", "not proven",
+        "not_proven", "untrusted spark", "sealed spark", "unrecognized worker",
+        "apple device attestation",
+    ];
+    PROOF_TERMS.iter().any(|k| low.contains(k)).then_some((
+        "antseed_verification_failed",
+        "Antseed couldn’t verify the selected seller or worker proof. Pick another verified offer.",
+    ))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AntseedVerifierStatus {
