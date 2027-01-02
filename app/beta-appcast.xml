@@ -3,6 +3,24 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.12.0-beta.9</title>
+            <pubDate>Fri, 01 Jan 2027 19:11:28 -0800</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>2779</sparkle:version>
+            <sparkle:shortVersionString>0.12.0-beta.9</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.12.0-beta.9 for Mac · Build 2779
+
+- Say “Wait” to interrupt a local Quill reply, then ask a follow-up.
+- Ask Quill which tools it can use or give Nanocode a task in your open project.
+- In Quill → Agents, use Live Screen to press named buttons in one window on macOS 26 or later.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.12.0-beta.9-2779/Regents-Cloak-0.12.0-beta.9-2779.dmg" length="147917373" type="application/octet-stream" sparkle:edSignature="dYNle0wQq8Reh4Dz8rJtqB/aNBSxzAt4NV9flWOrvfSVOmmeR5MtoymV+6NpIcHbEmeuKRcd15N3cDoAeqzRCw=="/>
+        </item>
+        <item>
             <title>0.12.0-beta.8</title>
             <pubDate>Thu, 31 Dec 2026 20:13:46 -0800</pubDate>
             <link>https://regents.sh/cloak</link>
