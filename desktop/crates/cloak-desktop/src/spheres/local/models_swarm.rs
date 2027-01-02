@@ -74,6 +74,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+const DOWNLOAD_CANCEL_GRACE: Duration = Duration::from_millis(2_500);
+
 #[cfg(all(test, feature = "pack-p2p-serving"))]
 pub(super) use cloak_pack_p2p_serving::swarm::format_swarm_catalog_row_meta;
 
@@ -1869,9 +1871,7 @@ impl WorkspaceWindow {
         };
         let weak_ent = ent.downgrade();
         cx.spawn(async move |weak_self, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(2_500))
-                .await;
+            cx.background_executor().timer(DOWNLOAD_CANCEL_GRACE).await;
             let abort_gen = weak_ent
                 .update(cx, |s, _| {
                     let dl = s.active_download.as_ref()?;
@@ -5313,6 +5313,20 @@ mod tests {
         }
     }
 
+    fn open_loopback_workspace(
+        cx: &mut TestAppContext,
+        svc: DesktopService,
+    ) -> (VisualTestContext, Entity<WorkspaceWindow>) {
+        // Real HTTP transfers wake the UI from the host Tokio thread, outside GPUI's test scheduler.
+        cx.executor().allow_parking();
+        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
+        let _ = svc.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(
+            SecurityProfile::PrivateCloud,
+        ));
+        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
+        open_test_workspace(cx, svc)
+    }
+
     fn spawn_loopback_server(
         payload: Vec<u8>,
         chunk_delay: Option<Duration>,
@@ -5461,12 +5475,7 @@ mod tests {
     ) {
         let dir = TempDir::new().unwrap();
         let svc = DesktopService::open_fixture_pilot(dir.path()).unwrap();
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(
-            SecurityProfile::PrivateCloud,
-        ));
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
-        let (mut vcx, view) = open_test_workspace(cx, svc);
+        let (mut vcx, view) = open_loopback_workspace(cx, svc);
 
         let payload = TEST_CHUNK.repeat(TEST_REPEATS);
         let (base_url, hits, stop) = spawn_loopback_server(payload.clone(), None, false);
@@ -5519,12 +5528,7 @@ mod tests {
     fn real_download_cancel_and_cross_sphere_policy_downgrade_teardown(cx: &mut TestAppContext) {
         let dir = TempDir::new().unwrap();
         let svc = DesktopService::open_fixture_pilot(dir.path()).unwrap();
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(
-            SecurityProfile::PrivateCloud,
-        ));
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
-        let (mut vcx, view) = open_test_workspace(cx, svc.clone());
+        let (mut vcx, view) = open_loopback_workspace(cx, svc.clone());
 
         // Case 1: Mid-stream cooperative cancel via `handle_model_download_click`.
         let payload = TEST_CHUNK.repeat(TEST_REPEATS);
@@ -5687,12 +5691,7 @@ mod tests {
     fn real_download_checksum_mismatch_and_hung_connect_cancel_watchdog(cx: &mut TestAppContext) {
         let dir = TempDir::new().unwrap();
         let svc = DesktopService::open_fixture_pilot(dir.path()).unwrap();
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(
-            SecurityProfile::PrivateCloud,
-        ));
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
-        let (mut vcx, view) = open_test_workspace(cx, svc);
+        let (mut vcx, view) = open_loopback_workspace(cx, svc);
 
         // 1. Tampered payload fails SHA-256 verification honestly and leaves installed=false.
         let payload = TEST_CHUNK.repeat(TEST_REPEATS);
@@ -5738,7 +5737,7 @@ mod tests {
         );
         stop_ok.store(true, Ordering::Relaxed);
 
-        // 2. Hung connect/headers cancel triggers 500ms watchdog abort cleanly.
+        // 2. Cancellation must clear a hung request by the end of the grace period.
         let (hang_url, hang_hits, stop_hang) = spawn_loopback_server(payload.clone(), None, true);
         let hang_spec = make_test_spec(
             "gpui-hung-cancel",
@@ -5774,12 +5773,20 @@ mod tests {
                     "Loopback Verified Test Model",
                     cx,
                 );
+                let ui = local_ui_entity(&v.window_id, cx);
+                assert!(
+                    ui.read(cx)
+                        .active_download
+                        .as_ref()
+                        .is_some_and(|dl| dl.cancelling)
+                );
             });
             window.render_frame(cx);
         });
-        // Advance GPUI simulated test clock past the 500ms cancel grace watchdog.
         vcx.background_executor
-            .advance_clock(Duration::from_millis(600));
+            .advance_clock(super::DOWNLOAD_CANCEL_GRACE);
+        vcx.run_until_parked();
+        assert!(read_local_ui(&mut vcx, |s| s.active_download.is_none()));
         let watchdog_cancelled = wait_until(&mut vcx, Duration::from_secs(3), |vcx| {
             read_local_ui(vcx, |s| {
                 s.active_download.is_none()
@@ -5788,7 +5795,7 @@ mod tests {
         });
         assert!(
             watchdog_cancelled,
-            "expected 500ms cancel watchdog to abort hung task"
+            "expected a cancelled download status after the hung request"
         );
         let notice2 = read_local_ui(&mut vcx, |s| s.status_notice.clone());
         assert!(
@@ -5842,12 +5849,7 @@ mod tests {
     ) {
         let dir = TempDir::new().unwrap();
         let svc = DesktopService::open_fixture_pilot(dir.path()).unwrap();
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(
-            SecurityProfile::PrivateCloud,
-        ));
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
-        let (mut vcx, view) = open_test_workspace(cx, svc);
+        let (mut vcx, view) = open_loopback_workspace(cx, svc);
 
         let payload = TEST_CHUNK.repeat(TEST_REPEATS);
         let (slow_url, _, stop_slow) =
@@ -5955,12 +5957,7 @@ mod tests {
 
         let dir = TempDir::new().unwrap();
         let svc = DesktopService::open_fixture_pilot(dir.path()).unwrap();
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(
-            SecurityProfile::PrivateCloud,
-        ));
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
-        let (mut vcx, view) = open_test_workspace(cx, svc);
+        let (mut vcx, view) = open_loopback_workspace(cx, svc);
 
         // Navigate into Local sphere so `ensure_local_inputs` binds `on_window_closed`.
         vcx.update(|window, cx| {
@@ -6062,12 +6059,7 @@ mod tests {
         //    recovery when a worker task aborts without bumping `download_gen`.
         let dir = TempDir::new().unwrap();
         let svc = DesktopService::open_fixture_pilot(dir.path()).unwrap();
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(
-            SecurityProfile::PrivateCloud,
-        ));
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
-        let (mut vcx, view) = open_test_workspace(cx, svc);
+        let (mut vcx, view) = open_loopback_workspace(cx, svc);
 
         let payload = TEST_CHUNK.repeat(TEST_REPEATS);
         let (hang_url, hang_hits, stop_hang) = spawn_loopback_server(payload.clone(), None, true);
