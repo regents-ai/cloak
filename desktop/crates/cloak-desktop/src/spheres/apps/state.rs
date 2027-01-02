@@ -351,7 +351,6 @@ pub struct CodingToolUiRow {
     pub registration: Option<(Uuid, Uuid)>,
     pub unsaved: bool,
     pub removed: bool,
-    pub primary_config_path: String,
     pub primary_symlink_blocked: bool,
     pub mcp_symlink_blocked: bool,
     pub preflight_summary: String,
@@ -360,6 +359,10 @@ pub struct CodingToolUiRow {
 }
 
 impl CodingToolUiRow {
+    pub fn display_name(spec: &ToolSpec) -> &'static str {
+        Format::pick(spec.id == "codex", "Codex", spec.name)
+    }
+
     pub fn can_add_mcp(&self) -> bool {
         self.detected
             && !self.profile_only
@@ -375,39 +378,32 @@ impl CodingToolUiRow {
             && AgentAutoWirer::supports_native_context_mcp(self.id)
     }
 
-    pub fn detail_parts(&self, worst_first: bool, expanded: bool) -> Vec<String> {
+    pub fn display_path(&self, worst_first: bool) -> String {
         const WORST_PATH: &str = concat!(
             "/Users/alex.mercer/Engineering/monorepo-workspace-with-very-long-unbreakable-path/",
             ".local/share/claude-code-canary/bin/claude",
         );
-        let head = if worst_first {
-            Format::middle_truncate(WORST_PATH, 36)
-        } else if self.detected {
-            Format::middle_truncate(&self.path, 36)
-        } else {
-            self.path.clone()
-        };
+        Format::pick(worst_first, WORST_PATH, &self.path).to_owned()
+    }
+
+    pub fn detail_parts(&self) -> Vec<String> {
         let mut parts = Vec::new();
-        if expanded || !self.detected || worst_first {
-            parts.push(head);
-        }
         for (on, tag) in [
             (self.wsl, "WSL2 (wire inside Linux)"),
             (
                 self.primary_symlink_blocked || self.mcp_symlink_blocked,
                 "Symlink refused",
             ),
-            (self.per_app_paused, "Paused"),
-            (self.removed, "Access removed"),
+            (
+                self.mcp_entry_present && !self.context_mcp_wired,
+                "Review existing MCP settings",
+            ),
             (self.unsaved, "Unsaved · Restart may restore access"),
             (self.per_app_local_only, "Local-only rule"),
         ] {
             if on {
                 parts.push(tag.into());
             }
-        }
-        if expanded && !self.primary_config_path.is_empty() {
-            parts.push(Format::middle_truncate(&self.primary_config_path, 30));
         }
         parts
     }
@@ -493,7 +489,7 @@ pub fn unscanned_tools() -> Vec<CodingToolUiRow> {
         .iter()
         .map(|s| CodingToolUiRow {
             id: s.id,
-            name: s.name,
+            name: CodingToolUiRow::display_name(s),
             path: "Not scanned yet".into(),
             ..Default::default()
         })
@@ -527,7 +523,9 @@ pub struct AppsUiState {
     pub tools_scanned: bool,
     pub scan_snap: ToolScanSnapshot,
     pub hermes_context_mcp_on_disk: bool,
-    pub expanded_tool_preflight: Option<&'static str>,
+    pub expanded_tool: Option<&'static str>,
+    pub tool_details_open: bool,
+    pub copied_example: Option<&'static str>,
     pub expanded_spend_app: Option<Uuid>,
     pub spend_cap_error: Option<(Uuid, Uuid, u64, String)>,
     pub hermes_cloud_audit: Option<(AppsPostureStamp, HermesCloudAuditReport)>,

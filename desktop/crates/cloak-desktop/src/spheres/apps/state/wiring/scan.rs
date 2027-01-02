@@ -250,11 +250,7 @@ pub fn scan_installed_tools_blocking(
             );
             CodingToolUiRow {
                 id: spec.id,
-                name: if spec.id == "codex" {
-                    "Codex"
-                } else {
-                    spec.name
-                },
+                name: CodingToolUiRow::display_name(spec),
                 detected,
                 profile_only,
                 path,
@@ -269,7 +265,6 @@ pub fn scan_installed_tools_blocking(
                 registration: matched.map(|a| (a.saved.id, a.revision)),
                 unsaved: matched.is_some_and(|a| pol != Some(&a.saved.policy)),
                 removed: matched.is_some_and(|a| a.effective.is_none()),
-                primary_config_path: primary.display,
                 primary_symlink_blocked: primary.symlink_blocked,
                 mcp_symlink_blocked: mcp.symlink_blocked,
                 preflight_summary,

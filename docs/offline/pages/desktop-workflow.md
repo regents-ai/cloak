@@ -98,11 +98,20 @@ and require approval for installs and payments. Check the same permissions for a
 
 ## Give an agent a task {#assign-a-task}
 
-For an app with Cloak tools connected, open **Coding Agents → … → Copy local prompt**. Paste it into your agent and add a short task. This keeps the agent’s own model and asks Cloak to work locally. Copying the prompt changes no permissions.
+In [Apps & Rules](cloak://apps/apps), find your agent under **Coding Agents** and choose **…**.
+If you see **Add MCP**, choose it and reopen the agent. For an agent with **Export MCP**, use the exported settings in a compatible client.
+Copy one example and paste it into the agent’s chat.
+
+- **Discover Cloak** asks for three things the agent can do and the permission each needs.
+- **Use local AI** asks a local model to name a focus timer. Copy again for a fresh task ID. Replace the last sentence with your task and review any request in Cloak.
+- **Use integrations** finds the tool for listing notebooks without opening them.
+
+Copying an example leaves your permissions and model settings unchanged.
+Open **Technical details** to see configuration files and backups.
 
 **Who sees the answer?** The app that starts the task receives the answer, even when a local model does the work. If that app uses a hosted assistant, its provider may see the answer too. Keep sensitive inputs and results out of delegated tasks.
 
-For a cloud-enabled app, choose **Copy cloud prompt**. Give your agent the exact provider, model and budget. A pinned app can use only its selected provider. In a connection that allows several providers, paste this example and fill in the two model names and spending limit.
+For a cloud-enabled app, choose **Technical details → Copy cloud prompt**. Give your agent the exact provider, model and budget. A pinned app can use only its selected provider. In a connection that allows several providers, paste this example and fill in the two model names and spending limit.
 
 > Keep your model. Use only Cloak for two subagents. Ask me for the two allowed provider and model pairs and my budget before starting. Have one suggest a launch headline and the other suggest a shorter alternative. Use cloak_assign once per task with a new taskId, target cloud and the same ordered roundRobin list. Report each route and result. Stop if a request is blocked. Never change permissions or repeat a charge.
 

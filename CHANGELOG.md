@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Coding Agents has three prompts to copy into each agent’s chat. Open Technical details for files and backups.
+
 ## v0.12.0-beta.10 (macOS Beta) — 2027-01-02
 
 - In **Money → Coinbase for Agents**, pending requests appear first. Scroll to reach older requests. The agent inbox shows requests for the same profile.
