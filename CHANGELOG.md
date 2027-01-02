@@ -4,7 +4,12 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- In **Money → Coinbase** and the agent inbox, you see requests for the selected profile. Switch profiles to review, approve or decline a request for another account.
+## v0.12.0-beta.10 (macOS Beta) — 2027-01-02
+
+- In **Money → Coinbase for Agents**, pending requests appear first. Scroll to reach older requests. The agent inbox shows requests for the same profile.
+- When several agents send requests at once, each stays in the queue. If you switch profiles while an approved action finishes, its receipt stays with the original profile.
+- Quill reuses formatted replies when you scroll through a chat. **Local → Models** draws only the visible rows in long lists.
+- Cloak can index several files from a local folder at once. It also starts independent services in parallel when you open the app.
 
 ## v0.12.0-beta.9 (macOS Beta) — 2027-01-02
 

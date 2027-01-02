@@ -1,15 +1,15 @@
 # Release plan & historical release log
 
-## GPUI desktop · 0.12.0-beta.9 on Mac
+## GPUI desktop · 0.12.0-beta.10 on Mac
 
 This update is for Mac users on the Beta channel. Stable remains on 0.11.12 (1772).
 The Windows and Linux rows below describe packaging, independent of the Mac release.
 
-Run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.9`. Check the [desktop notes](../desktop/release-notes.md)
+Run `python3 scripts/cut_release.py preflight-gpui 0.12.0-beta.10`. Check the [desktop notes](../desktop/release-notes.md)
 against the installed build. Keep the existing feeds unchanged during rehearsal.
-For the Mac desktop, use `desktop/scripts/release_macos_gpui.sh --beta --version 0.12.0-beta.9`. Verify the signed disk image,
+For the Mac desktop, use `desktop/scripts/release_macos_gpui.sh --beta --version 0.12.0-beta.10`. Verify the signed disk image,
 the app inside it and both notarization tickets. After approval, publish the prerelease before updating only
-`app/beta-appcast.xml` on main. Check the public offer from beta 8 (2729) and keep the prior feed for rollback.
+`app/beta-appcast.xml` on main. Check the public offer from beta 9 (2779) and keep the prior feed for rollback.
 
 | Desktop | Beta feed on main | Stable asset | What the updater opens |
 |---|---|---|---|

@@ -11,8 +11,8 @@ Cloak is an open-source desktop app for working with AI on your own computer. As
 
 [Download Cloak](https://regents.sh/cloak/download) · [Getting started](https://regents.sh/docs/cloak) · [Connect Claude Code](https://regents.sh/docs/cloak/claude-code) · [Releases](https://github.com/regents-ai/cloak/releases) · [Changelog](CHANGELOG.md)
 
-> **Mac Beta · 0.12.0-beta.9 (2779)** From beta 8, choose **Cloak → Check for Updates → Download → Install and Restart**.
-> In a local [Quill voice call](docs/quill.md#find-a-control), ask “Which tools can you use?” or say “Wait” to interrupt a reply.
+> **Mac Beta · 0.12.0-beta.10 (2787)** From beta 8 or 9, choose **Cloak → Check for Updates → Download → Install and Restart**.
+> In **Money → Coinbase for Agents**, pending requests appear first. The agent inbox follows the same [Coinbase profile](docs/wallet-security.md).
 > On betas 3 through 7, use the same update steps for the default profile. For a separate profile, quit Cloak, install the verified disk image and reopen your chosen profile explicitly.
 > On beta 1 or 2, choose **Settings → Updates → Beta → Check Now → Download & Verify**.
 > Open the verified installer, quit Cloak, replace Cloak in Applications and reopen it.

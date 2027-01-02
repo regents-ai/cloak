@@ -1,14 +1,17 @@
 # Cloak Wallet Security, Recovery & 30-Day zkAPI Limit
 
-## Moving to 0.12.0-beta.9
+## Moving to 0.12.0-beta.10
 
-Mac betas 1 through 9 use the same default profile. If you used 0.11.12, open **Local → Offline Packs → Backup & Restore** to review
+Mac betas 1 through 10 use the same default profile. If you used 0.11.12, open **Local → Offline Packs → Backup & Restore** to review
 encrypted history and saved connections. Check spending limits and app permissions before resuming a connection.
 Cloak keeps restored apps paused. If a payment was interrupted, check its receipt before trying again.
 Keep each encrypted backup and its password separately. A `.cloakvault` covers independent keys.
 Save a `.cloakseed` for each shared wallet in **Cloud → Wallets → Recovery**. [Starfish](tacit.md) uses its own `.cloakstar` backup.
 See [Wallets & Recovery](shared-wallet.md) for what each file restores. Changing wallets does not move funds.
-In Quill, **Open Coinbase** takes you to the Coinbase panel in Private. Neither paper sizing nor opening the panel sends an order.
+In **Quill → Predict**, choose **Options → Coinbase account** to open **Money → Coinbase for Agents**.
+Opening the panel or sizing a paper prediction sends no order.
+Check the selected profile, amount and destination before approving a request. The agent inbox follows the same profile.
+If you switch profiles while an action finishes, return to the original profile to find its receipt.
 
 The chat import covers conversations. It does not move your wallet keys. Keep the original installation and backups.
 Check the address and network before funding a wallet. Boundless can use the same address on Base and Tempo.

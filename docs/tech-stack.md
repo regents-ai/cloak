@@ -1,12 +1,13 @@
 # Regents Cloak — Architecture & Tech Stack Reference
 
-## Desktop architecture in the Mac 0.12.0-beta.9 candidate
+## Desktop architecture in the Mac 0.12.0-beta.10 candidate
 
 The Rust workspace in [desktop](../desktop/README.md) uses GPUI Kit 1.1.0 for the Mac, Windows and Linux UI.
 `cloak-desktop-service` owns the running session. Chat and connected apps share the local gateway.
 [Quill](quill.md) brings Chat, Today, Agents, Memory, Predict and Research into the same workspace.
 Prediction matching uses the sources selected per chat. Loading the Coinbase event list sends no chat text.
 Skycloak can pause a Chat agent before its next model call. Pausing a connected app is a separate action in Apps.
+Quill reuses formatted replies while scrolling. Local folder indexing can process separate files in parallel.
 The Mac updater verifies the downloaded disk image before it offers **Install and Restart**.
 On beta 1 and beta 2, verification ends with opening the disk image for manual installation.
 [Wallets](shared-wallet.md) binds each app to an address. Boundless shares one address across Base and Tempo.
