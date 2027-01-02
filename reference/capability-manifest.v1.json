@@ -824,11 +824,11 @@
           "desktop/crates/cloak-desktop/src/spheres/chat/picker/routes.rs",
           "desktop/crates/cloak-desktop/src/spheres/local/engines.rs"
         ],
-        "liveFilesSha256": "sha256:ae9cae6d1dbd1e8b85c368b48d5368425e4c1464f1a54c2b0a1256e81d9e2857",
+        "liveFilesSha256": "sha256:2f82bf8ec5df7ce527732c32a8c2caf91dcc8afe24e55c237603b5b4f4a96412",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:ae9cae6d1dbd1e8b85c368b48d5368425e4c1464f1a54c2b0a1256e81d9e2857",
+            "expectedFilesSha256": "sha256:2f82bf8ec5df7ce527732c32a8c2caf91dcc8afe24e55c237603b5b4f4a96412",
             "command": null,
             "suite": null,
             "configuration": null,

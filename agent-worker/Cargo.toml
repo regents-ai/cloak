@@ -42,9 +42,6 @@ git = "https://github.com/nanocodexyz/nanocode"
 rev = "ab28d3d3f281b09780b589e1092581c44ae0819f"
 default-features = false
 
-[dev-dependencies]
-tempfile = "3"
-
 [profile.dev]
 debug = "line-tables-only"
 
