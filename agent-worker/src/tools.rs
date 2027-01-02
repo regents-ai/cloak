@@ -292,12 +292,6 @@ fn build_tool(
     )
 }
 
-#[cfg(test)]
-/// Returns the declared tool names for a fixed launch profile.
-pub fn profile_tool_names(profile: WorkerProfile) -> Vec<String> {
-    profile_tool_names_with_peer(profile, false)
-}
-
 /// Returns declared tool names for `profile`, optionally including opt-in host-bridged peer tools.
 pub fn profile_tool_names_with_peer(
     profile: WorkerProfile,
@@ -387,12 +381,6 @@ const INTEGRATION_INSTRUCTIONS: &[&str] = &[
         "stages an action for review, stop and wait for the user."
     ),
 ];
-
-#[cfg(test)]
-/// Builds deterministic profile system instructions appended to Pi.
-pub fn profile_instructions(profile: WorkerProfile, override_text: Option<&str>) -> String {
-    profile_instructions_with_peer(profile, false, override_text)
-}
 
 /// Builds profile instructions, optionally describing opt-in project peer handoff tools.
 pub fn profile_instructions_with_peer(
